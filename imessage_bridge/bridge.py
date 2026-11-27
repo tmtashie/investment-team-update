@@ -14,9 +14,18 @@ class BridgeError(Exception):
     pass
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate configuration key')
+        result[key] = value
+    return result
+
+
 def _config():
     try:
-        data = json.loads(CONFIG.read_text())
+        data = json.loads(CONFIG.read_text(), object_pairs_hook=_unique_object)
         if not isinstance(data, dict) or set(data) != {'threads'} or not isinstance(data['threads'], dict):
             raise ValueError()
         for guid, participants in data['threads'].items():
