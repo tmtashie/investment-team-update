@@ -54,6 +54,11 @@ class BridgeTests(unittest.TestCase):
                 with self.assertRaises(bridge.BridgeError):
                     bridge.read_recent_messages('allowed')
 
+    def test_deeply_nested_allowlist_fails_with_generic_error(self):
+        self.config.write_text('{"threads":' + '[' * 10000 + '0' + ']' * 10000 + '}')
+        with self.assertRaisesRegex(bridge.BridgeError, '^Allowlist unavailable or invalid$'):
+            bridge.list_allowed_message_threads()
+
     def test_non_string_tool_name_fails_with_generic_error(self):
         with self.assertRaisesRegex(bridge.BridgeError, '^Invalid request$'):
             interface.dispatch([], {})
@@ -108,4 +113,5 @@ class BridgeTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
 

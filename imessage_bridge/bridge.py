@@ -32,7 +32,7 @@ def _config():
             if not isinstance(guid, str) or not guid or not isinstance(participants, list) or not participants or any(not isinstance(p, str) or not p for p in participants) or len(set(participants)) != len(participants):
                 raise ValueError()
         return data['threads']
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         raise BridgeError('Allowlist unavailable or invalid') from None
 
 
@@ -105,4 +105,5 @@ def _read(thread_id, limit, query):
         raise BridgeError('Messages database unavailable or unsupported') from None
     finally:
         con.close()
+
 
