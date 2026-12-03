@@ -15,7 +15,7 @@ class BridgeTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / 'chat.db'
         self.config = Path(self.tmp.name) / 'allowlist.json'
-        self.config.write_text('{"threads":{"allowed":["a", "b"]}}')
+        self.config.write_text('{"threads":{"allowed":["a"]}}')
         self.p1 = patch.object(bridge, 'DB', self.db)
         self.p2 = patch.object(bridge, 'CONFIG', self.config)
         self.p1.start(); self.p2.start()
@@ -27,7 +27,7 @@ class BridgeTests(unittest.TestCase):
           CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);
           INSERT INTO chat VALUES ('allowed'), ('private');
           INSERT INTO handle VALUES ('a'), ('b'), ('c');
-          INSERT INTO chat_handle_join VALUES (1,1),(1,2),(2,3);
+          INSERT INTO chat_handle_join VALUES (1,1),(2,3);
           INSERT INTO message VALUES ('m1','first',1000000000,0,1), ('m2','second',2000000000,1,0), ('m3','secret',3000000000,0,3);
           INSERT INTO chat_message_join VALUES (1,1),(1,2),(2,3);''')
         con.commit(); con.close()
@@ -45,6 +45,12 @@ class BridgeTests(unittest.TestCase):
     def test_group_membership_change_fails_closed(self):
         con = sqlite3.connect(self.db); con.execute('INSERT INTO chat_handle_join VALUES (1,3)'); con.commit(); con.close()
         with self.assertRaises(bridge.BridgeError): bridge.read_recent_messages('allowed')
+
+    def test_even_allowlisted_multiple_participants_fail_closed(self):
+        self.config.write_text('{"threads":{"allowed":["a", "b"]}}')
+        con = sqlite3.connect(self.db); con.execute('INSERT INTO chat_handle_join VALUES (1,2)'); con.commit(); con.close()
+        with self.assertRaisesRegex(bridge.BridgeError, 'Thread participants changed or unavailable'):
+            bridge.read_recent_messages('allowed')
 
     def test_duplicate_allowlist_keys_fail_closed(self):
         for config in ('{"threads":{"allowed":["a"],"allowed":["a","b"]}}',

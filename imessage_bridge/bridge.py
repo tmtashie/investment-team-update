@@ -77,7 +77,7 @@ def _read(thread_id, limit, query):
             chat_id = chats[0][0]
             participants = con.execute('SELECT h.id FROM chat_handle_join j JOIN handle h ON h.ROWID=j.handle_id WHERE j.chat_id=?', (chat_id,)).fetchall()
             ids = [row[0] for row in participants]
-            if any(not isinstance(p, str) or not p for p in ids) or len(ids) != len(set(ids)) or set(ids) != set(allowed[thread_id]):
+            if len(ids) != 1 or any(not isinstance(p, str) or not p for p in ids) or len(ids) != len(set(ids)) or set(ids) != set(allowed[thread_id]):
                 raise BridgeError('Thread participants changed or unavailable')
             sql = '''SELECT m.guid, m.text, m.date, m.is_from_me, h.id
                      FROM chat_message_join j JOIN message m ON m.ROWID=j.message_id
