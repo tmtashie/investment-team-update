@@ -11,7 +11,7 @@ The bridge requires Node.js 24.12 or newer because it uses the built-in `node:sq
 Run `bin/imessage-readonly-mcp.js` as a local stdio MCP child process on the Mac that owns the Messages library. The process:
 
 1. Reads one fixed allowlist file at `~/.config/beaman-ventures/imessage-bridge/allowlist.json`.
-2. Opens only `~/Library/Messages/chat.db` with SQLite `readOnly: true`, extension loading disabled, defensive mode enabled, `PRAGMA query_only = ON`, and an authorizer that denies write, schema, transaction, attach, detach, and non-query pragma operations.
+2. Opens only `~/Library/Messages/chat.db` with SQLite `readOnly: true`, extension loading disabled, defensive mode enabled, `PRAGMA query_only = ON`, and an authorizer that denies write, schema, attach, detach, savepoint, and non-query pragma operations while allowing read-transaction control.
 3. Executes only source-controlled SQL with bound parameters.
 4. Requires each configured chat GUID to resolve to exactly one database chat row, then revalidates that row's current participant set against the allowlist before each list, read, or search operation.
    Authorization and the subsequent query share a read transaction and therefore a single SQLite snapshot. A later request rechecks membership.
