@@ -92,6 +92,22 @@ function createImessageBridgeService({ database, allowlist, logger = null }) {
     if (logger && typeof logger.info === "function") logger.info(event, metadata);
   }
 
+  function inReadSnapshot(operation) {
+    try {
+      database.exec("BEGIN");
+    } catch {
+      throw bridgeError("MESSAGES_DATABASE_UNAVAILABLE", "The Messages database is unavailable or incompatible.");
+    }
+    try {
+      const result = operation();
+      database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try { database.exec("ROLLBACK"); } catch {}
+      throw error;
+    }
+  }
+
   function requireAllowedThread(threadId) {
     const thread = allowedThreads.get(requireThreadId(threadId));
     if (!thread) throw bridgeError("CONVERSATION_NOT_ALLOWED", "Conversation is not allowed.");
@@ -197,34 +213,31 @@ function createImessageBridgeService({ database, allowlist, logger = null }) {
 
   function listAllowedMessageThreads(input = {}) {
     assertExactKeys(input, new Set());
-    const threads = [];
-    for (const configured of allowlist.threads) {
+    const threads = inReadSnapshot(() => allowlist.threads.map((configured) => {
       const thread = requireAllowedThread(configured.threadId);
-      threads.push({
+      return {
         threadId: thread.threadId,
         displayName: thread.displayName,
         participants: thread.participants.map((participant) => participant.displayName)
-      });
-    }
+      };
+    }));
     log("imessage_bridge_list_allowed_threads", { count: threads.length });
     return { threads };
   }
 
   function readRecentMessages(input) {
     assertExactKeys(input, new Set(["threadId", "limit"]));
-    const thread = requireAllowedThread(input.threadId);
-    const messages = selectMessages(thread, { limit: normalizeLimit(input.limit) });
+    const limit = normalizeLimit(input.limit);
+    const messages = inReadSnapshot(() => selectMessages(requireAllowedThread(input.threadId), { limit }));
     log("imessage_bridge_read_recent", { count: messages.length });
     return { messages };
   }
 
   function searchAllowedMessages(input) {
     assertExactKeys(input, new Set(["threadId", "query", "limit"]));
-    const thread = requireAllowedThread(input.threadId);
-    const messages = selectMessages(thread, {
-      limit: normalizeLimit(input.limit),
-      query: normalizeSearchQuery(input.query)
-    });
+    const limit = normalizeLimit(input.limit);
+    const query = normalizeSearchQuery(input.query);
+    const messages = inReadSnapshot(() => selectMessages(requireAllowedThread(input.threadId), { limit, query }));
     log("imessage_bridge_search", { count: messages.length });
     return { messages };
   }

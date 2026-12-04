@@ -49,7 +49,6 @@ const WRITE_ACTIONS = new Set([
   constants.SQLITE_INSERT,
   constants.SQLITE_REINDEX,
   constants.SQLITE_SAVEPOINT,
-  constants.SQLITE_TRANSACTION,
   constants.SQLITE_UPDATE
 ]);
 
@@ -85,6 +84,9 @@ function openReadOnlyMessagesDatabase(databasePath) {
     validateSchema(database);
     database.setAuthorizer((actionCode, argumentOne, argumentTwo) => {
       if (WRITE_ACTIONS.has(actionCode)) return constants.SQLITE_DENY;
+      if (actionCode === constants.SQLITE_TRANSACTION && !["BEGIN", "COMMIT", "ROLLBACK"].includes(argumentOne)) {
+        return constants.SQLITE_DENY;
+      }
       if (actionCode === constants.SQLITE_PRAGMA && !(argumentOne === "query_only" && argumentTwo === null)) {
         return constants.SQLITE_DENY;
       }

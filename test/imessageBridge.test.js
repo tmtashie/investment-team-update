@@ -289,6 +289,44 @@ test("group conversations require an exact current participant match", (t) => {
   );
 });
 
+test("membership authorization and message reads use the same snapshot", (t) => {
+  const fixture = buildFixture();
+  t.after(fixture.cleanup);
+  const writer = new DatabaseSync(fixture.databasePath);
+  writer.exec("PRAGMA journal_mode = WAL");
+  const chatId = writer.prepare("SELECT ROWID AS id FROM chat WHERE guid = ?").get(THREAD_GROUP_GUID).id;
+  const reader = openReadOnlyMessagesDatabase(fixture.databasePath);
+  t.after(() => { reader.close(); writer.close(); });
+  let changed = false;
+  const database = {
+    function: reader.function.bind(reader),
+    exec: reader.exec.bind(reader),
+    prepare(sql) {
+      const statement = reader.prepare(sql);
+      if (!sql.includes("LEFT JOIN chat_handle_join")) return statement;
+      return { all(...args) {
+        const rows = statement.all(...args);
+        if (!changed) {
+          changed = true;
+          writer.exec("BEGIN");
+          const handle = writer.prepare("INSERT INTO handle (id) VALUES (?)").run("new@example.invalid").lastInsertRowid;
+          writer.prepare("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?, ?)").run(chatId, handle);
+          const message = writer.prepare("INSERT INTO message (guid, handle_id, is_from_me, date, text) VALUES (?, ?, 1, ?, ?)")
+            .run("new-group-message", handle, 704780000, "New membership body").lastInsertRowid;
+          writer.prepare("INSERT INTO chat_message_join (chat_id, message_id) VALUES (?, ?)").run(chatId, message);
+          writer.exec("COMMIT");
+        }
+        return rows;
+      } };
+    }
+  };
+  const service = createImessageBridgeService({ database, allowlist: allowlist() });
+  const first = service.readRecentMessages({ threadId: THREAD_GROUP });
+  assert.equal(JSON.stringify(first).includes("New membership body"), false);
+  assert.throws(() => service.readRecentMessages({ threadId: THREAD_GROUP }),
+    (error) => error.code === "PARTICIPANTS_CHANGED");
+});
+
 test("malformed records fail safely without returning partial data", (t) => {
   const fixture = buildFixture();
   t.after(fixture.cleanup);
