@@ -11,19 +11,24 @@ The bridge requires Node.js 24.12 or newer because it uses the built-in `node:sq
 Run `bin/imessage-readonly-mcp.js` as a local stdio MCP child process on the Mac that owns the Messages library. The process:
 
 1. Reads one fixed allowlist file at `~/.config/beaman-ventures/imessage-bridge/allowlist.json`.
-2. Opens only `~/Library/Messages/chat.db` with SQLite `readOnly: true`, extension loading disabled, defensive mode enabled, `PRAGMA query_only = ON`, and an authorizer that denies write, schema, transaction, attach, detach, and non-query pragma operations.
+2. Opens only `~/Library/Messages/chat.db` with SQLite `readOnly: true`, extension loading disabled, defensive mode enabled, `PRAGMA query_only = ON`, and an authorizer that denies write, schema, attach, detach, savepoint, and non-query pragma operations while allowing read-transaction control.
 3. Executes only source-controlled SQL with bound parameters.
 4. Requires each configured chat GUID to resolve to exactly one database chat row, then revalidates that row's current participant set against the allowlist before each list, read, or search operation.
+   Authorization and the subsequent query share a read transaction and therefore a single SQLite snapshot. A later request rechecks membership.
 5. Reads messages only through the already authorized internal chat row identifier; a duplicate or ambiguous GUID fails closed before any message query.
 6. Writes newline-delimited MCP JSON-RPC responses to stdout. It creates no server socket and persists no message history.
 
 Do not use SQLite `immutable=1` against the live Messages database. Immutable mode disables locking and change detection; SQLite warns that results can be incorrect or appear corrupt if the database changes. Messages is an active database, so ordinary read-only access is the safer choice.
+
+Read-only database access alone does not prove that SQLite will never create or modify WAL shared-memory sidecars in every live configuration. Actual macOS sidecar behavior remains unverified. Do not run against a live database until this is resolved against the no-modification requirement and Tyler approves the test. See [SQLite WAL documentation](https://www.sqlite.org/wal.html#readonly).
 
 ## Allowlist
 
 Copy the shape of `config/imessage-allowlist.example.json` to the fixed configuration path and replace every synthetic value locally. Never commit the local file. The file must be a regular, non-symlink file owned by the current user with mode `0600`; the bridge rejects it otherwise.
 
 Each entry binds an opaque operator-chosen `threadId` alias to an exact private `chatGuid`, exact participant handles, and safe display labels. The raw GUID and handles are used only to query and validate membership; returned results contain the safe alias and configured display labels rather than phone numbers or Apple IDs. If group membership changes, access fails closed until Tyler reviews and updates the allowlist.
+
+Current membership does not establish who participated when older group messages were sent. Do not live-test group histories until that historical privacy question is explicitly resolved. A snapshot also cannot detect a membership change that occurs after the snapshot was taken until the next request.
 
 ## MCP tools
 
