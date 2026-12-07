@@ -264,8 +264,16 @@ function filterCompanyDocumentsForUser(companyDocuments, user, investments = [])
   return companyDocuments.filter((document) => canViewCompanyDocument(user, document, investments));
 }
 
+function canAccessProposalCandidates(proposal, investments, canAccessInvestment) {
+  const candidates = proposal && proposal.matchResult && proposal.matchResult.candidates;
+  return !Array.isArray(candidates) || candidates.every((candidate) => {
+    const investment = investments.find((item) => item.id === candidate.investmentId);
+    return !investment || canAccessInvestment(investment);
+  });
+}
+
 function canViewAiUpdateProposal(user, proposal, investments = []) {
-  if (!user) {
+  if (!user || !canAccessProposalCandidates(proposal, investments, (candidate) => canViewInvestment(user, candidate))) {
     return false;
   }
   const investment = investments.find((item) => item.id === proposal.investmentId);
@@ -276,7 +284,8 @@ function canViewAiUpdateProposal(user, proposal, investments = []) {
 }
 
 function canReviewAiUpdateProposal(user, proposal, investments = []) {
-  if (!user || isDashboardViewerRole(user)) {
+  if (!user || isDashboardViewerRole(user) ||
+      !canAccessProposalCandidates(proposal, investments, (candidate) => canEditInvestment(user, candidate))) {
     return false;
   }
   const investment = investments.find((item) => item.id === proposal.investmentId);
@@ -1350,8 +1359,12 @@ const {
   syncNextStepReminderTasks
 });
 
+function readInvestmentSnapshot() {
+  return readInvestments({ persistMigration: false });
+}
+
 function applyApprovedAiUpdateProposal(proposal) {
-  const investments = readInvestments();
+  const investments = readInvestmentSnapshot();
   const investment = investments.find((item) => item.id === proposal.investmentId) || null;
   return applyApprovedAiUpdateProposalToInvestment({
     proposal,
@@ -1490,9 +1503,10 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   saveAiUpdateProposal,
   sourceProposalSnapshot,
   reconcilePendingSourceOpportunities,
-  readInvestments,
+  readInvestments: readInvestmentSnapshot,
   filterInvestmentsForUser,
   entities: INVESTMENT_ENTITIES,
+  houseDomains: AI_EMAIL_HOUSE_DOMAINS,
   canViewEntity,
   makeId,
   saveUpload: saveAiEmailIntakeUpload,
@@ -1574,7 +1588,7 @@ function deleteCompanyDocument(id) {
 }
 
 const { approveNewDealProposal } = createNewDealProposalApplyService({
-  readInvestments,
+  readInvestments: readInvestmentSnapshot,
   saveInvestment,
   readAiUpdateProposals,
   updateAiUpdateProposal,
@@ -5038,7 +5052,7 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const proposals = filterAiUpdateProposalsForUser(
       readAiUpdateProposals(),
       user,
@@ -5105,7 +5119,14 @@ const server = http.createServer(async (request, response) => {
     try {
       const result = await aiEmailIntakeService.checkForNewEmails({ user });
       const status = result.configured === false ? 400 : 200;
-      sendJson(response, status, result);
+      const visibleIds = new Set(filterAiUpdateProposalsForUser(
+        readAiUpdateProposals(), user, readInvestmentSnapshot()
+      ).map((proposal) => proposal.id));
+      const results = result.results.map((entry) => ({
+        ...entry,
+        proposalIds: (entry.proposalIds || []).filter((id) => visibleIds.has(id))
+      }));
+      sendJson(response, status, { ...result, results });
       return;
     } catch (error) {
       sendJson(response, error.statusCode || 500, {
@@ -5220,7 +5241,7 @@ const server = http.createServer(async (request, response) => {
     const analyzedAt = new Date().toISOString();
     try {
       const payload = await parseRequestBody(request);
-      const investments = filterInvestmentsForUser(readInvestments(), user);
+      const investments = filterInvestmentsForUser(readInvestmentSnapshot(), user);
       const entities = INVESTMENT_ENTITIES.filter((entity) => canViewEntity(user, entity));
       const selectedInvestmentId = String(payload.investmentId || "").trim();
       const selectedEntityId = String(payload.entityId || "").trim();
@@ -5290,7 +5311,7 @@ const server = http.createServer(async (request, response) => {
     const analyzedAt = new Date().toISOString();
     try {
       const payload = await parseRequestBody(request);
-      const investments = filterInvestmentsForUser(readInvestments(), user);
+      const investments = filterInvestmentsForUser(readInvestmentSnapshot(), user);
       const entities = INVESTMENT_ENTITIES.filter((entity) => canViewEntity(user, entity));
       const selectedInvestmentId = String(payload.investmentId || "").trim();
       const selectedEntityId = String(payload.entityId || "").trim();
@@ -5407,7 +5428,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const proposal = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!proposal || !canViewAiUpdateProposal(user, proposal, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5429,7 +5450,7 @@ const server = http.createServer(async (request, response) => {
 
     try {
       const payload = await parseRequestBody(request);
-      const investments = readInvestments();
+      const investments = readInvestmentSnapshot();
       const normalizedProposal = normalizeAiUpdateProposal(payload || {});
       const matchedInvestment = investments.find((investment) => investment.id === normalizedProposal.investmentId) || null;
       const proposal = enforceProposalSafetyInvariant(normalizedProposal, matchedInvestment);
@@ -5458,7 +5479,7 @@ const server = http.createServer(async (request, response) => {
     const user = requireEditor(request, response);
     if (!user) return;
     const proposalId = url.pathname.split("/").pop();
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5517,7 +5538,7 @@ const server = http.createServer(async (request, response) => {
     }
     const proposalId = url.pathname.split("/")[3];
     const payload = await parseRequestBody(request);
-    const investment = readInvestments().find((item) => item.id === String(payload.investmentId || "").trim());
+    const investment = readInvestmentSnapshot().find((item) => item.id === String(payload.investmentId || "").trim());
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || existing.proposalType !== "new-deal" || existing.status !== "pending" || !investment || !canEditInvestment(user, investment)) {
       sendJson(response, 404, { error: "Proposal or selected investment not found." });
@@ -5538,7 +5559,7 @@ const server = http.createServer(async (request, response) => {
       },
       matchReason: `Manual master-editor match to ${investment.company}.`
     });
-    sendJson(response, 200, { proposal: serializeAiUpdateProposal(proposal, readInvestments()) });
+    sendJson(response, 200, { proposal: serializeAiUpdateProposal(proposal, readInvestmentSnapshot()) });
     return;
   }
 
@@ -5551,14 +5572,14 @@ const server = http.createServer(async (request, response) => {
     }
     const proposalId = url.pathname.split("/")[3];
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
-    if (!existing || !canReviewAiUpdateProposal(user, existing, readInvestments())) {
+    if (!existing || !canReviewAiUpdateProposal(user, existing, readInvestmentSnapshot())) {
       sendJson(response, 404, { error: "Potential New Deal proposal not found." });
       return;
     }
     try {
       const result = await approveNewDealProposal(proposalId, user.email);
       sendJson(response, 200, {
-        proposal: serializeAiUpdateProposal(result.proposal, readInvestments()),
+        proposal: serializeAiUpdateProposal(result.proposal, readInvestmentSnapshot()),
         investment: result.investment,
         documents: result.documents,
         idempotent: result.idempotent
@@ -5584,7 +5605,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5618,7 +5639,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -6375,7 +6396,7 @@ const server = http.createServer(async (request, response) => {
       if (!canViewStoredUpload(user, requestedUpload, {
         companyDocuments: readCompanyDocuments(),
         proposals: readAiUpdateProposals(),
-        investments: readInvestments()
+        investments: readInvestmentSnapshot()
       })) {
         sendText(response, 403, "Forbidden");
         return;

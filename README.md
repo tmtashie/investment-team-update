@@ -70,13 +70,13 @@ node server.js
 
 ## Microsoft 365 investment email intake
 
-Microsoft 365 intake is disabled by default. Microsoft 365 tenant setup, application consent, and Graph permissions are operational prerequisites managed outside this repository. Configure those prerequisites and the environment variables above before setting `AI_EMAIL_INTAKE_ENABLED=true`.
+Microsoft 365 intake is disabled by default. Microsoft 365 tenant setup and mailbox-scoped, read-only Exchange application authorization are operational prerequisites managed outside this repository. Configure those prerequisites and the environment variables above before setting `AI_EMAIL_INTAKE_ENABLED=true`.
 
 An editor starts each intake run manually from the AI Update Inbox by selecting `Check for new investment emails`. The app requests up to `AI_EMAIL_MAX_MESSAGES_PER_RUN` of the most recent messages in the configured mailbox folder and reports how many were processed, skipped, or failed.
 
 A master editor can select `Preview intake window` to inspect that same ordered Graph message window without running intake. The preview shows message identifiers, sender and subject metadata, allowlist and intake-state outcomes, attachment metadata, and projected message/run attachment budgets. It does not reserve messages, write intake state, download attachment content, invoke analysis, or create proposals.
 
-The intake accepts meaningful email-body text and non-inline PDF attachments. HTML email is normalized to text, and obvious signatures and quoted thread content are removed before analysis. Inline files and attachments other than PDFs are skipped.
+Intake normalizes HTML, removes obvious signatures and quoted thread content, and analyzes the email body and extractable text from supported PDFs. Other allowed non-inline files are preserved for human review. A single-opportunity proposal carries its source attachments and download failures. For multi-opportunity messages, only explicitly assigned files appear on each proposal. The message intake state retains the full attachment inventory.
 
 Sender controls are optional. When `AI_EMAIL_ALLOWED_SENDERS` is populated, a message must come from one of those exact addresses. When `AI_EMAIL_ALLOWED_DOMAINS` is populated, its sender domain must be listed. When both settings are populated, both checks must pass. Leaving both empty permits any sender whose message is present in the configured folder.
 
@@ -88,7 +88,7 @@ One source email may describe multiple investment opportunities. Intake first pa
 
 For a legacy pending proposal created before opportunity partitioning, a master editor can explicitly select `Reanalyze source into opportunities`. The server fetches the exact preserved Graph message, verifies its Internet Message ID and configured intake folder, reuses attachment hashes, and creates only pending replacement proposals. The legacy proposal is marked `superseded` only after replacements exist. Reanalysis never approves a proposal or creates an investment.
 
-Automated intake must find explicit portfolio evidence before it creates a proposal, and the existing source-evidence safety checks still apply. Successful analysis creates a `pending` proposal only. It never approves or applies an investment update: an authorized human must review and approve or reject each proposal in the AI Update Inbox.
+An automated portfolio update requires explicit matching evidence from the source. An intake run with limited holdings access defers a source when a restricted holding could match, so an authorized reviewer can retry it. Successful analysis creates a `pending` proposal only. It never approves or applies an investment update: an authorized human must review and approve or reject each proposal in the AI Update Inbox.
 
 ### Unattended polling
 

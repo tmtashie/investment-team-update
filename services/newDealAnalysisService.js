@@ -831,7 +831,6 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
         currentStatusOverride: opportunity.currentStatus,
         filename: opportunityAttachments.map((attachment) => attachment.name).join(" | "),
         sourceText: [
-          `Opportunity: ${opportunity.name}`,
           opportunity.includeFullEmailBody ? cleanString(source && source.emailBodyText, MAX_SOURCE_TEXT_LENGTH) : "",
           ...opportunity.emailEvidence.map((evidence) => `Newer email evidence: ${evidence}`),
           opportunity.currentStatus && opportunity.currentStatus.sourceEvidence

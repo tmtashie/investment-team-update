@@ -49,6 +49,7 @@ function normalizeStateEntry(entry) {
         hash: cleanString(attachment && attachment.hash, 128),
         id: cleanString(attachment && attachment.id, 120),
         name: cleanString(attachment && attachment.name, 500),
+        graphAttachmentId: cleanString(attachment && attachment.graphAttachmentId, 500),
         storedName: cleanString(attachment && attachment.storedName, 500),
         url: cleanString(attachment && attachment.url, 1000),
         contentType: cleanString(attachment && attachment.contentType, 200),
@@ -206,7 +207,7 @@ function createAiEmailIntakeStateService({
         reservedAt: normalized.reservedAt || entries[index].reservedAt,
         attachmentHashes: Array.from(new Set(entries[index].attachmentHashes.concat(normalized.attachmentHashes))),
         attachments: Array.from(new Map(entries[index].attachments.concat(normalized.attachments).map((attachment) => [
-          attachment.hash || attachment.storedName || attachment.name,
+          attachment.graphAttachmentId || attachment.hash || attachment.storedName || attachment.name,
           attachment
         ])).values()),
         proposalIds: Array.from(new Set(entries[index].proposalIds.concat(normalized.proposalIds))),

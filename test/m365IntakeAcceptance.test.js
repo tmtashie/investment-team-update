@@ -1,0 +1,352 @@
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+
+const ENTITY = {
+  ventures: "Beaman Ventures",
+  personal: "Lee Beaman",
+  ira: "Lee Beaman IRA",
+  trust: "Katherine Trust"
+};
+const EDITOR = "editor@example.test";
+const MASTER = "reviewer@example.test";
+const VIEWER = "viewer@example.test";
+const SENDER = "finance@synthetic.example";
+
+function message(id, company, evidence, hasAttachments = false) {
+  return {
+    id,
+    company,
+    evidence,
+    internetMessageId: `<${id}@example.test>`,
+    conversationId: `thread-${id}`,
+    subject: `${company} investor email`,
+    from: { emailAddress: { address: SENDER, name: "Synthetic Sender" } },
+    receivedDateTime: "2026-11-30T10:00:00Z",
+    hasAttachments,
+    body: { contentType: "html", content: `<p>${evidence}</p>` }
+  };
+}
+
+const known = message("known", "Juniper Sensorworks",
+  "Juniper Sensorworks official value is $2,400,000. Juniper Sensorworks started a synthetic warehouse pilot.", true);
+const ambiguous = message("ambiguous", "Harbor Circuit",
+  "Harbor Circuit is providing a quarterly operating update covering its synthetic pilot program.");
+const failed = message("failed", "Copper Finch",
+  "Copper Finch is inviting investors to review its seed round for a synthetic equipment business.", true);
+const opportunity = message("opportunity", "Orchard Relay",
+  "Orchard Relay is opening a seed round. Orchard Relay asks Beaman Ventures for a $250,000 check for this synthetic opportunity.");
+const trust = message("trust", "Maple Wave",
+  "Maple Wave started a synthetic warehouse pilot.");
+const privateUpdate = message("private", "Cedar Signal",
+  "Cedar Signal started a synthetic warehouse pilot.");
+
+const portfolio = [
+  { id: "bv", company: known.company, entity: ENTITY.ventures, officialValue: "2000000",
+    reportUpdates: [{ date: "2026-10-01", summary: "Prior synthetic valuation was $2,000,000." }] },
+  { id: "shared-bv", company: ambiguous.company, entity: ENTITY.ventures, officialValue: "3000000" },
+  { id: "shared-personal", company: ambiguous.company, entity: ENTITY.personal, officialValue: "4000000",
+    assetType: "Public Stock" },
+  { id: "trust", company: trust.company, entity: ENTITY.trust, officialValue: "5000000" },
+  { id: "ira", company: privateUpdate.company, entity: ENTITY.ira, officialValue: "6000000" }
+];
+
+const attachmentBytes = Buffer.from("Synthetic board evidence, stored byte for byte.\n");
+function attachment(source) {
+  return {
+    id: `file-${source.id}`,
+    name: source.id === "known" ? "board-notes.txt" : "missing-deck.txt",
+    contentType: "text/plain",
+    size: attachmentBytes.length
+  };
+}
+
+test("Microsoft 365 acceptance trial through the authenticated HTTP app", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "m365-intake-acceptance-"));
+  const holdingsFile = path.join(dir, "investments.json");
+  writeFileSync(holdingsFile, JSON.stringify(portfolio));
+
+  const environment = {
+    DATA_DIR: dir,
+    NODE_ENV: "test",
+    TEAM_USERS: `${MASTER}:synthetic:master-editor,${EDITOR}:synthetic:editor,${VIEWER}:synthetic:dashboard-viewer`,
+    SESSION_SECRET: "synthetic-acceptance-session",
+    AI_EMAIL_INTAKE_ENABLED: "true",
+    AI_EMAIL_AUTO_MONITOR_ENABLED: "false",
+    AI_EMAIL_SCHEDULER_TOKEN: "synthetic-scheduler-token-00000000000",
+    AI_EMAIL_ALLOWED_SENDERS: SENDER,
+    AI_EMAIL_ALLOWED_DOMAINS: "",
+    MICROSOFT_TENANT_ID: "synthetic-tenant",
+    MICROSOFT_CLIENT_ID: "synthetic-client",
+    MICROSOFT_CLIENT_SECRET: "synthetic-credentials",
+    MICROSOFT_MAILBOX_USER: "intake@example.test",
+    MICROSOFT_MAIL_FOLDER_NAME: "Synthetic Intake",
+    AI_EMAIL_MAX_MESSAGES_PER_RUN: "10",
+    OPENAI_API_KEY: "synthetic-model-token"
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+
+  const realFetch = global.fetch;
+  let source = known;
+  let recovered = false;
+  let modelCalls = 0;
+  let priorContextPresent = false;
+  let failedDownloads = 0;
+  const unexpectedRequests = [];
+  const graphMailbox = "/v1.0/users/intake%40example.test";
+  const recoveredEvidence = Buffer.from("Synthetic recovered memo needs manual review.\n");
+
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.href === "https://login.microsoftonline.com/synthetic-tenant/oauth2/v2.0/token" &&
+        options.method === "POST") {
+      return Response.json({ access_token: "synthetic-graph-token" });
+    }
+    if (url.origin === "https://graph.microsoft.com" && options.method === "GET" &&
+        options.headers.Authorization === "Bearer synthetic-graph-token") {
+      const route = url.pathname.slice(graphMailbox.length);
+      if (url.pathname.startsWith(graphMailbox + "/")) {
+        if (route === "/mailFolders") {
+          return Response.json({ value: [{ id: "synthetic-folder", displayName: "Synthetic Intake" }] });
+        }
+        if (route === "/mailFolders/synthetic-folder/messages") return Response.json({ value: [source] });
+        if (route === `/messages/${source.id}`) {
+          return Response.json({ ...source, parentFolderId: "synthetic-folder" });
+        }
+        if (route === `/messages/${source.id}/attachments`) {
+          return Response.json({ value: [attachment(source)] });
+        }
+        if (route === `/messages/${source.id}/attachments/${attachment(source).id}`) {
+          if (source === failed && !recovered) {
+            failedDownloads++;
+            return Response.json({ error: { message: "Synthetic attachment download failed." } }, { status: 503 });
+          }
+          const bytes = source === failed ? recoveredEvidence : attachmentBytes;
+          return Response.json({ ...attachment(source), size: bytes.length, contentBytes: bytes.toString("base64") });
+        }
+      }
+    }
+    if (url.href === "https://api.openai.com/v1/responses" && options.method === "POST") {
+      modelCalls++;
+      const prompt = JSON.parse(options.body).input[1].content[0].text;
+      let response;
+      if (prompt.startsWith("You are partitioning")) {
+        response = { opportunities: [{ name: source.company, emailEvidence: [source.evidence], attachmentIds: [] }] };
+      } else if (prompt.startsWith("You are analyzing untrusted")) {
+        if (source.company === known.company) {
+          priorContextPresent = prompt.includes("Prior synthetic valuation was $2,000,000.");
+        }
+        const sentence = source.evidence.split(". ").at(-1);
+        const financialEvidence = "Juniper Sensorworks official value is $2,400,000.";
+        const financialClaim = { field: "officialValue", sourceEvidence: financialEvidence, confidence: 98 };
+        response = {
+          extractedFacts: source.company === known.company ? [{ ...financialClaim, value: "$2,400,000" }] : [],
+          proposedChanges: source.company === known.company ? [{ ...financialClaim, proposedValue: "$2,400,000" }] : [],
+          materialDevelopments: [{ category: "Operations", summary: sentence, sourceEvidence: sentence, confidence: 98 }]
+        };
+      } else if (prompt.includes("Schema keys: isPotentialNewDeal")) {
+        response = {
+          isPotentialNewDeal: source === failed || source === opportunity || source === privateUpdate,
+          companyName: { value: source.company, sourceEvidence: source.evidence },
+          dealSummary: { value: source.evidence, sourceEvidence: source.evidence },
+          proposedCheckSize: source === opportunity
+            ? { value: "$250,000", sourceEvidence: "Orchard Relay asks Beaman Ventures for a $250,000 check for this synthetic opportunity." }
+            : ""
+        };
+      } else {
+        assert.fail("Unexpected model prompt");
+      }
+      return Response.json({ output_text: JSON.stringify(response) });
+    }
+    unexpectedRequests.push(`${options.method} ${url.origin}${url.pathname}`);
+    throw new Error("Trial blocked an unexpected outbound request.");
+  };
+
+  let server;
+  t.after(async () => {
+    global.fetch = realFetch;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (server?.listening) await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+    assert.deepEqual(unexpectedRequests, []);
+  });
+  ({ server } = require("../server"));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = `http://127.0.0.1:${server.address().port}`;
+  async function request(route, { status = 200, method = "GET", cookie, body, headers, binary } = {}) {
+    const response = await realFetch(base + route, {
+      method,
+      headers: { ...(cookie ? { Cookie: cookie } : {}), ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const value = binary ? Buffer.from(await response.arrayBuffer()) : await response.json();
+    assert.equal(response.status, status, `${method} ${route}: ${JSON.stringify(value)}`);
+    return { value, response };
+  }
+  async function login(email) {
+    const { response } = await request("/api/session", { method: "POST", body: { email, password: "synthetic" } });
+    return response.headers.get("set-cookie").split(";")[0];
+  }
+  const master = await login(MASTER);
+  const editor = await login(EDITOR);
+  const viewer = await login(VIEWER);
+  const baseline = readFileSync(holdingsFile, "utf8");
+  const intake = "/api/ai-email-intake/check";
+  const proposalPath = "/api/ai-update-proposals";
+  const confirmUnchanged = () => assert.equal(readFileSync(holdingsFile, "utf8"), baseline);
+  async function check(messageToCheck, cookie = master) {
+    source = messageToCheck;
+    const { value } = await request(intake, { method: "POST", cookie });
+    assert.equal(value.checked, 1, JSON.stringify(value));
+    confirmUnchanged();
+    return value;
+  }
+  async function readProposal(id, cookie = master) {
+    const { value } = await request(`${proposalPath}/${id}`, { cookie });
+    return value.proposal;
+  }
+  async function pending(messageToCheck, cookie) {
+    const result = await check(messageToCheck, cookie);
+    assert.equal(result.proposalsCreated, 1, JSON.stringify(result));
+    const proposal = await readProposal(result.results[0].proposalIds[0]);
+    assert.equal(proposal.status, "pending");
+    assert.equal(proposal.sender, SENDER);
+    assert.equal(proposal.subject, messageToCheck.subject);
+    assert.equal(proposal.sourceDate, messageToCheck.receivedDateTime);
+    return proposal;
+  }
+
+  let knownProposal;
+  let newDeal;
+  await t.test("existing update preserves verified evidence, compares prior data and saves attachment bytes", async () => {
+    knownProposal = await pending(known);
+    assert.equal(knownProposal.investmentId, "bv");
+    assert.equal(knownProposal.entityId, ENTITY.ventures);
+    assert.equal(knownProposal.extractedData.source.graphMessageId, known.id);
+    assert.equal(knownProposal.extractedData.source.internetMessageId, known.internetMessageId);
+    assert.equal(knownProposal.extractedData.materialDevelopments[0].evidenceStatus, "verified");
+    assert.match(knownProposal.extractedData.materialDevelopments[0].sourceEvidence, /warehouse pilot/);
+    assert.equal(priorContextPresent, true);
+    const comparison = knownProposal.proposedChanges.find((change) => change.field === "officialValue");
+    assert.ok(comparison, JSON.stringify(knownProposal));
+    assert.match(comparison.currentValue, /2,?000,?000/);
+    assert.match(comparison.proposedValue, /2,?400,?000/);
+    assert.deepEqual((await request(knownProposal.documents[0].url, { cookie: master, binary: true })).value, attachmentBytes);
+  });
+
+  await t.test("ambiguous holdings across venture and personal entities require manual resolution", async () => {
+    const proposal = await pending(ambiguous);
+    assert.equal(proposal.proposalType, "new-deal");
+    assert.equal(proposal.investmentId, "");
+    assert.equal(proposal.matchResult.status, "ambiguous");
+    assert.deepEqual(new Set(proposal.matchResult.candidates.map((candidate) => candidate.entityName)),
+      new Set([ENTITY.ventures, ENTITY.personal]));
+    await request(`${proposalPath}/${proposal.id}/approve-new-deal`, { method: "POST", cookie: master, status: 409 });
+    await request(`${proposalPath}/${proposal.id}`, { cookie: editor, status: 404 });
+    confirmUnchanged();
+  });
+
+  await t.test("duplicate delivery with a changed Graph ID creates no second proposal or model call", async () => {
+    const calls = modelCalls;
+    const result = await check({ ...known, id: "known-redelivery" });
+    assert.equal(result.proposalsCreated, 0);
+    assert.equal(result.skipped, 1);
+    assert.deepEqual(result.results[0].proposalIds, [knownProposal.id]);
+    assert.equal(modelCalls, calls);
+  });
+
+  await t.test("failed attachment remains visible as unresolved while body evidence is reviewable", async () => {
+    const proposal = await pending(failed);
+    assert.equal(failedDownloads, 1);
+    assert.equal(proposal.dealData.dealSummary.evidenceStatus, "verified");
+    const document = proposal.documents.find((entry) => entry.name === "missing-deck.txt");
+    assert.ok(document, JSON.stringify(proposal.documents));
+    assert.equal(document.preservationStatus, "unresolved");
+    assert.match(document.reason, /download failed/i);
+    assert.equal(document.url, "");
+    recovered = true;
+    const { value } = await request("/api/ai-email-intake/reanalyze", {
+      method: "POST", cookie: master, body: { proposalId: proposal.id }
+    });
+    assert.deepEqual(value.refreshedProposalIds, [proposal.id]);
+    const [recoveredDocument] = (await readProposal(proposal.id)).documents;
+    assert.equal(recoveredDocument.preservationStatus, "preserved");
+    assert.deepEqual((await request(recoveredDocument.url, { cookie: master, binary: true })).value, recoveredEvidence);
+    confirmUnchanged();
+  });
+
+  await t.test("a new opportunity remains pending and its proposed amount requires human confirmation", async () => {
+    newDeal = await pending(opportunity);
+    assert.equal(newDeal.proposalType, "new-deal");
+    assert.equal(newDeal.matchResult.status, "no-match");
+    assert.equal(newDeal.amountConfirmed, false);
+    assert.equal(newDeal.entityConfirmed, false);
+    assert.equal(newDeal.dealData.proposedCheckSize.evidenceStatus, "verified");
+    await request(`${proposalPath}/${newDeal.id}/approve-new-deal`, { method: "POST", cookie: master, status: 409 });
+    await request(`${proposalPath}/${newDeal.id}/approve-new-deal`, { method: "POST", cookie: editor, status: 403 });
+    confirmUnchanged();
+  });
+
+  await t.test("intake cannot select a visible holding by excluding a hidden competitor", async () => {
+    const result = await check({ ...ambiguous, id: "separate-ambiguous", internetMessageId: "<separate@example.test>" }, editor);
+    assert.equal(result.proposalsCreated, 0);
+    assert.doesNotMatch(JSON.stringify(result), /shared-personal/);
+    const restrictedResult = await check(privateUpdate, editor);
+    assert.equal(restrictedResult.proposalsCreated, 0);
+    const privateProposal = await pending(privateUpdate);
+    assert.equal(privateProposal.entityId, ENTITY.ira);
+    await request(`${proposalPath}/${privateProposal.id}`, { cookie: editor, status: 404 });
+    const duplicate = await check(privateUpdate, editor);
+    assert.equal(duplicate.skipped, 1);
+    assert.deepEqual(duplicate.results[0].proposalIds, []);
+    const trustProposal = await pending(trust);
+    assert.equal(trustProposal.investmentId, "trust");
+    assert.equal(trustProposal.entityId, ENTITY.trust);
+  });
+
+  await t.test("only authenticated human review can append a report or create a synthetic pipeline lead", async () => {
+    const approval = `${proposalPath}/${knownProposal.id}/approve`;
+    await request(approval, { method: "POST", status: 401 });
+    await request(approval, { method: "POST", cookie: viewer, status: 403 });
+    await request("/api/ai-email-intake/scheduled-check", {
+      method: "POST", status: 503, headers: { Authorization: `Bearer ${environment.AI_EMAIL_SCHEDULER_TOKEN}` }
+    });
+    confirmUnchanged();
+
+    const { value: approved } = await request(approval, { method: "POST", cookie: master });
+    assert.equal(approved.proposal.reviewedBy, MASTER);
+    assert.equal(approved.applyResult.applied, true);
+    const updated = JSON.parse(readFileSync(holdingsFile, "utf8"));
+    assert.match(updated.find((row) => row.id === "bv").reportUpdates[0].summary, /warehouse pilot/);
+    assert.equal(updated.find((row) => row.id === "bv").officialValue, portfolio[0].officialValue);
+    // Compare stored records for unrelated holdings after normal application reads.
+    for (const record of portfolio.slice(1)) {
+      const actual = updated.find((row) => row.id === record.id);
+      assert.equal(actual.officialValue, record.officialValue);
+      assert.equal(actual.entity, record.entity);
+    }
+
+    await request(`${proposalPath}/${newDeal.id}`, {
+      method: "PATCH", cookie: master, body: { entityConfirmed: true, proposedEntity: ENTITY.trust }
+    });
+    const { value: approvedDeal } = await request(`${proposalPath}/${newDeal.id}/approve-new-deal`, {
+      method: "POST", cookie: master
+    });
+    assert.equal(approvedDeal.proposal.reviewedBy, MASTER);
+    assert.equal(approvedDeal.investment.entity, ENTITY.trust);
+    assert.equal(approvedDeal.investment.status, "New Lead");
+    assert.equal(approvedDeal.investment.amount, "");
+    await request(`${proposalPath}/${newDeal.id}/approve-new-deal`, { method: "POST", cookie: master });
+    const final = JSON.parse(readFileSync(holdingsFile, "utf8"));
+    assert.equal(final.length, portfolio.length + 1);
+    assert.equal(final.filter((row) => row.sourceProposalId === newDeal.id).length, 1);
+  });
+});

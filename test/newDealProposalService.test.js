@@ -179,3 +179,20 @@ test("multiple emails for one opportunity coalesce attachments by hash", () => {
   assert.deepEqual(harness.getStored()[0].sourceMessageKeys.sort(), ["message-1", "message-2"]);
   assert.equal(harness.getStored()[0].documents.length, 2);
 });
+
+test("separate emails with the same opportunity fingerprint retain distinct review scopes", () => {
+  const { service, getStored } = createHarness();
+  const shared = { proposalType: "new-deal", opportunityFingerprint: "shared", proposedEntity: "Beaman Ventures" };
+  const standalone = service.saveAiUpdateProposal({
+    ...shared, sourceMessageKey: "standalone", matchResult: { status: "no-match" }
+  });
+  const ambiguous = service.saveAiUpdateProposal({
+    ...shared, sourceMessageKey: "ambiguous",
+    matchResult: { status: "ambiguous", candidates: [{ investmentId: "restricted" }] }
+  });
+  const trust = service.saveAiUpdateProposal({
+    ...shared, sourceMessageKey: "trust", proposedEntity: "Katherine Trust", matchResult: { status: "no-match" }
+  });
+  assert.equal(new Set([standalone.id, ambiguous.id, trust.id]).size, 3);
+  assert.equal(getStored().length, 3);
+});

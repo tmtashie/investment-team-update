@@ -3,7 +3,7 @@ services:
     name: investment-team-updates
     runtime: node
     plan: starter
-    buildCommand: "npm install"
+    buildCommand: "npm ci"
     startCommand: "node server.js"
     healthCheckPath: /api/health
     disk:

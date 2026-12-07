@@ -1,3 +1,4 @@
+const { generateInvestmentMatchCandidates } = require("./investmentMatchService");
 const crypto = require("crypto");
 
 function cleanString(value, maxLength = 2000) {
@@ -306,6 +307,7 @@ function createAiEmailIntakeService({
   canViewEntity = () => true,
   makeId = () => crypto.randomUUID(),
   saveUpload,
+  houseDomains = [],
   allowedSenders = "",
   allowedDomains = ""
 }) {
@@ -413,13 +415,13 @@ function createAiEmailIntakeService({
     message,
     bodyText,
     investments,
+    restrictedInvestments = [],
     entitiesForUser,
     analyzedAt,
     replacePendingSourceOpportunities = false,
     deferProposalPersistence = false
   }) {
     const prepared = await prepareNewDealSource(message, bodyText);
-    const preserved = preserveNewDealAttachments(message, analyzedAt, prepared.pdfExtractions);
     const analyzeMany = typeof analyzePotentialNewDeals === "function"
       ? analyzePotentialNewDeals
       : async ({ source, investments: availableInvestments }) => [{
@@ -428,12 +430,25 @@ function createAiEmailIntakeService({
           result: await analyzePotentialNewDeal({ source, investments: availableInvestments })
         }];
     const partitions = await analyzeMany({ source: prepared.source, investments });
+    // A visible investment cannot win solely because a competing holding is hidden.
+    // Check before saving any proposal so a reviewer with broader access can retry.
+    if (restrictedInvestments.length && partitions.some((partition) =>
+      generateInvestmentMatchCandidates({
+        source: partition.source,
+        investments: restrictedInvestments,
+        houseDomains
+      }).best
+    )) {
+      throw new Error("Source requires intake by a reviewer with access to the matching holdings.");
+    }
+    const preserved = preserveNewDealAttachments(message, analyzedAt, prepared.pdfExtractions);
     const proposals = [];
     const children = [];
     const sourceMessageKey = stateService.messageDedupeKey(message);
     for (const partition of partitions) {
       const opportunityDocuments = preserved.documents.filter((document) =>
-        !partition.opportunity.attachmentIds || partition.opportunity.attachmentIds.includes(document.graphAttachmentId)
+        partitions.length === 1 || !partition.opportunity.attachmentIds ||
+        partition.opportunity.attachmentIds.includes(document.graphAttachmentId)
       );
       if (partition.result.route === "existing-investment") {
         const updateResult = await analyzeSource({
@@ -478,6 +493,12 @@ function createAiEmailIntakeService({
         confidenceScore: analysis.matchResult.confidence,
         matchReason: analysis.matchResult.reason,
         summary: analysis.dealData.dealSummary.value || analysis.classificationReason || "Potential new deal from Microsoft 365 email.",
+        extractedData: {
+          source: {
+            graphMessageId: message.id,
+            internetMessageId: message.internetMessageId
+          }
+        },
         dealData: analysis.dealData,
         matchResult: analysis.matchResult,
         opportunityName: partition.opportunity.name,
@@ -635,7 +656,10 @@ function createAiEmailIntakeService({
       };
     }
 
-    const investments = filterInvestmentsForUser(readInvestments(), user);
+    const allInvestments = readInvestments();
+    const investments = filterInvestmentsForUser(allInvestments, user);
+    const visibleIds = new Set(investments.map((investment) => investment.id));
+    const restrictedInvestments = allInvestments.filter((investment) => !visibleIds.has(investment.id));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     try {
@@ -682,7 +706,9 @@ function createAiEmailIntakeService({
         const childResults = [];
 
         if (typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
-          const newDealResult = await processPotentialNewDeals({ message, bodyText, investments, entitiesForUser, analyzedAt });
+          const newDealResult = await processPotentialNewDeals({
+            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt
+          });
           proposalIds.push(...newDealResult.proposals.map((proposal) => proposal.id));
           attachmentHashes.push(...newDealResult.attachmentHashes);
           childResults.push(...newDealResult.children);
