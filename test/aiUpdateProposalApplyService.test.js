@@ -142,3 +142,65 @@ test("approval apply does not mutate investment when no verified material develo
   assert.equal(result.applied, false);
   assert.equal(result.appendedReportUpdate, null);
 });
+
+test("approved reports preserve verified revenue comparisons and runway as sourced text, never valuation marks", () => {
+  const proposal = createProposal();
+  proposal.extractedData.facts = [
+    { field: "revenue", value: "$3.0M", period: "Q2 2026", evidenceStatus: "verified",
+      sourceEvidence: "Q2 2026 revenue was $3.0M versus $2.5M in Q1.", sourcePage: 4 },
+    { field: "runway", value: "12 months", period: "June 2026", evidenceStatus: "verified",
+      sourceEvidence: "As of June 2026 cash runway was 12 months.", sourcePage: 5 },
+    { field: "officialValue", value: "$9M", evidenceStatus: "verified",
+      sourceEvidence: "Illustrative official value $9M.", sourcePage: 6 },
+    { field: "EBITDA", value: "$5M", evidenceStatus: "unresolved",
+      sourceEvidence: "No EBITDA result was provided.", sourcePage: 7 }
+  ];
+  const investment = {
+    id: "healing-id", company: "Healing Innovations", entity: "Beaman Ventures",
+    amount: "1000000", officialValue: "1234567", internalValue: "987654",
+    reportUpdates: [{ date: "2026-06-01", summary: "Previous report" }]
+  };
+  let saved;
+  const applied = applyApprovedAiUpdateProposalToInvestment({
+    proposal, investment, approver: "reviewer@example.test",
+    approvedAt: "2026-08-28T20:30:00.000Z",
+    normalizeStructuredRows: (rows) => rows || [],
+    updateInvestment: (id, value) => { assert.equal(id, investment.id); saved = value; return value; }
+  });
+  assert.equal(applied.applied, true);
+  assert.equal(saved.officialValue, investment.officialValue);
+  assert.equal(saved.internalValue, investment.internalValue);
+  assert.equal(saved.amount, investment.amount);
+  assert.equal(saved.entity, investment.entity);
+  assert.equal(saved.reportUpdates.length, 2);
+  const report = saved.reportUpdates[0];
+  assert.equal(report.date, "2026-08-28");
+  assert.match(report.keyMetrics, /Revenue \(Q2 2026\): \$3\.0M/);
+  assert.match(report.keyMetrics, /versus \$2\.5M in Q1/);
+  assert.match(report.keyMetrics, /Runway \(June 2026\): 12 months/);
+  assert.match(report.originalNotes, /Page 4: Q2 2026 revenue/);
+  assert.match(report.originalNotes, /Page 5: As of June 2026/);
+  assert.doesNotMatch(report.keyMetrics, /Illustrative official value|\$9M|\$5M/);
+  assert.equal(saved.reportUpdates[1].summary, "Previous report");
+});
+
+test("a metrics-only approval appends a sourced report and unverified facts cannot create one", () => {
+  const proposal = createProposal();
+  proposal.extractedData.materialDevelopments = [];
+  proposal.extractedData.facts = [
+    { field: "mrr", value: "$152,000", period: "November 2026",
+      sourceEvidence: "November 2026 MRR was $152,000.", evidenceStatus: "verified", sourcePage: 2 },
+    { field: "runway", value: "9 months", sourceEvidence: "", evidenceStatus: "unresolved" },
+    { field: "valuation", value: "$20M", sourceEvidence: "Valuation estimate $20M.",
+      evidenceStatus: "verified" }
+  ];
+  const report = buildApprovedMaterialDevelopmentsReportUpdate(
+    proposal, "approver@example.test", "2026-12-07T14:00:00.000Z"
+  );
+  assert.ok(report);
+  assert.match(report.keyMetrics, /November 2026 MRR was \$152,000/);
+  assert.doesNotMatch(JSON.stringify(report), /9 months|\$20M/);
+  proposal.extractedData.facts[0].evidenceStatus = "unresolved";
+  assert.equal(buildApprovedMaterialDevelopmentsReportUpdate(
+    proposal, "approver@example.test", "2026-12-07T14:00:00.000Z"), null);
+});
