@@ -28,6 +28,39 @@ function verifiedMaterialDevelopmentsFromProposal(proposal) {
     .filter((item) => item.summary && item.sourceEvidence);
 }
 
+// Report-only metrics are not valuation or invested-capital updates.
+// Retain the source's wording and reporting period; never invent comparisons.
+const OPERATING_LABELS = {
+  revenue: "Revenue", ebitda: "EBITDA", mrr: "MRR", arr: "ARR",
+  monthlyrecurringrevenue: "MRR", annualrecurringrevenue: "ARR",
+  cash: "Cash", cashbalance: "Cash balance", runway: "Runway",
+  customercount: "Customers", customers: "Customers", subscribers: "Subscribers",
+  unitsold: "Units sold", unitssold: "Units sold", unitsinstalled: "Units installed",
+  pipeline: "Pipeline", pipelineamount: "Pipeline", trainings: "Trainings"
+};
+
+function verifiedOperatingMetricsFromProposal(proposal) {
+  const data = proposal && proposal.extractedData || {};
+  const facts = Array.isArray(data.facts) ? data.facts : [];
+  const result = [];
+  const seen = new Set();
+  for (const fact of facts) {
+    if (cleanString(fact && fact.evidenceStatus).toLowerCase() !== "verified") continue;
+    const key = cleanString(fact.field, 160).toLowerCase().replace(/[^a-z0-9]/g, "");
+    const label = OPERATING_LABELS[key];
+    const value = fact.value === 0 ? "0" : cleanString(fact.value, 120);
+    const evidence = cleanString(fact.sourceEvidence, 1000);
+    if (!label || !value || !evidence) continue;
+    const period = cleanString(fact.period, 120);
+    const page = cleanString(fact.sourcePage, 40);
+    const identity = JSON.stringify([label, value, period, evidence, page]);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    result.push({label, value, period, evidence, page});
+  }
+  return result;
+}
+
 function getProposalSourceFilename(proposal) {
   const extractedData = proposal && proposal.extractedData && typeof proposal.extractedData === "object"
     ? proposal.extractedData
@@ -44,7 +77,7 @@ function getProposalAttachmentLink(proposal) {
   return cleanString((document && (document.url || document.name)) || proposal.sourceIdentifier, 1000);
 }
 
-function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver) {
+function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver, metrics = []) {
   const header = [
     `AI update proposal: ${cleanString(proposal && proposal.id, 120)}`,
     `Approved by: ${cleanString(approver, 240) || "Unknown"}`,
@@ -58,17 +91,29 @@ function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, appro
       return `- ${item.summary}\n  Evidence: ${page}${item.sourceEvidence}${confidence}`;
     })
     .join("\n");
-  return `${header}\n\nVerified material developments:\n${evidence}`;
+  const metricEvidence = metrics.map((item) =>
+    `- ${item.label}${item.period ? ` (${item.period})` : ""}: ${item.value}\n  Evidence: ${item.page ? `Page ${item.page}: ` : ""}${item.evidence}`
+  ).join("\n");
+  return [header,
+    evidence ? `Verified material developments:\n${evidence}` : "",
+    metricEvidence ? `Verified source-reported operating metrics:\n${metricEvidence}` : ""
+  ].filter(Boolean).join("\n\n");
 }
 
 function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt) {
   const developments = verifiedMaterialDevelopmentsFromProposal(proposal);
-  if (!developments.length) {
+  const metrics = verifiedOperatingMetricsFromProposal(proposal);
+  if (!developments.length && !metrics.length) {
     return null;
   }
   const sourceFilename = getProposalSourceFilename(proposal);
   const date = cleanString(proposal && proposal.sourceDate, 80) || approvedAt;
-  const summary = developments.map((item) => `• ${item.summary}`).join("\n");
+  const metricLines = metrics.map((item) =>
+    `• ${item.label}${item.period ? ` (${item.period})` : ""}: ${item.value} — source: ${item.evidence}`
+  );
+  const summary = developments.length
+    ? developments.map((item) => `• ${item.summary}`).join("\n")
+    : metricLines.join("\n");
 
   return {
     date,
@@ -77,7 +122,7 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
     reportPeriod: cleanString(proposal && proposal.sourceDate, 120),
     sourceType: cleanString(proposal && proposal.sourceType, 80),
     summary,
-    originalNotes: buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver),
+    originalNotes: buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver, metrics),
     aiSummary: summary,
     keyWins: developments
       .filter((item) => /customer|win|sales|progress|operational|operations|r&d|rd|financing|capital/i.test(item.category))
@@ -87,10 +132,9 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
       .filter((item) => /risk|concern|delay|issue/i.test(item.category))
       .map((item) => `• ${item.summary}`)
       .join("\n"),
-    keyMetrics: developments
+    keyMetrics: [...metricLines, ...developments
       .filter((item) => /\d/.test(item.summary))
-      .map((item) => `• ${item.summary}`)
-      .join("\n"),
+      .map((item) => `• ${item.summary}`)].join("\n"),
     attachmentLink: getProposalAttachmentLink(proposal),
     sourceUpdateId: cleanString(proposal && proposal.id, 120),
     aiProposalId: cleanString(proposal && proposal.id, 120),
@@ -114,7 +158,7 @@ function applyApprovedAiUpdateProposalToInvestment({
   if (!update) {
     return {
       applied: false,
-      message: "Approval recorded. No verified material developments were available to append to the live investment.",
+      message: "Approval recorded. No verified material developments or operating metrics were available to append to the live investment.",
       appendedReportUpdate: null,
       ignoredProposedChanges: Array.isArray(proposal && proposal.proposedChanges)
         ? proposal.proposedChanges.length
