@@ -1,5 +1,8 @@
 const { reportCalendarDate } = require("../public/aiUpdateSafety");
-const { metricDefinition, previousReportedMetric } = require("./investorReportMetrics");
+const {
+  appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics,
+  metricDefinition, previousValueForChange, sourceStakeEstimates
+} = require("./investorReportMetrics");
 const {
   generateInvestmentMatchCandidates: generateSharedInvestmentMatchCandidates,
   confidenceFromDeterministicCandidate: sharedConfidenceFromDeterministicCandidate
@@ -155,8 +158,8 @@ function getFieldContextTerms(field) {
     invested: ["invested", "funded", "paid in"],
     estimatedvaluation: ["estimated value", "estimated valuation", "management estimate", "estimates", "estimated"],
     monthlyburn: ["monthly burn", "monthly net burn", "cash burn", "per month"],
-    newcustomers: ["new enterprise customers", "new customers", "customer additions"],
-    expectedmoic: ["expected moic", "projected moic", "target moic", "forecast moic"],
+    newcustomers: ["new enterprise customers", "new customers", "additional enterprise customers", "additional customers", "customer additions"],
+    expectedmoic: ["expected moic", "estimated moic", "implied moic", "projected moic", "target moic", "forecast moic"],
     nav: ["nav", "net asset value"],
     currentvalue: ["current value", "value", "nav"],
     capitalcall: ["capital call", "call"],
@@ -231,7 +234,7 @@ function findNumericMatch(span, value, field) {
   }
   if (metricDefinition(field)[0] === "newCustomers" && SMALL_COUNTS[targetValue]) {
     const written = SMALL_COUNTS[targetValue];
-    if (new RegExp(`\\b${written}\\s+new\\s+(?:enterprise\\s+)?customers?\\b`, "i").test(span)) {
+    if (new RegExp(`\\b${written}\\s+(?:new|additional)\\s+(?:enterprise\\s+)?customers?\\b`, "i").test(span)) {
       return { numericMatchFound: true, matchedNumericText: written };
     }
   }
@@ -1043,17 +1046,12 @@ function getCurrentInvestmentValue(investment, field) {
   return key && investment[key] !== undefined ? investment[key] : "";
 }
 
-function addCurrentValuesFromInvestment(changes, investment, sourceDate) {
+function addCurrentValuesFromInvestment(changes, investment, metrics) {
   return changes.map((change) => {
-    if (!investment) {
-      return change;
-    }
-    const [key] = metricDefinition(change.field || change.actionType, change.sourceEvidence);
-    const historical = previousReportedMetric({
-      ...change, key, value: change.proposedValue, role: key === "estimatedValuation" ? "estimate" : "reported"
-    }, investment.reportUpdates || [], reportCalendarDate(sourceDate), sourceDate);
-    const currentValue = historical?.value ||
-      (key === "estimatedValuation" ? "" : getCurrentInvestmentValue(investment, change.field || change.actionType));
+    const field = change.field || change.actionType;
+    const [key] = metricDefinition(field, change.sourceEvidence);
+    const currentValue = previousValueForChange(metrics, change) ||
+      (key === "estimatedValuation" ? "" : getCurrentInvestmentValue(investment, field));
     return { ...change, currentValue: currentValue === "" ? "Not currently recorded" : currentValue };
   });
 }
@@ -1484,6 +1482,8 @@ function normalizeAnalysisResult({
     matchedInvestment = deterministicBest.investment;
   }
 
+  if (!overrideInvestment && hasCompetingCandidate) matchedInvestment = null;
+
   const entityOverride = normalizeEntityOverride(entityOverrideId, entities, normalizeEntityName);
   if (entityOverrideId && !entityOverride) {
     throw new Error("Selected entity is not available.");
@@ -1557,7 +1557,8 @@ function normalizeAnalysisResult({
     factSource, unresolved, new Set(), "Extracted fact"
   );
   const verifiedPageFacts = enforceSourceEvidence(
-    pageExtractedFacts.map(normalizeFact), factSource, [], new Set(), "Extracted fact"
+    [...pageExtractedFacts, ...sourceStakeEstimates(sourceText, sourcePages)].map(normalizeFact),
+    factSource, [], new Set(), "Extracted fact"
   ).filter((fact) => fact.evidenceStatus === "verified");
   const uniqueFacts = new Map();
   for (const fact of consolidatedFacts.concat(verifiedPageFacts)) {
@@ -1590,26 +1591,20 @@ function normalizeAnalysisResult({
       .filter((fact) => fact.evidenceStatus === "unresolved")
       .map(evidenceWarningKey)
   );
-  const evidenceCheckedProposedChanges = addCurrentValuesFromInvestment(
-    enforceSourceEvidence(
-      asArray(raw.proposedChanges || raw.proposed_changes).map(normalizeProposedChange),
-      { sourceText, pages: sourcePages },
-      unresolved,
-      seenEvidenceWarnings,
-      "Proposed change"
-    ),
-    matchedInvestment,
-    sourceDate
+  const evidenceCheckedProposedChanges = enforceSourceEvidence(
+    asArray(raw.proposedChanges || raw.proposed_changes).map(normalizeProposedChange),
+    factSource, unresolved, seenEvidenceWarnings, "Proposed change"
   );
   const shouldEnforceEvidenceGate = hasEvidenceCorpus(sourceText, sourcePages);
-  const proposedChanges = shouldEnforceEvidenceGate
-    ? filterProposedChangesByEvidence(
-        evidenceCheckedProposedChanges,
-        extractedFacts,
-        warnings,
-        unresolved
-      )
+  const verifiedChanges = shouldEnforceEvidenceGate
+    ? filterProposedChangesByEvidence(evidenceCheckedProposedChanges, extractedFacts, warnings, unresolved)
     : evidenceCheckedProposedChanges;
+  const reportMetrics = buildInvestorReportMetrics({
+    sourceDate, extractedData: { facts: extractedFacts }, proposedChanges: verifiedChanges
+  }, matchedInvestment || {}, reportCalendarDate(sourceDate));
+  appendCalculatedRunway(reportMetrics);
+  const expectedMoic = expectedMoicFromMetrics(reportMetrics, matchedInvestment || {});
+  const proposedChanges = addCurrentValuesFromInvestment(verifiedChanges, matchedInvestment, reportMetrics);
   const whatChanged = shouldEnforceEvidenceGate
     ? enrichSafeWhatChangedSummary([], proposedChanges, materialDevelopments)
     : enrichWhatChangedSummary(raw.whatChanged || raw.what_changed, proposedChanges);
@@ -1654,6 +1649,8 @@ function normalizeAnalysisResult({
     materialDevelopments,
     whatChanged,
     proposedChanges,
+    reportMetrics,
+    expectedMoic,
     warnings: Array.from(new Set(warnings.filter(Boolean))),
     unresolved: Array.from(new Set(unresolved.filter(Boolean))),
     unverifiedClaims

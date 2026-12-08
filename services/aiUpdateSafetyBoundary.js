@@ -1,4 +1,4 @@
-const { buildInvestorReportMetrics, metricDefinition } = require("./investorReportMetrics");
+const { buildInvestorReportMetrics, metricDefinition, previousValueForChange } = require("./investorReportMetrics");
 const { reportCalendarDate } = require("../public/aiUpdateSafety");
 
 function parseAiNumericValue(value) {
@@ -276,10 +276,7 @@ function protectProposalCurrentValues(proposedChanges, investment, proposal, fac
   return proposedChanges.map((change) => {
     const field = getAiUpdateItemField(change);
     const [key] = metricDefinition(field, change.sourceEvidence);
-    const metric = metrics.find((item) => item.key === key && item.role !== "prior" &&
-      item.value === String(change.proposedValue) && item.sourceEvidence === change.sourceEvidence &&
-      item.period === String(change.period || ""));
-    const previous = metric?.previousValue || (key === "estimatedValuation"
+    const previous = previousValueForChange(metrics, change) || (key === "estimatedValuation"
       ? "Not currently recorded" : getProposalCurrentValueFromInvestment(investment, field));
     return { ...change, currentValue: previous };
   });

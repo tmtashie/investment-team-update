@@ -1,5 +1,5 @@
-const { reportCalendarDate, reportSourceUrl } = require("../public/aiUpdateSafety");
-const { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics } = require("./investorReportMetrics");
+const { formatReportDateTime, formatReportedMetricValue, reportCalendarDate, reportSourceUrl } = require("../public/aiUpdateSafety");
+const { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics, uniqueCurrentMetric } = require("./investorReportMetrics");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -56,7 +56,7 @@ function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, appro
   const header = [
     `AI update proposal: ${cleanString(proposal && proposal.id, 120)}`,
     `Approved by: ${cleanString(approver, 240) || "Unknown"}`,
-    `Approved at: ${approvedAt}`,
+    `Approved at: ${formatReportDateTime(approvedAt) || "Unknown"}`,
     `Source: ${cleanString(proposal && proposal.sourceType, 80) || "Unknown"}${getProposalSourceFilename(proposal) ? ` - ${getProposalSourceFilename(proposal)}` : ""}`
   ].join("\n");
   const evidence = developments
@@ -67,6 +67,24 @@ function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, appro
     })
     .join("\n");
   return `${header}\n\nVerified material developments:\n${evidence}`;
+}
+
+function buildExecutiveSummary(metrics, developments, expectedMoic) {
+  const materialKeys = ["revenue", "mrr", "arr", "cash", "monthlyBurn", "calculatedRunway", "estimatedValuation"];
+  const highlights = [];
+  for (const key of materialKeys) {
+    const metric = uniqueCurrentMetric(metrics, key);
+    if (!metric) continue;
+    const comparison = Number.isFinite(metric.changePercent) && metric.previousValue
+      ? ` (${metric.changePercent > 0 ? "+" : ""}${metric.changePercent}% from ${formatReportedMetricValue(metric.previousValue, metric.previousUnit)})` : "";
+    highlights.push(`${metric.label}: ${formatReportedMetricValue(metric.value, metric.unit)}${comparison}.`);
+  }
+  if (expectedMoic !== null) highlights.push(`Expected MOIC: ${expectedMoic.toFixed(2)}×.`);
+  if (!developments.some((item) => /\bcustomers?\b/i.test(item.summary))) {
+    const customers = metrics.filter((metric) => metric.key === "newCustomers" && metric.role === "reported");
+    if (customers.length === 1) highlights.push(`New customers: ${customers[0].value}.`);
+  }
+  return [...highlights, ...developments.map((item) => item.summary)].map((line) => `• ${line}`).join("\n");
 }
 
 function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt, investment = {}) {
@@ -80,16 +98,21 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
   const source = proposal.extractedData?.source || {};
   const materials = getReportSourceMaterials(proposal);
   const sourceFilename = getProposalSourceFilename(proposal);
-  const metricSummary = metrics.map((metric) => `• ${metric.label}: ${metric.value}${metric.unit === "months" ? " months" : ""}`).join("\n");
-  const summary = developments.map((item) => `• ${item.summary}`).join("\n") || metricSummary;
+  const metricSummary = metrics.map((metric) => `• ${metric.label}: ${formatReportedMetricValue(metric.value, metric.unit)}`).join("\n");
+  const summary = buildExecutiveSummary(metrics, developments, expectedMoic) || metricSummary;
+  const sender = cleanString(proposal.sender, 320);
+  const senderName = cleanString(source.senderName, 320);
+  const subjectLine = cleanString(proposal.subject, 500);
   const periods = [...new Set(metrics.filter((metric) => metric.role !== "prior").map((metric) => metric.period).filter(Boolean))];
 
   return {
     date,
     type: "AI Material Developments",
-    title: cleanString(proposal.subject, 500) || (sourceFilename ? `AI update from ${sourceFilename}` : "AI-approved investor update"),
+    title: subjectLine || (sourceFilename ? `AI update from ${sourceFilename}` : "AI-approved investor update"),
     reportPeriod: periods.length === 1 ? periods[0] : "",
     sourceType: cleanString(proposal && proposal.sourceType, 80),
+    contactEmailed: senderName && sender && senderName !== sender ? `${senderName} <${sender}>` : sender || senderName,
+    subjectLine,
     summary,
     originalNotes: buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver),
     aiSummary: summary,
@@ -109,7 +132,7 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
     aiMetrics: metrics,
     expectedMoic,
     expectedMoicBasis: expectedMoic === null ? "" : metrics.some((metric) => metric.key === "expectedMoic" && metric.role !== "prior")
-      ? "Source-reported expectation" : "Management's estimated stake value divided by invested capital",
+      ? "Source-reported expectation" : "Management's estimated stake value and recorded distributions divided by invested capital",
     aiSourceDate: date ? sourceDate : "",
     aiSourceSentAt: reportCalendarDate(source.sentDateTime) ? source.sentDateTime : "",
     aiSourceText: cleanString(source.originalText, 60000),

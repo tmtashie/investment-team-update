@@ -4,6 +4,8 @@ const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
+const december8Email = require("./fixtures/summit-december-8-staging.json");
+const { formatReportDateTime, formatReportMetadata } = require("../public/aiUpdateSafety");
 
 const ENTITY = {
   ventures: "Beaman Ventures",
@@ -119,6 +121,7 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
   let source = known;
   let recovered = false;
   let modelCalls = 0;
+  let manualModelOutput;
   let priorContextPresent = false;
   let failedDownloads = 0;
   const unexpectedRequests = [];
@@ -159,6 +162,10 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
       modelCalls++;
       const prompt = JSON.parse(options.body).input[1].content[0].text;
       let response;
+      if (manualModelOutput) {
+        assert.match(prompt, /December revenue, compared with/);
+        return Response.json({ output_text: JSON.stringify(manualModelOutput) });
+      }
       if (prompt.startsWith("You are partitioning")) {
         const evidence = source === summit ? "SUT investor update." : source.evidence;
         response = { opportunities: [{ name: source.company, emailEvidence: [evidence], attachmentIds: [] }] };
@@ -454,6 +461,118 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
       assert.equal(metric.previousReportDate, "2026-11-30");
       assert.match(metric.previousEvidence, /increased from/);
     }
+  });
+
+  await t.test("December 8 live staging email through the manual analysis, staging and approval routes", async () => {
+    const [revenue, mrr, operating, customers, estimate] = december8Email.sourceText.split("\n");
+    const holdings = JSON.parse(readFileSync(holdingsFile, "utf8"));
+    // The staging name has no configured trading-name alias and no competing Summit holding.
+    const summitRows = holdings.filter((row) => /Summit Technologies/.test(row.company));
+    const otherHoldings = holdings.filter((row) => !summitRows.includes(row));
+    const stagingHolding = {
+      id: "summit-dec8", company: "STAGING TEST- Summit Technologies", entity: ENTITY.ventures,
+      investmentAliases: [], amount: "100000", officialValue: "125000", internalValue: "125000",
+      currency: "USD", capitalActivity: [{ type: "Capital Contribution", amount: "100000", date: "2026-01-15" }]
+    };
+    writeFileSync(holdingsFile, JSON.stringify([...otherHoldings, stagingHolding]));
+    const baseline = readFileSync(holdingsFile, "utf8");
+    const sourceFact = (field, value, sourceEvidence, extra = {}) => ({ field, value, sourceEvidence, ...extra });
+    const financialFacts = [
+      sourceFact("Revenue", 660000, revenue, { unit: "USD" }),
+      sourceFact("monthly recurring revenue", "$264,000", mrr),
+      sourceFact("cashBalance", "$2.25 million", operating),
+      sourceFact("net burn", "$125,000", operating),
+      sourceFact("additional enterprise customers", "two", customers)
+    ];
+    const modelOutputs = [
+      {
+        investmentMatch: { investmentId: "summit-dec8", confidence: 98 },
+        extractedFacts: financialFacts,
+        proposedChanges: [{ field: "Revenue", currentValue: "Not currently recorded", proposedValue: 660000, sourceEvidence: revenue }],
+        materialDevelopments: [{ category: "Customer", summary: customers, sourceEvidence: customers }]
+      },
+      {
+        investmentMatch: { investmentId: "", confidence: 15 },
+        extracted_facts: [
+          ...financialFacts.slice(0, -1),
+          sourceFact("officialValue", 165000, estimate, { unit: "USD", period: "December 2026" }),
+          sourceFact("expectedMoic", "1.75x", estimate)
+        ],
+        proposed_changes: [{ field: "revenue", current_value: "$500,000", proposed_value: "$660,000", source_evidence: "Summit Technologies generated $660,000 in December revenue" }],
+        materialDevelopments: [{ category: "Customer", summary: customers, sourceEvidence: customers }]
+      },
+      {
+        investmentMatch: { investmentId: "summit-dec8", confidence: 70 },
+        extractedFacts: [...financialFacts, sourceFact("ownership stake value", "$165k", estimate)],
+        proposedChanges: [],
+        materialDevelopments: [{ category: "Valuation", summary: "Beaman Ventures' ownership stake is worth $165,000.", sourceEvidence: estimate }]
+      }
+    ];
+    let preview;
+    for (const modelOutput of modelOutputs) {
+      manualModelOutput = modelOutput;
+      const { value } = await request(proposalPath + "/analyze", { method: "POST", cookie: master, body: december8Email });
+      const { analysis } = value;
+      assert.equal(analysis.investmentMatch.investmentId, stagingHolding.id);
+      assert.equal(analysis.investmentMatch.confidence, 96);
+      assert.deepEqual(analysis.deterministicEvidence.types, ["sourceBody"]);
+      assert.doesNotMatch(analysis.warnings.join(" "), /lacks explicit|confidence was capped|plausible investment matches/);
+      assert.equal(analysis.entityMatch.entityName, ENTITY.ventures);
+      assert.equal(analysis.expectedMoic, 1.65);
+      const comparison = analysis.reportMetrics.find((metric) => metric.key === "revenue" && metric.role === "reported");
+      assert.equal(comparison.previousValue, "$600,000");
+      assert.equal(comparison.changePercent, 10);
+      assert.match(comparison.previousEvidence, /compared with \$600,000/);
+      assert.ok(analysis.reportMetrics.some((metric) => metric.key === "estimatedValuation" && /\$165,000/.test(metric.sourceEvidence)));
+      assert.ok(analysis.reportMetrics.every((metric) => metric.key !== "officialValue"));
+      assert.ok(analysis.proposedChanges.every((change) => change.currentValue === "$600,000"));
+      if (!preview) preview = value;
+    }
+    manualModelOutput = undefined;
+    const { analysis, source: original } = preview;
+    const { value: staged } = await request(proposalPath, {
+      method: "POST", cookie: master, status: 201,
+      body: {
+        investmentId: analysis.investmentMatch.investmentId,
+        entityId: analysis.entityMatch.entityId,
+        sourceType: original.sourceType, sender: original.sender, subject: original.subject,
+        sourceDate: original.sourceDate, sourceIdentifier: original.sourceIdentifier,
+        extractedData: {
+          facts: analysis.extractedFacts,
+          materialDevelopments: analysis.materialDevelopments,
+          source: { originalText: original.sourceText }
+        },
+        proposedChanges: analysis.proposedChanges
+      }
+    });
+    assert.equal(staged.proposal.proposedChanges[0].currentValue, "$600,000");
+    assert.equal(staged.proposal.status, "pending");
+    assert.equal(readFileSync(holdingsFile, "utf8"), baseline);
+
+    await request(`${proposalPath}/${staged.proposal.id}/approve`, { method: "POST", cookie: master });
+    const { value } = await request("/api/investments", { cookie: editor });
+    const company = value.companies.find((record) => record.company === stagingHolding.company);
+    const [report] = company.reportUpdates;
+    const metrics = Object.fromEntries(report.aiMetrics.filter((metric) => metric.role !== "prior").map((metric) => [metric.key, metric]));
+    assert.equal(report.date, "2026-12-08");
+    assert.equal(report.contactEmailed, december8Email.sender);
+    assert.equal(report.subjectLine, december8Email.subject);
+    assert.equal(report.aiSourceText, december8Email.sourceText);
+    assert.match(report.originalNotes, /Approved at: [^\n]+(?:CST|CDT)/);
+    assert.equal(formatReportDateTime("2026-12-08T21:26:34.854Z"), "Dec 8, 2026, 3:26 PM CST");
+    assert.doesNotMatch(formatReportMetadata("Approved at: 2026-12-08T21:26:34.854Z"), /T21:26/);
+    assert.equal(report.expectedMoic, 1.65);
+    assert.equal(metrics.estimatedValuation.value, "$165,000");
+    assert.equal(metrics.mrr.changePercent, 10);
+    assert.equal(metrics.calculatedRunway.value, "18");
+    assert.equal(metrics.newCustomers.value, "2");
+    for (const match of [/Revenue: \$660,000.*\+10%/, /Monthly recurring revenue: \$264,000.*\+10%/, /Cash balance: \$2.25 million/, /Monthly cash burn: \$125,000/, /18 months/, /\$165,000/, /1.65×/, /two additional enterprise customers/]) {
+      assert.match(report.aiSummary, match);
+    }
+    for (const field of ["amount", "officialValue", "internalValue"]) {
+      assert.equal(company.updates[0][field], stagingHolding[field]);
+    }
+    assert.equal(Number(company.updates[0].officialValue) / Number(company.updates[0].amount), 1.25);
   });
 
 });

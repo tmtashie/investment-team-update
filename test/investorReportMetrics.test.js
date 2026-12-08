@@ -84,3 +84,22 @@ test("source links allow only stored files and genuine HTTPS Outlook origins", (
     assert.equal(reportSourceUrl(value), "");
   }
 });
+
+test("a source comparison never borrows amounts from a different metric in the same sentence", () => {
+  const mixed = "Revenue reached $660,000 and cash was $400,000 compared with $600,000 last month.";
+  const result = report([fact("revenue", "$660,000", mixed)]);
+  assert.equal(result.aiMetrics[0].previousValue, undefined);
+  assert.equal(result.aiMetrics[0].changePercent, undefined);
+});
+
+test("a conditional or company-wide management estimate does not imply a stake value or MOIC", () => {
+  const { sourceStakeEstimates } = require("../services/investorReportMetrics");
+  for (const line of [
+    "Management estimates that the company is worth $165,000.",
+    "Management estimates that Beaman Ventures' ownership stake could be worth $165,000 if the deal closes.",
+    "Management did not estimate that Beaman Ventures' ownership stake is worth $165,000.",
+    "Management estimates $165,000 in revenue. Our stake is worth discussing."
+  ]) {
+    assert.deepEqual(sourceStakeEstimates(line), []);
+  }
+});

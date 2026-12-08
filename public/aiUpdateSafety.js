@@ -341,6 +341,43 @@
     return `${parts.year}-${parts.month}-${parts.day}`;
   }
 
+  const reportTimeFormatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago", month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", timeZoneName: "short"
+  });
+  const reportDayFormatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC", month: "short", day: "numeric", year: "numeric"
+  });
+
+  function formatReportDateTime(value) {
+    const raw = String(value || "").trim();
+    const calendarDate = reportCalendarDate(raw);
+    if (!calendarDate) return "";
+    return raw === calendarDate
+      ? reportDayFormatter.format(new Date(calendarDate + "T00:00:00Z"))
+      : reportTimeFormatter.format(new Date(raw));
+  }
+
+  function formatReportMetadata(value) {
+    return String(value || "").replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})\b/gi,
+      (timestamp) => formatReportDateTime(timestamp) || timestamp);
+  }
+
+  function formatReportedMetricValue(value, unit) {
+    const display = String(value ?? "");
+    if (!display) return "—";
+    const suffix = String(unit || "");
+    if (/^[A-Z]{3}$/.test(suffix) && /^-?\d+(?:\.\d+)?$/.test(display)) {
+      return new Intl.NumberFormat("en-US", {
+        style: "currency", currency: suffix, currencyDisplay: suffix === "USD" ? "symbol" : "code",
+        minimumFractionDigits: 0, maximumFractionDigits: 2
+      }).format(Number(display));
+    }
+    if (!suffix || /^(count|customers?)$/i.test(suffix) || /[%x×]$/i.test(display) ||
+        (/[$€£]/.test(display) && /^[A-Z]{3}$/.test(suffix)) || display.includes(suffix)) return display;
+    return display + (/^[x%]$/i.test(suffix) ? "" : " ") + suffix;
+  }
+
   function reportSourceUrl(value) {
     const raw = String(value || "").trim();
     if (/^\/uploads\/[A-Za-z0-9._-]+$/.test(raw) && !/\/\.{1,2}$/.test(raw)) return raw;
@@ -375,6 +412,9 @@
     getDisplayDealClaimItems,
     getReportUpdatesEmptyMessage,
     reportCalendarDate,
+    formatReportDateTime,
+    formatReportMetadata,
+    formatReportedMetricValue,
     reportSourceUrl,
     getItemValue,
     isActionable,

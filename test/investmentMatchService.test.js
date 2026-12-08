@@ -122,3 +122,17 @@ test("registered case-sensitive acronyms and later Unicode names match without w
   assert.equal(match("Investor introduction ".repeat(80) + "Summit Technologies posted earnings.").best.investmentId, "summit");
   assert.equal(match("Summit Tech review", [...holdings, { ...holdings[0], id: "trust", entity: "Trust" }]).status, "ambiguous");
 });
+
+test("a staging record prefix does not require a configured alias, and duplicate holdings stay ambiguous", () => {
+  const investments = [{
+    id: "staging-summit", company: "STAGING TEST- Summit Technologies", entity: "Beaman Ventures", investmentAliases: []
+  }];
+  const source = { subject: "Summit Technologies - December 2026 Investor Update" };
+  assert.equal(generateInvestmentMatchCandidates({ source, investments }).status, "existing-confident");
+  assert.equal(generateInvestmentMatchCandidates({
+    source: { subject: "STAGING TEST - investor update" }, investments
+  }).status, "no-match");
+  assert.equal(generateInvestmentMatchCandidates({
+    source, investments: [...investments, { id: "trust", company: "Summit Technologies", entity: "Trust" }]
+  }).status, "ambiguous");
+});

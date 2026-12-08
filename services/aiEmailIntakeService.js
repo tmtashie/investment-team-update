@@ -182,6 +182,7 @@ function createProposalPayload({ analysis, source, document, documents }) {
         diagnostics: source.diagnostics || {},
         graphMessageId: source.graphMessageId || "",
         internetMessageId: source.internetMessageId || "",
+        senderName: cleanString(source.senderName, 320),
         originalText: cleanString(source.originalText, 60000),
         originalTextIsExcerpt: Boolean(source.originalTextIsExcerpt),
         sentDateTime: cleanString(source.sentDateTime, 80),

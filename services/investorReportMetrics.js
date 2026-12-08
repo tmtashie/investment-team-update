@@ -11,8 +11,8 @@ const definitions = [
   ["officialValue", "Official valuation", /^official (?:valuation|value)$/],
   ["internalValue", "Internal valuation", /^internal (?:valuation|value)$/],
   ["invested", "Invested capital", /^(?:invested (?:amount|capital)|amount invested|capital invested|investment cost)$/],
-  ["expectedMoic", "Expected MOIC", /^(?:expected|projected|target|forecast) moic$/],
-  ["newCustomers", "New customers", /^(?:new (?:enterprise )?customers?(?: added)?|(?:enterprise )?customer additions)$/]
+  ["expectedMoic", "Expected MOIC", /^(?:expected|estimated|implied|projected|target|forecast) moic$/],
+  ["newCustomers", "New customers", /^(?:(?:new|additional) (?:enterprise )?customers?(?: added)?|(?:enterprise )?customer additions)$/]
 ];
 
 function text(value, limit = 2000) {
@@ -39,7 +39,7 @@ function metricDefinition(field, evidence = "", factType = "") {
   if (/^(?:net |cash )?burn(?: rate)?$/.test(name) && /\b(monthly|per month|each month)\b/.test(quote)) {
     return ["monthlyBurn", "Monthly cash burn"];
   }
-  if (name === "moic" && /\b(expected|projected|target|forecast)\b/.test(`${kind} ${quote}`)) {
+  if (name === "moic" && /\b(expected|estimated|implied|projected|target|forecast)\b/.test(`${kind} ${quote}`)) {
     return ["expectedMoic", "Expected MOIC"];
   }
   return definitions.find((definition) => definition[2].test(name)) || [name, text(field)];
@@ -47,6 +47,22 @@ function metricDefinition(field, evidence = "", factType = "") {
 
 const AMOUNT = "(?:USD|CAD|AUD|EUR|GBP|CHF|JPY|US\\$|CA\\$|A\\$|[$€£])?\\s*[+-]?\\d+(?:,\\d{3})*(?:\\.\\d+)?\\s*(?:billion|million|thousand|bn|mm|[kmb])?(?:\\s*(?:USD|CAD|AUD|EUR|GBP|CHF|JPY|%|x|×))?";
 const MOVEMENT = new RegExp(`\\bfrom\\s+(${AMOUNT})\\s+to\\s+(${AMOUNT})(?![\\w,])`, "gi");
+const COMPARISON = new RegExp(`(?<![\\w,.])(${AMOUNT})([^\\d$€£.!?;]{0,80}?)\\b(?:compared\\s+(?:with|to)|versus|vs\\.?)\\s+(${AMOUNT})(?![\\w,])`, "gi");
+const INVESTOR_STAKE = "(?:our|your|beaman(?:\\s+ventures)?(?:['’]s?)?)(?:\\s+(?:ownership|equity))?\\s+(?:investment|stake|holding|position|shares)";
+const stakeEvidence = new RegExp(`\\b${INVESTOR_STAKE}\\b`, "i");
+const stakeQuote = new RegExp(`\\b${INVESTOR_STAKE}(?:\\s+(?:is|was|now|is now|is currently|currently)){0,3}\\s+(?:worth|valued at|value of|value is)\\s+(${AMOUNT})(?![\\w,])`, "i");
+
+function sourceStakeEstimates(sourceText, pages = []) {
+  const segments = pages.length ? pages : [{ text: sourceText }];
+  return segments.flatMap((page) => text(page.text, 60000).split(/(?<=[.!?])\s+|\n+/).flatMap((sentence) => {
+    if (!/\b(?:management|issuer)\b[^.!?;]{0,55}\b(?:estimat(?:e|es|ed)|believes)\b/i.test(sentence)) return [];
+    if (/\b(?:no longer|does not|did not|not worth|if|would|could)\b/i.test(sentence)) return [];
+    const value = sentence.match(stakeQuote)?.[1].trim();
+    if (!value || !/[$€£]|\b(?:USD|CAD|AUD|EUR|GBP|CHF|JPY)\b/i.test(value)) return [];
+    return [{ category: "Financial", field: "estimatedValuation", value, sourceEvidence: sentence,
+      sourcePage: page.pageNumber || "", factType: "management estimate", confidence: 95 }];
+  }));
+}
 
 function parseMeasure(value, suppliedUnit = "") {
   const raw = text(value, 100).replace(/\u2212/g, "-").replace(/^\(([\s\S]+)\)$/, "-$1");
@@ -121,9 +137,14 @@ function quotedMovements(metric) {
     const names = [metric.field, metric.label, metric.key].map(words);
     if (!names.some((name) => name && ` ${normalized} `.includes(` ${name} `))) return [];
     if (metric.key === "revenue" && /\b(?:monthly|annual) recurring revenue\b/.test(normalized)) return [];
-    return Array.from(evidence.matchAll(MOVEMENT), (match) => ({
-      before: match[1].trim(), after: match[2].trim(), evidence
-    }));
+    return [
+      ...Array.from(evidence.matchAll(MOVEMENT), (match) => ({
+        before: match[1].trim(), after: match[2].trim(), evidence
+      })),
+      ...Array.from(evidence.matchAll(COMPARISON))
+        .filter((match) => !/\b(?:and|while|whereas|but)\b/i.test(match[2]))
+        .map((match) => ({ before: match[3].trim(), after: match[1].trim(), evidence }))
+    ];
   });
 }
 
@@ -226,16 +247,31 @@ function buildInvestorReportMetrics(proposal, investment, reportDate) {
   return metrics;
 }
 
+function previousValueForChange(metrics, change) {
+  const field = change.field || change.actionType;
+  const [key] = metricDefinition(field, change.sourceEvidence);
+  const comparison = metrics.filter((item) =>
+    item.key === key && item.basis === periodBasis(change.period, field) && item.role !== "prior" &&
+    item.previousValue && (!change.period || !item.period || words(change.period) === words(item.period)) &&
+    matchesMeasure(item, change.proposedValue)
+  );
+  const distinct = new Map(comparison.map((item) => {
+    const previous = parseMeasure(item.previousValue, item.previousUnit);
+    return [JSON.stringify(previous), item.previousValue];
+  }));
+  return distinct.size === 1 ? distinct.values().next().value : "";
+}
+
 function uniqueCurrentMetric(metrics, key) {
   const candidates = metrics.filter((metric) => metric.key === key && metric.role !== "prior");
   if (!candidates.length) return null;
-  const first = candidates[0];
+  if (["period", "date", "role"].some((field) =>
+    new Set(candidates.map((item) => item[field]).filter(Boolean)).size > 1
+  )) return null;
+  const first = candidates.find((item) => item.date || item.period) || candidates[0];
   const measure = parseMeasure(first.value, first.unit);
-  if (!measure || candidates.some((item) => {
-    const other = parseMeasure(item.value, item.unit);
-    return !compatibleUnits(measure, other) || other.number !== measure.number ||
-      item.period !== first.period || item.date !== first.date || item.role !== first.role;
-  })) return null;
+  if (!measure || candidates.some((item) => !matchesMeasure(first, item.value) ||
+      !compatibleUnits(measure, parseMeasure(item.value, item.unit)))) return null;
   return { ...first, measure };
 }
 
@@ -262,12 +298,25 @@ function expectedMoicFromMetrics(metrics, investment) {
   }
   const estimate = uniqueCurrentMetric(metrics, "estimatedValuation");
   // A company-wide valuation cannot be divided by the cost of one investor's stake.
-  if (!estimate || !/\b(?:(?:your|our|beaman(?: ventures)?(?: s)?) (?:investment|stake|holding|position)|(?:our|your) shares)\b/i.test(words(estimate.sourceEvidence))) return null;
-  const invested = parseMeasure(investment.amount, investment.currency);
-  const distributions = parseMeasure(investment.distributionAmount, investment.currency);
-  if (!compatibleUnits(estimate.measure, invested) || estimate.measure.number < 0 || invested.number <= 0 ||
-      distributions?.number || (investment.capitalActivity || []).length) return null;
-  return Number((estimate.measure.number / invested.number).toFixed(4));
+  if (!estimate || !stakeEvidence.test(estimate.sourceEvidence)) return null;
+  const contributions = [];
+  const proceeds = [];
+  for (const activity of investment.capitalActivity || []) {
+    if (!activity.amount || /\bcommitted capital\b/i.test(activity.type)) continue;
+    const amount = parseMeasure(activity.amount, investment.currency);
+    if (!compatibleUnits(estimate.measure, amount) || amount.number < 0) return null;
+    if (/\b(distribution|return of capital|proceeds)\b/i.test(activity.type)) proceeds.push(amount.number);
+    else if (/\b(capital call|capital contribution|initial investment|follow.on investment|investment amount|funded capital|contribution)\b/i.test(activity.type)) contributions.push(amount.number);
+    else return null;
+  }
+  const recordedCost = parseMeasure(investment.amount, investment.currency);
+  const recordedProceeds = investment.distributionAmount ? parseMeasure(investment.distributionAmount, investment.currency) : null;
+  if ((!contributions.length && !compatibleUnits(estimate.measure, recordedCost)) ||
+      (!proceeds.length && investment.distributionAmount && !compatibleUnits(estimate.measure, recordedProceeds))) return null;
+  const invested = contributions.length ? contributions.reduce((total, value) => total + value, 0) : recordedCost.number;
+  const distributions = proceeds.length ? proceeds.reduce((total, value) => total + value, 0) : recordedProceeds?.number || 0;
+  if (estimate.measure.number < 0 || invested <= 0 || distributions < 0) return null;
+  return Number(((estimate.measure.number + distributions) / invested).toFixed(4));
 }
 
-module.exports = { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics, metricDefinition, previousReportedMetric };
+module.exports = { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics, metricDefinition, previousValueForChange, sourceStakeEstimates, uniqueCurrentMetric };

@@ -70,7 +70,8 @@ function getInvestmentAliasValues(investment) {
     investment && investment.companyKey
   ].concat(Array.isArray(investment && investment.aliases) ? investment.aliases : [])
     .concat(Array.isArray(investment && investment.investmentAliases) ? investment.investmentAliases : []);
-  return uniqueValues(aliases);
+  const bareCompany = cleanString(investment?.company, 200).replace(/^STAGING TEST\s*[-:–—]\s*/i, "");
+  return uniqueValues([...aliases, bareCompany]);
 }
 
 function getRootDomain(sender) {
