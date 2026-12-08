@@ -2013,3 +2013,27 @@ test("failed material development is absent from What Changed and not actionable
   assert.match(result.analysis.warnings.join(" "), /Removed unsupported material development/);
 });
 
+
+test("PDF consolidation retains individually verified metrics from every extracted page", async () => {
+  let calls = 0;
+  const pages = [
+    { pageNumber: 1, text: "Summit Technologies revenue was $600,000." },
+    { pageNumber: 2, text: "Monthly burn was $150,000." }
+  ];
+  const service = createAiUpdateAnalysisService({
+    normalizeEntityName: (value) => value,
+    callModel: async () => {
+      calls++;
+      if (calls === 1) return { extractedFacts: [{ field: "revenue", value: "$600,000", sourceEvidence: pages[0].text }] };
+      if (calls === 2) return { extractedFacts: [{ field: "monthlyBurn", value: "$150,000", sourceEvidence: pages[1].text }] };
+      return { extractedFacts: [] };
+    }
+  });
+  const { analysis } = await service.analyzeInvestmentUpdate({
+    source: { sourceType: "PDF", sourceDate: "2026-11-30", pages, sourceText: pages.map((page) => page.text).join("\n") },
+    investments: [],
+    entities: []
+  });
+  assert.deepEqual(analysis.extractedFacts.map((fact) => [fact.field, fact.sourcePage, fact.evidenceStatus]),
+    [["revenue", 1, "verified"], ["monthlyBurn", 2, "verified"]]);
+});

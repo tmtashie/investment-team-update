@@ -111,3 +111,14 @@ test("sender domain substrings are not deterministic evidence", () => {
   assert.equal(result.candidates.length, 0);
 });
 
+
+test("registered case-sensitive acronyms and later Unicode names match without weakening entity ambiguity", () => {
+  const holdings = [{
+    id: "summit", company: "Súmmit Technologies, Inc.", entity: "Beaman Ventures", investmentAliases: ["SUT", "Summit Tech"]
+  }];
+  const match = (sourceText, investments = holdings) => generateInvestmentMatchCandidates({ source: { sourceText }, investments });
+  assert.equal(match("SUT investor report").best.investmentId, "summit");
+  assert.equal(match("SUTter and sut are unrelated words").status, "no-match");
+  assert.equal(match("Investor introduction ".repeat(80) + "Summit Technologies posted earnings.").best.investmentId, "summit");
+  assert.equal(match("Summit Tech review", [...holdings, { ...holdings[0], id: "trust", entity: "Trust" }]).status, "ambiguous");
+});

@@ -323,6 +323,39 @@
     };
   }
 
+  const reportDateFormatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit"
+  });
+
+  function reportCalendarDate(value) {
+    const raw = String(value || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const date = new Date(raw + "T00:00:00Z");
+      return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === raw ? raw : "";
+    }
+    if (!/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ||
+        !reportCalendarDate(raw.slice(0, 10))) return "";
+    const date = new Date(raw);
+    if (!Number.isFinite(date.getTime())) return "";
+    const parts = Object.fromEntries(reportDateFormatter.formatToParts(date).map(({ type, value }) => [type, value]));
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+
+  function reportSourceUrl(value) {
+    const raw = String(value || "").trim();
+    if (/^\/uploads\/[A-Za-z0-9._-]+$/.test(raw) && !/\/\.{1,2}$/.test(raw)) return raw;
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "https:" && !url.username && !url.password && !url.port &&
+          ["outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"].includes(url.hostname)) {
+        return url.href;
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
   function getReportUpdatesEmptyMessage(totalRows, visibleRows) {
     return Number(totalRows || 0) > 0 && Number(visibleRows || 0) === 0
       ? "No reports match the current filters."
@@ -341,6 +374,8 @@
     formatDealClaimValue,
     getDisplayDealClaimItems,
     getReportUpdatesEmptyMessage,
+    reportCalendarDate,
+    reportSourceUrl,
     getItemValue,
     isActionable,
     isHighRiskNumeric,

@@ -826,13 +826,15 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
       const partitionSource = {
         ...source,
         opportunityName: opportunity.name,
+        matchSubject: opportunities.length === 1 ? source.subject : "",
         opportunityId: opportunity.opportunityId,
         opportunityIdentityKeys: opportunity.opportunityIdentityKeys,
         currentStatusOverride: opportunity.currentStatus,
         filename: opportunityAttachments.map((attachment) => attachment.name).join(" | "),
         sourceText: [
-          opportunity.includeFullEmailBody ? cleanString(source && source.emailBodyText, MAX_SOURCE_TEXT_LENGTH) : "",
-          ...opportunity.emailEvidence.map((evidence) => `Newer email evidence: ${evidence}`),
+          opportunities.length === 1
+            ? cleanString(source && source.emailBodyText, MAX_SOURCE_TEXT_LENGTH)
+            : opportunity.emailEvidence.map((evidence) => `Newer email evidence: ${evidence}`).join("\n\n"),
           opportunity.currentStatus && opportunity.currentStatus.sourceEvidence
             ? `Newer email status evidence: ${opportunity.currentStatus.sourceEvidence}`
             : "",

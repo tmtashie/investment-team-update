@@ -4,8 +4,10 @@ function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
 }
 
-function normalizeMatchText(value) {
-  return cleanString(value, 500)
+function normalizeMatchText(value, maxLength = 500) {
+  return cleanString(value, maxLength)
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
     .toLowerCase()
     .replace(/\b(limited liability company|incorporated|corporation|company|partners|holdings)\b/g, " ")
     .replace(/\b(l\.?l\.?c\.?|inc\.?|corp\.?|co\.?|l\.?p\.?|llp|ltd\.?)\b/g, " ")
@@ -34,7 +36,7 @@ function hasExplicitPhrase(sourceText, phrase) {
   if (!normalizedPhrase || normalizedPhrase.length < 4) {
     return false;
   }
-  const normalizedSource = ` ${normalizeMatchText(sourceText)} `;
+  const normalizedSource = ` ${normalizeMatchText(sourceText, 60000)} `;
   if (normalizedSource.includes(` ${normalizedPhrase} `)) {
     return true;
   }
@@ -42,7 +44,7 @@ function hasExplicitPhrase(sourceText, phrase) {
   if (compactPhrase.length < 6) {
     return false;
   }
-  const sourceTokens = normalizeMatchText(sourceText).split(" ").filter(Boolean);
+  const sourceTokens = normalizedSource.trim().split(" ").filter(Boolean);
   for (let start = 0; start < sourceTokens.length; start += 1) {
     let compactSpan = "";
     for (let end = start; end < sourceTokens.length && compactSpan.length < compactPhrase.length; end += 1) {
@@ -97,11 +99,21 @@ function isHouseDomain(sender, houseDomains = []) {
   ));
 }
 
-function findMatchedAlias(sourceParts, aliases) {
-  for (const alias of aliases) {
-    if (hasExplicitPhrase(sourceParts.body, alias)) return { alias, location: "source body", weight: 100 };
-    if (hasExplicitPhrase(sourceParts.subject, alias)) return { alias, location: "subject", weight: 92 };
-    if (hasExplicitPhrase(sourceParts.filename, alias)) return { alias, location: "filename", weight: 72 };
+function findMatchedAlias(sourceParts, aliases, configuredAliases) {
+  const sources = [
+    ["source body", sourceParts.body, 100],
+    ["subject", sourceParts.subject, 92],
+    ["filename", sourceParts.filename, 72]
+  ];
+  for (const [location, source, weight] of sources) {
+    for (const alias of aliases) {
+      // Short acronyms require an explicitly configured alias and a case-sensitive token.
+      const acronym = /^[A-Z][A-Z0-9]{2}$/.test(alias) && configuredAliases.includes(alias);
+      const matches = acronym
+        ? new RegExp(`(?<![A-Za-z0-9])${alias}(?![A-Za-z0-9])`).test(source)
+        : hasExplicitPhrase(source, alias);
+      if (matches) return { alias, location, weight };
+    }
   }
   return null;
 }
@@ -122,13 +134,14 @@ function scoreDomainEvidence(sender, aliases, houseDomains) {
 function generateInvestmentMatchCandidates({ source, investments = [], houseDomains = [] }) {
   const sourceParts = {
     body: cleanString(source && source.sourceText, 60000),
-    subject: cleanString(source && source.subject, 240),
+    subject: cleanString(source && (source.matchSubject ?? source.subject), 240),
     sender: cleanString(source && source.sender, 240),
     filename: cleanString(source && source.filename, 240)
   };
   const candidates = investments.map((investment) => {
     const aliases = getInvestmentAliasValues(investment);
-    const aliasMatch = findMatchedAlias(sourceParts, aliases);
+    const configuredAliases = [].concat(investment?.investmentAliases || [], investment?.aliases || []);
+    const aliasMatch = findMatchedAlias(sourceParts, aliases, configuredAliases);
     const domainEvidence = scoreDomainEvidence(sourceParts.sender, aliases, houseDomains);
     const score = (aliasMatch ? aliasMatch.weight : 0) + (domainEvidence ? domainEvidence.weight : 0);
     const evidence = [];

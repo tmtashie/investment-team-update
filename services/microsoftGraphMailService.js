@@ -249,6 +249,8 @@ function createMicrosoftGraphMailService({
         320
       ),
       receivedDateTime: cleanString(message.receivedDateTime, 80),
+      sentDateTime: cleanString(message.sentDateTime, 80),
+      webLink: cleanString(message.webLink, 4000),
       hasAttachments: Boolean(message.hasAttachments),
       bodyContentType: cleanString(message.body && message.body.contentType, 40),
       body: cleanString(message.body && message.body.content, 60000),
@@ -284,6 +286,8 @@ function createMicrosoftGraphMailService({
       "from",
       "sender",
       "receivedDateTime",
+      "sentDateTime",
+      "webLink",
       "hasAttachments",
       "body",
       "bodyPreview"
@@ -309,6 +313,8 @@ function createMicrosoftGraphMailService({
         "from",
         "sender",
         "receivedDateTime",
+        "sentDateTime",
+        "webLink",
         "hasAttachments",
         "body",
         "bodyPreview"
@@ -551,7 +557,7 @@ function createMicrosoftGraphMailService({
     const folder = await resolveFolder(token);
     const select = [
       "id", "internetMessageId", "conversationId", "subject", "from", "sender",
-      "receivedDateTime", "hasAttachments", "body", "bodyPreview", "parentFolderId"
+      "receivedDateTime", "sentDateTime", "webLink", "hasAttachments", "body", "bodyPreview", "parentFolderId"
     ].join(",");
     const payload = await graphGet(
       `${mailboxMailApiPath()}/messages/${encodeURIComponent(cleanMessageId)}?$select=${select}`,

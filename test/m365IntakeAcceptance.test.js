@@ -44,6 +44,27 @@ const trust = message("trust", "Maple Wave",
 const privateUpdate = message("private", "Cedar Signal",
   "Cedar Signal started a synthetic warehouse pilot.");
 
+const summitFacts = [
+  ["investedCapital", "$100,000", "BV has invested $100,000 in the position."],
+  ["officialValue", "$125,000", "The official valuation on record is $125,000."],
+  ["estimatedValuation", "$150,000", "Management estimates your investment is now worth $150,000."],
+  ["revenue", "$600,000", "Revenue increased from $500,000 to $600,000."],
+  ["MRR", "$240,000", "MRR increased from $200,000 to $240,000."],
+  ["cashBalance", "$2.4 million", "Cash balance is $2.4 million."],
+  ["monthlyBurn", "$150,000", "Monthly burn is $150,000."],
+  ["newEnterpriseCustomers", "three", "We signed three new enterprise customers."]
+];
+const summit = {
+  ...message("summit", "SUT", ["SUT investor update.", ...summitFacts.map((fact) => fact[2])].join(" "), true),
+  receivedDateTime: "2026-12-01T01:10:00Z",
+  sentDateTime: "2026-12-01T00:05:00Z",
+  webLink: "https://outlook.office.com/mail/inbox/id/synthetic-summit"
+};
+const summitFollowUp = {
+  ...message("summit-followup", "SUT", "SUT investor update. Revenue was $660,000. MRR reached $264,000."),
+  receivedDateTime: "2026-12-03T03:10:00Z"
+};
+
 const portfolio = [
   { id: "bv", company: known.company, entity: ENTITY.ventures, officialValue: "2000000",
     reportUpdates: [{ date: "2026-10-01", summary: "Prior synthetic valuation was $2,000,000." }] },
@@ -51,7 +72,11 @@ const portfolio = [
   { id: "shared-personal", company: ambiguous.company, entity: ENTITY.personal, officialValue: "4000000",
     assetType: "Public Stock" },
   { id: "trust", company: trust.company, entity: ENTITY.trust, officialValue: "5000000" },
-  { id: "ira", company: privateUpdate.company, entity: ENTITY.ira, officialValue: "6000000" }
+  { id: "ira", company: privateUpdate.company, entity: ENTITY.ira, officialValue: "6000000" },
+  { id: "summit", company: "Summit Technologies, Inc.", createdAt: "2026-09-01T12:00:00Z",
+    entity: ENTITY.ventures, amount: "100000", officialValue: "125000", internalValue: "120000", currency: "USD" },
+  { id: "summit-earlier", company: "Summit Technologies, Inc.", createdAt: "2026-08-01T12:00:00Z",
+    entity: ENTITY.ventures, officialValue: "", investmentAliases: ["SUT", "Summit Tech"] }
 ];
 
 const attachmentBytes = Buffer.from("Synthetic board evidence, stored byte for byte.\n");
@@ -135,10 +160,24 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
       const prompt = JSON.parse(options.body).input[1].content[0].text;
       let response;
       if (prompt.startsWith("You are partitioning")) {
-        response = { opportunities: [{ name: source.company, emailEvidence: [source.evidence], attachmentIds: [] }] };
+        const evidence = source === summit ? "SUT investor update." : source.evidence;
+        response = { opportunities: [{ name: source.company, emailEvidence: [evidence], attachmentIds: [] }] };
       } else if (prompt.startsWith("You are analyzing untrusted")) {
         if (source.company === known.company) {
           priorContextPresent = prompt.includes("Prior synthetic valuation was $2,000,000.");
+        }
+        if (source === summit || source === summitFollowUp) {
+          const facts = source === summit ? summitFacts : [
+            ["revenue", "$660,000", "Revenue was $660,000."],
+            ["MRR", "$264,000", "MRR reached $264,000."]
+          ];
+          if (source === summitFollowUp && prompt.includes("Revenue increased from $500,000 to $600,000.")) {
+            priorContextPresent = true;
+          }
+          response = {
+            extractedFacts: facts.map(([field, value, sourceEvidence]) => ({ field, value, sourceEvidence, confidence: 98 }))
+          };
+          return Response.json({ output_text: JSON.stringify(response) });
         }
         const sentence = source.evidence.split(". ").at(-1);
         const financialEvidence = "Juniper Sensorworks official value is $2,400,000.";
@@ -349,4 +388,72 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
     assert.equal(final.length, portfolio.length + 1);
     assert.equal(final.filter((row) => row.sourceProposalId === newDeal.id).length, 1);
   });
+  await t.test("Summit financial evidence survives approval, reload and a subsequent investor update", async () => {
+    const holdingsBefore = readFileSync(holdingsFile, "utf8");
+    source = summit;
+    async function submitSummit() {
+      const { value: intakeResult } = await request(intake, { method: "POST", cookie: master });
+      assert.equal(intakeResult.proposalsCreated, 1, JSON.stringify(intakeResult));
+      const proposal = await readProposal(intakeResult.results[0].proposalIds[0]);
+      assert.equal(proposal.investmentId, "summit");
+      assert.equal(proposal.status, "pending");
+      return proposal;
+    }
+    const proposal = await submitSummit();
+    assert.equal(readFileSync(holdingsFile, "utf8"), holdingsBefore);
+    assert.equal(proposal.sourceDate, summit.receivedDateTime);
+    assert.ok(proposal.extractedData.facts.filter((fact) => fact.evidenceStatus === "verified").length >= summitFacts.length);
+    const approval = `${proposalPath}/${proposal.id}/approve`;
+    const { value: approved } = await request(approval, { method: "POST", cookie: master });
+    assert.equal(approved.applyResult.applied, true);
+    async function getCompany() {
+      const { value } = await request("/api/investments", { cookie: editor });
+      return value.companies.find((company) => company.company === "Summit Technologies, Inc.");
+    }
+    const company = await getCompany();
+    const report = company.reportUpdates[0];
+    assert.equal(report.date, "2026-11-30");
+    assert.equal(report.aiSourceDate, summit.receivedDateTime);
+    assert.equal(report.aiSourceSentAt, summit.sentDateTime);
+    assert.equal(report.reportPeriod, "");
+    assert.equal(report.aiSourceUrl, summit.webLink);
+    assert.match(report.aiSourceText, /three new enterprise customers/);
+    assert.deepEqual((await request(report.aiSourceMaterials[0].url, { cookie: editor, binary: true })).value, attachmentBytes);
+    assert.equal(report.expectedMoic, 1.5);
+    assert.match(report.expectedMoicBasis, /estimated stake value/);
+    const metrics = Object.fromEntries(report.aiMetrics.filter((metric) => metric.role !== "prior").map((metric) => [metric.key, metric]));
+    for (const [key, value] of Object.entries({
+      invested: "$100,000", officialValue: "$125,000", estimatedValuation: "$150,000",
+      revenue: "$600,000", mrr: "$240,000", cash: "$2.4 million", monthlyBurn: "$150,000",
+      newCustomers: "3", calculatedRunway: "16"
+    })) {
+      assert.equal(metrics[key]?.value, value, JSON.stringify(report.aiMetrics));
+      assert.ok(metrics[key].sourceEvidence);
+    }
+    assert.equal(metrics.revenue.previousValue, "$500,000");
+    assert.equal(metrics.mrr.previousValue, "$200,000");
+    assert.equal(metrics.revenue.changePercent, 20);
+    assert.equal(metrics.mrr.changePercent, 20);
+    assert.match(metrics.calculatedRunway.sourceEvidence, /\$2\.4 million[\s\S]*\$150,000/);
+    assert.equal(company.updates[0].amount, "100000");
+    assert.equal(company.updates[0].officialValue, "125000");
+    assert.equal(company.updates[0].internalValue, "120000");
+
+    source = summitFollowUp;
+    priorContextPresent = false;
+    const followUp = await submitSummit();
+    assert.equal(priorContextPresent, true);
+    await request(`${proposalPath}/${followUp.id}/approve`, { method: "POST", cookie: master });
+    const [latest, older] = (await getCompany()).reportUpdates;
+    assert.equal(older.aiProposalId, proposal.id);
+    assert.equal(latest.date, "2026-12-02");
+    for (const [key, previousValue] of [["revenue", "$600,000"], ["mrr", "$240,000"]]) {
+      const metric = latest.aiMetrics.find((item) => item.key === key);
+      assert.equal(metric.previousValue, previousValue);
+      assert.equal(metric.changePercent, 10);
+      assert.equal(metric.previousReportDate, "2026-11-30");
+      assert.match(metric.previousEvidence, /increased from/);
+    }
+  });
+
 });

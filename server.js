@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { reportCalendarDate, reportSourceUrl } = require("./public/aiUpdateSafety");
 const { createJsonStore } = require("./storage/jsonStore");
 const { createBackupService } = require("./services/backupService");
 const { createInvestmentService } = require("./services/investmentService");
@@ -557,11 +558,18 @@ function findLatestByPositionKey(positionKey, investments) {
 }
 
 function normalizeStructuredRow(row, fallback = {}) {
+  const storedDate = String(row.date || fallback.date || "").trim();
+  const isApprovedReport = Boolean(row.aiProposalId || fallback.aiProposalId);
+  const aiSourceDate = String(row.aiSourceDate || fallback.aiSourceDate ||
+    (isApprovedReport && !Object.hasOwn(row, "aiSourceDate") ? storedDate : "")).trim();
+  const legacyDatePeriod = isApprovedReport && !Object.hasOwn(row, "aiSourceDate") &&
+    row.reportPeriod === storedDate && reportCalendarDate(storedDate);
+  const expectedMoic = row.expectedMoic ?? fallback.expectedMoic;
   return {
-    date: String(row.date || fallback.date || "").trim(),
+    date: isApprovedReport ? reportCalendarDate(aiSourceDate || storedDate) : storedDate,
     type: String(row.type || fallback.type || "").trim(),
     title: String(row.title || fallback.title || "").trim(),
-    reportPeriod: String(row.reportPeriod || fallback.reportPeriod || "").trim(),
+    reportPeriod: legacyDatePeriod ? "" : String(row.reportPeriod || fallback.reportPeriod || "").trim(),
     sourceType: String(row.sourceType || fallback.sourceType || "").trim(),
     amount: String(row.amount || fallback.amount || "").trim(),
     officialValue: String(row.officialValue || fallback.officialValue || "").trim(),
@@ -592,6 +600,15 @@ function normalizeStructuredRow(row, fallback = {}) {
     aiApprovedAt: String(row.aiApprovedAt || fallback.aiApprovedAt || "").trim(),
     aiSourceFilename: String(row.aiSourceFilename || fallback.aiSourceFilename || "").trim(),
     aiSourceIdentifier: String(row.aiSourceIdentifier || fallback.aiSourceIdentifier || "").trim(),
+    aiSourceDate,
+    aiSourceSentAt: String(row.aiSourceSentAt || fallback.aiSourceSentAt || "").trim(),
+    aiSourceText: String(row.aiSourceText || fallback.aiSourceText || "").slice(0, 60000),
+    aiSourceTextIsExcerpt: Boolean(row.aiSourceTextIsExcerpt || fallback.aiSourceTextIsExcerpt),
+    aiSourceUrl: reportSourceUrl(row.aiSourceUrl || fallback.aiSourceUrl),
+    aiSourceMaterials: Array.isArray(row.aiSourceMaterials) ? row.aiSourceMaterials : [],
+    aiMetrics: Array.isArray(row.aiMetrics) ? row.aiMetrics.filter((metric) => metric && typeof metric === "object") : [],
+    expectedMoic: Number.isFinite(expectedMoic) && expectedMoic >= 0 ? expectedMoic : null,
+    expectedMoicBasis: String(row.expectedMoicBasis || fallback.expectedMoicBasis || "").trim(),
     aiMaterialDevelopments: Array.isArray(row.aiMaterialDevelopments)
       ? row.aiMaterialDevelopments.map((item) => ({
           category: String((item && item.category) || "").trim(),
@@ -1363,16 +1380,41 @@ function readInvestmentSnapshot() {
   return readInvestments({ persistMigration: false });
 }
 
+function groupIntakePositions(investments) {
+  const positions = new Map();
+  for (const investment of investments) {
+    const position = getInvestmentPositionKey(investment);
+    const key = position ? JSON.stringify([position, investment.assetType]) : investment.id;
+    const siblings = positions.get(key) || [];
+    siblings.push(investment);
+    positions.set(key, siblings);
+  }
+  return [...positions.values()].map((siblings) => {
+    const [latest] = siblings.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+    if (siblings.length === 1) return latest;
+    return {
+      ...latest,
+      investmentAliases: [...new Set(siblings.flatMap((investment) => investment.investmentAliases))],
+      reportUpdates: sortStructuredRows(siblings.flatMap((investment) => investment.reportUpdates))
+    };
+  });
+}
+
 function applyApprovedAiUpdateProposal(proposal) {
   const investments = readInvestmentSnapshot();
   const investment = investments.find((item) => item.id === proposal.investmentId) || null;
+  const priorReports = investment && investments.filter((item) =>
+    getInvestmentPositionKey(item) === getInvestmentPositionKey(investment) &&
+    item.assetType === investment.assetType
+  ).flatMap((item) => item.reportUpdates);
   return applyApprovedAiUpdateProposalToInvestment({
     proposal,
     investment,
     approver: proposal.reviewedBy,
     approvedAt: proposal.reviewedAt || new Date().toISOString(),
     updateInvestment,
-    normalizeStructuredRows
+    normalizeStructuredRows,
+    priorReports
   });
 }
 
@@ -1505,6 +1547,7 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   reconcilePendingSourceOpportunities,
   readInvestments: readInvestmentSnapshot,
   filterInvestmentsForUser,
+  groupIntakePositions,
   entities: INVESTMENT_ENTITIES,
   houseDomains: AI_EMAIL_HOUSE_DOMAINS,
   canViewEntity,
@@ -1904,8 +1947,12 @@ function buildBiweeklyDigest(investments, tasks, metadata, recipients = DEFAULT_
 
 function sortStructuredRows(rows) {
   return [...rows].sort((left, right) => {
-    const rightTime = new Date(right.date || 0).getTime();
-    const leftTime = new Date(left.date || 0).getTime();
+    const dateOrder = String(right.date || "").localeCompare(String(left.date || ""));
+    if (left.aiProposalId && right.aiProposalId && dateOrder === 0) {
+      return (Date.parse(right.aiSourceDate) || 0) - (Date.parse(left.aiSourceDate) || 0);
+    }
+    const rightTime = right.date ? Date.parse(right.date) || 0 : 0;
+    const leftTime = left.date ? Date.parse(left.date) || 0 : 0;
     return rightTime - leftTime;
   });
 }
@@ -2807,6 +2854,10 @@ function buildCompanyAnalystContext(company) {
       keyWins: textOrNull(row.keyWins),
       keyRisks: textOrNull(row.keyRisks),
       keyMetrics: textOrNull(row.keyMetrics),
+      aiMetrics: (row.aiMetrics || []).map(({ label, value, unit, period, role, previousValue, changePercent }) => ({
+        label, value, unit, period, role, previousValue, changePercent
+      })),
+      expectedMoic: row.expectedMoic,
       actionItems: textOrNull(row.actionItems),
       attachmentLink: textOrNull(row.attachmentLink)
     })),
@@ -4507,6 +4558,7 @@ function validateTaskPatch(payload) {
 function validateSubmission(payload, sessionUser) {
   const clean = normalizeInvestment({
     company: payload.company,
+    investmentAliases: payload.investmentAliases,
     entity: payload.entity,
     assetType: payload.assetType,
     ticker: payload.ticker,
@@ -4638,6 +4690,7 @@ function validateSubmission(payload, sessionUser) {
 function validateInvestmentPatch(payload) {
   const clean = {
     company: String(payload.company || "").trim(),
+    ...(payload.investmentAliases !== undefined ? { investmentAliases: normalizeStringList(payload.investmentAliases) } : {}),
     entity: String(payload.entity || "").trim(),
     assetType: String(payload.assetType || "Private Investment").trim() || "Private Investment",
     ticker: String(payload.ticker || "").trim().toUpperCase(),
@@ -5620,11 +5673,16 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    const result = approveAiUpdateProposal(proposalId, user.email);
-    sendJson(response, 200, {
-      proposal: serializeAiUpdateProposal(result.proposal, investments),
-      applyResult: result.applyResult
-    });
+    try {
+      const result = approveAiUpdateProposal(proposalId, user.email);
+      sendJson(response, 200, {
+        proposal: serializeAiUpdateProposal(result.proposal, investments),
+        applyResult: result.applyResult
+      });
+    } catch (error) {
+      console.error("Company report approval failed:", error.message);
+      sendJson(response, 500, { error: "The company report approval could not be saved. Retry the approval." });
+    }
     return;
   }
 

@@ -181,7 +181,11 @@ function createProposalPayload({ analysis, source, document, documents }) {
         pageCount: source.pageCount || 0,
         diagnostics: source.diagnostics || {},
         graphMessageId: source.graphMessageId || "",
-        internetMessageId: source.internetMessageId || ""
+        internetMessageId: source.internetMessageId || "",
+        originalText: cleanString(source.originalText, 60000),
+        originalTextIsExcerpt: Boolean(source.originalTextIsExcerpt),
+        sentDateTime: cleanString(source.sentDateTime, 80),
+        webLink: cleanString(source.webLink, 4000)
       },
       analyzedAt: source.analyzedAt
     },
@@ -303,6 +307,7 @@ function createAiEmailIntakeService({
   reconcilePendingSourceOpportunities,
   readInvestments,
   filterInvestmentsForUser,
+  groupIntakePositions = (investments) => investments,
   entities = [],
   canViewEntity = () => true,
   makeId = () => crypto.randomUUID(),
@@ -454,6 +459,12 @@ function createAiEmailIntakeService({
         const updateResult = await analyzeSource({
           source: {
             ...partition.source,
+            originalText: partitions.length === 1
+              ? (message.bodyContentType === "html" ? htmlToText(message.body) : message.body) || bodyText
+              : partition.source.sourceText,
+            originalTextIsExcerpt: partitions.length > 1,
+            sentDateTime: message.sentDateTime,
+            webLink: partitions.length === 1 ? message.webLink : "",
             analyzedAt,
             sourceMessageKey,
             opportunityName: partition.opportunity.name,
@@ -583,6 +594,9 @@ function createAiEmailIntakeService({
       sender: message.sender,
       subject: message.subject,
       sourceDate: message.receivedDateTime,
+      sentDateTime: message.sentDateTime,
+      webLink: message.webLink,
+      originalText: (message.bodyContentType === "html" ? htmlToText(message.body) : message.body) || bodyText,
       sourceIdentifier: ["Microsoft 365", message.sender, message.subject, message.receivedDateTime]
         .map((item) => cleanString(item, 500))
         .filter(Boolean)
@@ -657,9 +671,10 @@ function createAiEmailIntakeService({
     }
 
     const allInvestments = readInvestments();
-    const investments = filterInvestmentsForUser(allInvestments, user);
-    const visibleIds = new Set(investments.map((investment) => investment.id));
-    const restrictedInvestments = allInvestments.filter((investment) => !visibleIds.has(investment.id));
+    const visibleInvestments = filterInvestmentsForUser(allInvestments, user);
+    const visibleIds = new Set(visibleInvestments.map((investment) => investment.id));
+    const investments = groupIntakePositions(visibleInvestments);
+    const restrictedInvestments = groupIntakePositions(allInvestments.filter((investment) => !visibleIds.has(investment.id)));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     try {
@@ -907,7 +922,7 @@ function createAiEmailIntakeService({
       error.statusCode = 403;
       throw error;
     }
-    const investments = filterInvestmentsForUser(readInvestments(), user);
+    const investments = groupIntakePositions(filterInvestmentsForUser(readInvestments(), user));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     const analyzedAt = new Date().toISOString();
     const bodyText = normalizeEmailBody(message);

@@ -275,21 +275,17 @@ function createAiUpdateProposalService({
 
   function approveAiUpdateProposal(id, reviewer) {
     const reviewedAt = new Date().toISOString();
-    const proposal = updateAiUpdateProposal(id, {
-      status: "approved",
-      reviewedBy: reviewer,
-      reviewedAt
-    });
-
-    if (!proposal) {
-      return null;
+    const pending = readAiUpdateProposals().find((proposal) => proposal.id === id && proposal.status === "pending");
+    if (!pending) return null;
+    const review = { status: "approved", reviewedBy: reviewer, reviewedAt };
+    const applyResult = applyApprovedAiUpdateProposal({ ...pending, ...review });
+    if (applyResult.appendedReportUpdate && !applyResult.applied) {
+      throw new Error("The company report could not be saved. Retry the approval.");
     }
-
-    const applyResult = applyApprovedAiUpdateProposal(proposal);
-    return {
-      proposal,
-      applyResult
-    };
+    const persistedReview = applyResult.appendedReportUpdate
+      ? { ...review, reviewedBy: applyResult.appendedReportUpdate.aiApprovedBy, reviewedAt: applyResult.appendedReportUpdate.aiApprovedAt }
+      : review;
+    return { proposal: updateAiUpdateProposal(id, persistedReview), applyResult };
   }
 
   function rejectAiUpdateProposal(id, reviewer) {

@@ -1,3 +1,6 @@
+const { reportCalendarDate, reportSourceUrl } = require("../public/aiUpdateSafety");
+const { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics } = require("./investorReportMetrics");
+
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
 }
@@ -39,9 +42,14 @@ function getProposalSourceFilename(proposal) {
   return cleanString(source.filename || (document && document.name) || proposal.sourceIdentifier, 500);
 }
 
-function getProposalAttachmentLink(proposal) {
-  const document = Array.isArray(proposal && proposal.documents) ? proposal.documents[0] : null;
-  return cleanString((document && (document.url || document.name)) || proposal.sourceIdentifier, 1000);
+function getReportSourceMaterials(proposal) {
+  const documents = Array.isArray(proposal.documents) ? proposal.documents : [];
+  return documents.filter(Boolean).map((document) => ({
+    name: cleanString(document.name, 500),
+    url: reportSourceUrl(document.url),
+    preservationStatus: cleanString(document.preservationStatus, 80),
+    reason: cleanString(document.reason, 1000)
+  })).filter((document) => document.name || document.url);
 }
 
 function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver) {
@@ -61,20 +69,26 @@ function buildMaterialDevelopmentNotes(developments, proposal, approvedAt, appro
   return `${header}\n\nVerified material developments:\n${evidence}`;
 }
 
-function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt) {
+function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt, investment = {}) {
   const developments = verifiedMaterialDevelopmentsFromProposal(proposal);
-  if (!developments.length) {
-    return null;
-  }
+  const sourceDate = cleanString(proposal.sourceDate, 80);
+  const date = reportCalendarDate(sourceDate);
+  const metrics = buildInvestorReportMetrics(proposal, investment, date);
+  if (!developments.length && !metrics.length) return null;
+  appendCalculatedRunway(metrics);
+  const expectedMoic = expectedMoicFromMetrics(metrics, investment);
+  const source = proposal.extractedData?.source || {};
+  const materials = getReportSourceMaterials(proposal);
   const sourceFilename = getProposalSourceFilename(proposal);
-  const date = cleanString(proposal && proposal.sourceDate, 80) || approvedAt;
-  const summary = developments.map((item) => `• ${item.summary}`).join("\n");
+  const metricSummary = metrics.map((metric) => `• ${metric.label}: ${metric.value}${metric.unit === "months" ? " months" : ""}`).join("\n");
+  const summary = developments.map((item) => `• ${item.summary}`).join("\n") || metricSummary;
+  const periods = [...new Set(metrics.filter((metric) => metric.role !== "prior").map((metric) => metric.period).filter(Boolean))];
 
   return {
     date,
     type: "AI Material Developments",
-    title: sourceFilename ? `AI update from ${sourceFilename}` : "AI-approved material developments",
-    reportPeriod: cleanString(proposal && proposal.sourceDate, 120),
+    title: cleanString(proposal.subject, 500) || (sourceFilename ? `AI update from ${sourceFilename}` : "AI-approved investor update"),
+    reportPeriod: periods.length === 1 ? periods[0] : "",
     sourceType: cleanString(proposal && proposal.sourceType, 80),
     summary,
     originalNotes: buildMaterialDevelopmentNotes(developments, proposal, approvedAt, approver),
@@ -87,11 +101,21 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
       .filter((item) => /risk|concern|delay|issue/i.test(item.category))
       .map((item) => `• ${item.summary}`)
       .join("\n"),
-    keyMetrics: developments
+    keyMetrics: metricSummary || developments
       .filter((item) => /\d/.test(item.summary))
       .map((item) => `• ${item.summary}`)
       .join("\n"),
-    attachmentLink: getProposalAttachmentLink(proposal),
+    attachmentLink: materials.find((document) => document.url)?.url || "",
+    aiMetrics: metrics,
+    expectedMoic,
+    expectedMoicBasis: expectedMoic === null ? "" : metrics.some((metric) => metric.key === "expectedMoic" && metric.role !== "prior")
+      ? "Source-reported expectation" : "Management's estimated stake value divided by invested capital",
+    aiSourceDate: date ? sourceDate : "",
+    aiSourceSentAt: reportCalendarDate(source.sentDateTime) ? source.sentDateTime : "",
+    aiSourceText: cleanString(source.originalText, 60000),
+    aiSourceTextIsExcerpt: Boolean(source.originalTextIsExcerpt),
+    aiSourceUrl: reportSourceUrl(source.webLink),
+    aiSourceMaterials: materials,
     sourceUpdateId: cleanString(proposal && proposal.id, 120),
     aiProposalId: cleanString(proposal && proposal.id, 120),
     aiApprovedBy: cleanString(approver, 240),
@@ -108,13 +132,17 @@ function applyApprovedAiUpdateProposalToInvestment({
   approver,
   approvedAt,
   updateInvestment,
-  normalizeStructuredRows
+  normalizeStructuredRows,
+  priorReports
 }) {
-  const update = buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt);
+  const existing = (Array.isArray(investment?.reportUpdates) ? investment.reportUpdates : [])
+    .find((report) => proposal.id && report.aiProposalId === proposal.id);
+  const reportContext = priorReports ? { ...investment, reportUpdates: priorReports } : investment || {};
+  const update = existing || buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt, reportContext);
   if (!update) {
     return {
       applied: false,
-      message: "Approval recorded. No verified material developments were available to append to the live investment.",
+      message: "Approval recorded. No verified metrics or material developments were available to append to the live investment.",
       appendedReportUpdate: null,
       ignoredProposedChanges: Array.isArray(proposal && proposal.proposedChanges)
         ? proposal.proposedChanges.length
@@ -137,15 +165,14 @@ function applyApprovedAiUpdateProposalToInvestment({
     : Array.isArray(investment.reportUpdates)
       ? investment.reportUpdates
       : [];
-  const updated = updateInvestment(investment.id, {
-    ...investment,
+  const updated = existing || updateInvestment(investment.id, {
     reportUpdates: [update, ...currentRows]
   });
 
   return {
     applied: Boolean(updated),
     message: updated
-      ? "Approval recorded. Verified material developments were appended to the live investment update history."
+      ? "Approval recorded. Verified evidence was saved in the company report."
       : "Approval recorded, but the live investment update could not be written.",
     investmentId: investment.id,
     appendedReportUpdate: update,
