@@ -181,6 +181,7 @@ function createImessageBridgeService({ database, allowlist, logger = null }) {
             m.thread_originator_guid AS reply_to_message_id,
             m.text AS text,
             CASE
+              WHEN typeof(m.date) NOT IN ('integer', 'real') OR m.date = 0 THEN NULL
               WHEN abs(m.date) > 100000000000 THEN m.date / 1000000000.0
               ELSE m.date * 1.0
             END AS apple_seconds,
@@ -254,3 +255,4 @@ module.exports = {
   appleTimestampToCentral,
   createImessageBridgeService
 };
+
