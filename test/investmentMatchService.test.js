@@ -136,3 +136,45 @@ test("a staging record prefix does not require a configured alias, and duplicate
     source, investments: [...investments, { id: "trust", company: "Summit Technologies", entity: "Trust" }]
   }).status, "ambiguous");
 });
+
+
+test("financial text and a recipient company name cannot manufacture confident matches", () => {
+  const source = {
+    subject: "Summit Technologies investor update",
+    sender: "team@example.test",
+    sourceText: "Summit Technologies reported revenue of $660,000. Cash is $2.25 million. Management estimates an Example Ventures stake at $165,000."
+  };
+  const unrelated = [
+    { id: "cash", company: "Cash", entity: "Example Ventures" },
+    { id: "ventures", company: "Company Ventures", entity: "Example Ventures" }
+  ];
+  const absent = generateInvestmentMatchCandidates({ source, investments: unrelated });
+  assert.equal(absent.status, "no-match");
+  assert.deepEqual(absent.candidates, []);
+  const investment = { id: "summit", company: "Summit Technologies, Inc.", entity: "Example Ventures" };
+  const present = generateInvestmentMatchCandidates({ source, investments: [...unrelated, investment] });
+  assert.equal(present.status, "existing-confident");
+  assert.deepEqual(present.candidates.map((candidate) => candidate.investmentId), ["summit"]);
+  assert.equal(generateInvestmentMatchCandidates({
+    source, investments: [...unrelated, investment, { ...investment, id: "summit-trust", entity: "Example Trust" }]
+  }).status, "ambiguous");
+});
+
+test("specific multiword investment names remain matchable but do not collapse to a generic word", () => {
+  const holdings = [
+    { id: "alpha", company: "Alpha Holdings" },
+    { id: "beta", company: "Company Ventures" }
+  ];
+  assert.equal(generateInvestmentMatchCandidates({
+    source: { sourceText: "Alpha Health is expanding. The recipient is Example Ventures." },
+    investments: holdings
+  }).status, "no-match");
+  assert.equal(generateInvestmentMatchCandidates({
+    source: { sourceText: "Company Ventures issued its report." },
+    investments: holdings
+  }).best.investmentId, "beta");
+  assert.equal(generateInvestmentMatchCandidates({
+    source: { sourceText: "Alpha Holdings issued its report." },
+    investments: holdings
+  }).best.investmentId, "alpha");
+});
