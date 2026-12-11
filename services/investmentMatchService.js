@@ -31,26 +31,54 @@ function compactDomainAlias(value) {
     .trim();
 }
 
+// Generic financial terms are not investment identities, even when a
+// portfolio contains a row with that label (for example, cash balances).
+const GENERIC_IDENTITIES = new Set([
+  "cash", "cash equivalents", "cash balance", "cash reserves", "cash reserve",
+  "investment", "investments", "company", "companies", "ventures", "holdings",
+  "partners", "portfolio", "capital", "fund", "funds", "revenue", "debt",
+  "credit", "equity", "assets", "securities", "stock", "stocks", "bond", "bonds"
+]);
+
+function literalIdentityText(value, maxLength = 500) {
+  return cleanString(value, maxLength)
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function identityPhraseVariants(value) {
+  const full = literalIdentityText(value);
+  // Only actual trailing legal designations may be omitted. Meaningful
+  // words such as Company, Ventures, Holdings and Partners are retained.
+  const stripped = cleanString(value, 500).replace(
+    /(?:,|\s)+(?:limited liability company|incorporated|corporation|l\.?l\.?c\.?|inc\.?|corp\.?|co\.?|l\.?p\.?|llp|ltd\.?)\s*$/i,
+    ""
+  );
+  return [...new Set([full, literalIdentityText(stripped)])]
+    .filter((phrase) => phrase.length >= 4 && !GENERIC_IDENTITIES.has(phrase));
+}
+
 function hasExplicitPhrase(sourceText, phrase) {
-  const normalizedPhrase = normalizeMatchText(phrase);
-  if (!normalizedPhrase || normalizedPhrase.length < 4) {
-    return false;
-  }
-  const normalizedSource = ` ${normalizeMatchText(sourceText, 60000)} `;
-  if (normalizedSource.includes(` ${normalizedPhrase} `)) {
-    return true;
-  }
-  const compactPhrase = compactMatchText(phrase);
-  if (compactPhrase.length < 6) {
-    return false;
-  }
+  const variants = identityPhraseVariants(phrase);
+  if (!variants.length) return false;
+  const normalizedSource = ` ${literalIdentityText(sourceText, 60000)} `;
   const sourceTokens = normalizedSource.trim().split(" ").filter(Boolean);
-  for (let start = 0; start < sourceTokens.length; start += 1) {
-    let compactSpan = "";
-    for (let end = start; end < sourceTokens.length && compactSpan.length < compactPhrase.length; end += 1) {
-      compactSpan += compactMatchText(sourceTokens[end]);
-      if (compactSpan === compactPhrase) {
-        return true;
+  for (const normalizedPhrase of variants) {
+    if (normalizedSource.includes(` ${normalizedPhrase} `)) return true;
+    const compactPhrase = normalizedPhrase.replace(/ /g, "");
+    if (compactPhrase.length < 6) continue;
+    // Preserve punctuation-normalized aliases without dropping significant
+    // words from the source or matching inside another complete token.
+    for (let start = 0; start < sourceTokens.length; start += 1) {
+      let compactSpan = "";
+      for (let end = start; end < sourceTokens.length && compactSpan.length < compactPhrase.length; end += 1) {
+        compactSpan += sourceTokens[end];
+        if (compactSpan === compactPhrase) return true;
       }
     }
   }
@@ -217,4 +245,5 @@ module.exports = {
   normalizeDomainList,
   normalizeMatchText
 };
+
 
