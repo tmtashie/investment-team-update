@@ -659,6 +659,12 @@ function createAiEmailIntakeService({
     });
   }
 
+  function selectManualMessage(message, now = new Date()) {
+    const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
+    if (!allowlist.allowed) return false;
+    return previewMessageEligibility(message, stateService.findByMessage(message), allowlist, now).status === "eligible";
+  }
+
   async function checkForNewEmails({ user, since = "", continuationCursor = "" }) {
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
@@ -681,7 +687,7 @@ function createAiEmailIntakeService({
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     try {
-      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor });
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessage } : {}) });
     } catch (error) {
       return {
         checked: 0,
@@ -850,6 +856,8 @@ function createAiEmailIntakeService({
       mailbox: run.mailbox,
       folderName: run.folder.displayName,
       continuationCursor: cleanString(run.continuationCursor, 8000),
+      scannedMessages: run.scannedMessages,
+      scanLimitReached: run.scanLimitReached,
       results
     };
   }
@@ -864,7 +872,7 @@ function createAiEmailIntakeService({
     }
     let run;
     try {
-      run = await graphMailService.previewIntakeMessages();
+      run = await graphMailService.previewIntakeMessages({ selectMessage: (message) => selectManualMessage(message, now) });
     } catch (error) {
       return {
         configured: true,
@@ -903,6 +911,8 @@ function createAiEmailIntakeService({
       mailbox: run.mailbox,
       folderName: run.folder.displayName,
       maxMessagesPerRun: run.maxMessagesPerRun,
+      scannedMessages: run.scannedMessages,
+      scanLimitReached: run.scanLimitReached,
       limits: run.limits,
       messages
     };
@@ -914,7 +924,7 @@ function createAiEmailIntakeService({
       error.statusCode = 400;
       throw error;
     }
-    const message = await graphMailService.fetchIntakeMessageById(graphMessageId);
+    const message = await graphMailService.fetchIntakeMessageById(graphMessageId, { expectedInternetMessageId, selectMessage: (message) => senderAllowed(message.sender, senderAllowlist, domainAllowlist) });
     if (expectedInternetMessageId && message.internetMessageId !== expectedInternetMessageId) {
       const error = new Error("The fetched source message does not match the preserved Internet Message ID.");
       error.statusCode = 409;
