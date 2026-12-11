@@ -178,3 +178,37 @@ test("specific multiword investment names remain matchable but do not collapse t
     investments: holdings
   }).best.investmentId, "alpha");
 });
+
+test("a five-character hyphenated identity matches its unhyphenated spelling with domain corroboration", () => {
+  const source = { subject: "Xloop investor update", sender: "founder@xloop.example", sourceText: "Xloop has released its quarterly results." };
+  const investment = { id: "xloop", company: "X-Loop", entity: "Example Ventures" };
+  const result = generateInvestmentMatchCandidates({ source, investments: [investment, { id: "cash", company: "Cash" }] });
+  assert.equal(result.status, "existing-confident");
+  assert.equal(result.best.investmentId, "xloop");
+  assert.deepEqual(result.best.evidenceTypes, ["sourceBody", "senderDomain"]);
+  assert.equal(generateInvestmentMatchCandidates({ source, investments: [investment, { ...investment, id: "trust", entity: "Example Trust" }] }).status, "ambiguous");
+  assert.equal(generateInvestmentMatchCandidates({ source: { ...source, sender: "sender@unrelated.example" }, investments: [investment] }).status, "no-match");
+  assert.equal(generateInvestmentMatchCandidates({ source, investments: [investment], houseDomains: ["xloop.example"] }).status, "no-match");
+});
+
+test("domain corroboration alone and longer source substrings do not create a short identity match", () => {
+  const investment = { id: "xloop", company: "X-Loop" };
+  const source = { sender: "founder@xloop.example", subject: "Investor update", sourceText: "The axlooping process improved." };
+  const result = generateInvestmentMatchCandidates({ source, investments: [investment] });
+  assert.equal(result.status, "existing-possible");
+  assert.equal(result.best.hasExplicitNameEvidence, false);
+  const generic = generateInvestmentMatchCandidates({
+    source: { sender: "sender@funds.example", sourceText: "We report on funds." },
+    investments: [{ id: "generic", company: "F-Unds" }]
+  });
+  assert.notEqual(generic.status, "existing-confident");
+});
+
+test("the reverse short spelling variant and legal suffix remain supported with a corroborating domain", () => {
+  const result = generateInvestmentMatchCandidates({
+    source: { sender: "founder@xloop.example", sourceText: "X-Loop reported quarterly results." },
+    investments: [{ id: "xloop", company: "Xloop, Inc." }]
+  });
+  assert.equal(result.status, "existing-confident");
+  assert.equal(result.best.investmentId, "xloop");
+});
