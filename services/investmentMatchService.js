@@ -21,11 +21,16 @@ function compactMatchText(value) {
   return normalizeMatchText(value).replace(/\s+/g, "");
 }
 
+function stripTrailingLegalDesignation(value) {
+  return cleanString(value, 500).replace(
+    /(?:,|\s)+(?:limited liability company|incorporated|corporation|l\.?l\.?c\.?|inc\.?|corp\.?|co\.?|l\.?p\.?|llp|ltd\.?)\s*$/i,
+    ""
+  );
+}
+
 function compactDomainAlias(value) {
-  return cleanString(value, 500)
+  return stripTrailingLegalDesignation(value)
     .toLowerCase()
-    .replace(/\b(limited liability company|incorporated|corporation)\b\s*$/g, " ")
-    .replace(/\b(l\.?l\.?c\.?|inc\.?|corp\.?|co\.?|l\.?p\.?|llp|ltd\.?)\b\s*$/g, " ")
     .replace(/&/g, "and")
     .replace(/[^a-z0-9]+/g, "")
     .trim();
@@ -55,15 +60,12 @@ function identityPhraseVariants(value) {
   const full = literalIdentityText(value);
   // Only actual trailing legal designations may be omitted. Meaningful
   // words such as Company, Ventures, Holdings and Partners are retained.
-  const stripped = cleanString(value, 500).replace(
-    /(?:,|\s)+(?:limited liability company|incorporated|corporation|l\.?l\.?c\.?|inc\.?|corp\.?|co\.?|l\.?p\.?|llp|ltd\.?)\s*$/i,
-    ""
-  );
+  const stripped = stripTrailingLegalDesignation(value);
   return [...new Set([full, literalIdentityText(stripped)])]
     .filter((phrase) => phrase.length >= 4 && !GENERIC_IDENTITIES.has(phrase));
 }
 
-function hasExplicitPhrase(sourceText, phrase) {
+function hasExplicitPhrase(sourceText, phrase, { corroboratedDomain = false } = {}) {
   const variants = identityPhraseVariants(phrase);
   if (!variants.length) return false;
   const normalizedSource = ` ${literalIdentityText(sourceText, 60000)} `;
@@ -71,7 +73,12 @@ function hasExplicitPhrase(sourceText, phrase) {
   for (const normalizedPhrase of variants) {
     if (normalizedSource.includes(` ${normalizedPhrase} `)) return true;
     const compactPhrase = normalizedPhrase.replace(/ /g, "");
-    if (compactPhrase.length < 6) continue;
+    // Five-character spelling variants (e.g. X-Loop / Xloop) are safe only
+    // when the sender domain independently corroborates this exact identity.
+    // Keep the six-character threshold for uncorroborated compact matching.
+    // Never promote compacted generic finance words into identity evidence.
+    if (GENERIC_IDENTITIES.has(compactPhrase) ||
+        compactPhrase.length < (corroboratedDomain ? 5 : 6)) continue;
     // Preserve punctuation-normalized aliases without dropping significant
     // words from the source or matching inside another complete token.
     for (let start = 0; start < sourceTokens.length; start += 1) {
@@ -128,7 +135,7 @@ function isHouseDomain(sender, houseDomains = []) {
   ));
 }
 
-function findMatchedAlias(sourceParts, aliases, configuredAliases) {
+function findMatchedAlias(sourceParts, aliases, configuredAliases, domainEvidence) {
   const sources = [
     ["source body", sourceParts.body, 100],
     ["subject", sourceParts.subject, 92],
@@ -140,7 +147,10 @@ function findMatchedAlias(sourceParts, aliases, configuredAliases) {
       const acronym = /^[A-Z][A-Z0-9]{2}$/.test(alias) && configuredAliases.includes(alias);
       const matches = acronym
         ? new RegExp(`(?<![A-Za-z0-9])${alias}(?![A-Za-z0-9])`).test(source)
-        : hasExplicitPhrase(source, alias);
+        : hasExplicitPhrase(source, alias, {
+            corroboratedDomain: Boolean(domainEvidence &&
+              compactDomainAlias(alias) === compactDomainAlias(domainEvidence.alias))
+          });
       if (matches) return { alias, location, weight };
     }
   }
@@ -170,8 +180,8 @@ function generateInvestmentMatchCandidates({ source, investments = [], houseDoma
   const candidates = investments.map((investment) => {
     const aliases = getInvestmentAliasValues(investment);
     const configuredAliases = [].concat(investment?.investmentAliases || [], investment?.aliases || []);
-    const aliasMatch = findMatchedAlias(sourceParts, aliases, configuredAliases);
     const domainEvidence = scoreDomainEvidence(sourceParts.sender, aliases, houseDomains);
+    const aliasMatch = findMatchedAlias(sourceParts, aliases, configuredAliases, domainEvidence);
     const score = (aliasMatch ? aliasMatch.weight : 0) + (domainEvidence ? domainEvidence.weight : 0);
     const evidence = [];
     if (aliasMatch) evidence.push(`Exact ${aliasMatch.location} match for '${aliasMatch.alias}'.`);
