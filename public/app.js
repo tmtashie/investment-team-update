@@ -1811,7 +1811,7 @@ function renderReportUpdatesSection(companyRecord) {
                       ? row.materialsRequested.join(", ")
                       : "Not Available"
                   )}
-                  ${buildReportUpdateField(row.aiProposalId ? "Executive summary" : "AI summary", row.aiSummary || "Not Available")}
+                  ${buildReportUpdateField(row.aiProposalId ? "Executive summary" : "AI summary", (row.aiProposalId ? getAiUpdateSafety().savedInvestorReportHighlights(row) : row.aiSummary) || "Not Available")}
                   ${buildReportUpdateField("Key wins", row.keyWins || "Not Available")}
                   ${buildReportUpdateField("Key risks", row.keyRisks || "Not Available")}
                   ${row.aiMetrics.length ? "" : buildReportUpdateField("Key metrics", row.keyMetrics || "Not Available")}
@@ -6162,6 +6162,7 @@ function buildInvestmentTimelineEvents(companyRecord, companyUpdates, relatedTas
           row.exitValue ? `Exit ${formatMoney(row.exitValue)}` : ""
         ].filter(Boolean).join(" / "),
         description:
+          (row.aiProposalId ? getAiUpdateSafety().savedInvestorReportHighlights(row) : "") ||
           row.aiSummary ||
           row.summary ||
           row.notes ||
@@ -6222,7 +6223,7 @@ function renderInvestmentTimeline(events) {
                   <h4>${escapeHtml(event.title)}</h4>
                   ${event.amount ? `<span class="status-chip">${escapeHtml(event.amount)}</span>` : ""}
                 </div>
-                ${event.description ? `<p class="update-meta">${escapeHtml(summarizeText(event.description, ""))}</p>` : ""}
+                ${event.description ? `<p class="update-meta">${escapeHtml(event.type === "AI Material Developments" ? event.description : summarizeText(event.description, ""))}</p>` : ""}
                 ${event.source ? `<p class="dashboard-label">${escapeHtml(event.source)}</p>` : ""}
               </div>
             </article>
@@ -6283,6 +6284,13 @@ function renderCompanyPanel() {
 
   const latest = companyUpdates[0];
   const earliest = companyUpdates[companyUpdates.length - 1];
+  const reportRows = normalizeReportUpdateRows(companyRecord
+    ? companyRecord.reportUpdates
+    : companyUpdates.flatMap((investment) => investment.reportUpdates || []));
+  const latestReport = getAiUpdateSafety().latestInvestorReport(reportRows);
+  const latestReportDate = latestReport && getAiUpdateSafety().reportCalendarDate(latestReport.aiSourceDate || latestReport.date);
+  const latestRecordDate = getAiUpdateSafety().reportCalendarDate(latest.createdAt);
+  const latestUpdateIsReport = latestReportDate && (!latestRecordDate || latestReportDate >= latestRecordDate);
   const totalAmount = companyUpdates.reduce((sum, investment) => sum + toNumber(investment.amount), 0);
   const uniqueOwners = Array.from(
     new Set(companyUpdates.map((investment) => investment.owner).filter(Boolean))
@@ -6364,9 +6372,7 @@ function renderCompanyPanel() {
     companyPerformanceMap.get(companyEntityKey(selectedCompany, selectedCompanyEntity)) ||
     buildCompanyPerformance(companyUpdates);
   companyPanelTitle.textContent = latest.company || selectedCompany;
-  companyPanelCopy.textContent = companyRecord
-    ? `${companyUpdates.length} update${companyUpdates.length === 1 ? "" : "s"} organized into one operating file for research, capital history, decisions, reminders, and source material.`
-    : `${companyUpdates.length} update${companyUpdates.length === 1 ? "" : "s"} saved for this company in one operating record.`;
+  companyPanelCopy.textContent = `${companyUpdates.length} investment record${companyUpdates.length === 1 ? "" : "s"} · ${reportRows.length} saved investor report${reportRows.length === 1 ? "" : "s"}.`;
   if (requestLatestUpdateButton) {
     requestLatestUpdateButton.classList.toggle("hidden", !canEditWorkspace());
     requestLatestUpdateButton.disabled = !latest.contactEmail;
@@ -6395,8 +6401,12 @@ function renderCompanyPanel() {
     .join("");
 
   companyHighlights.innerHTML = [
+    { label: "Latest update", value: latestUpdateIsReport ? formatInvestorSourceDate(latestReportDate) : formatDiagnosticDateTime(latest.createdAt) },
+    ...(latestReport ? [
+      { label: "Latest investor report", value: [latestReport.title || latestReport.type || "Investor report", formatInvestorSourceDate(latestReportDate)].join(" · ") },
+      { label: "Latest report highlights", value: getAiUpdateSafety().savedInvestorReportHighlights(latestReport) || "See saved report for details." }
+    ] : []),
     { label: "First entered", value: formatDiagnosticDateTime(earliest.createdAt) },
-    { label: "Latest update", value: formatDiagnosticDateTime(latest.createdAt) },
     { label: "Submitted by", value: latest.submittedBy || "Unknown" },
     {
       label: "Entities used",
@@ -6407,7 +6417,7 @@ function renderCompanyPanel() {
     },
     { label: "Owners involved", value: uniqueOwners.length ? uniqueOwners.join(", ") : "Not set" },
     { label: "Statuses used", value: uniqueStatuses.length ? uniqueStatuses.join(", ") : "Not set" },
-    { label: "Latest notes", value: latest.notes || "No notes provided." },
+    { label: "Investment record notes", value: latest.notes || "No notes provided." },
     {
       label: "Latest deck summary",
       value: summarizeText(latest.deckSummary, "No deck summary provided yet.")

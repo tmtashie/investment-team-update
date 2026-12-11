@@ -378,6 +378,32 @@
     return display + (/^[x%]$/i.test(suffix) ? "" : " ") + suffix;
   }
 
+  // Report freshness is based on the date of the actual source, not its approval.
+  function latestInvestorReport(rows) {
+    return (Array.isArray(rows) ? rows : [])
+      .map((row) => ({ row, day: reportCalendarDate(row?.aiSourceDate || row?.date) }))
+      .filter(({ row, day }) => day && (row.title || row.summary || row.aiSummary || row.aiMetrics?.length))
+      .sort((left, right) => right.day.localeCompare(left.day))[0]?.row || null;
+  }
+
+  function savedInvestorReportHighlights(row) {
+    if (!row) return "";
+    const metrics = (Array.isArray(row.aiMetrics) ? row.aiMetrics : [])
+      .filter((metric) => metric && metric.role !== "prior" && metric.label && String(metric.value ?? "").trim());
+    if (!row.aiProposalId || !metrics.length) return row.aiSummary || row.summary || row.keyMetrics || "";
+    const lines = metrics.map((metric) => {
+      const labels = [metric.label, metric.period, metric.role === "estimate" ? "forecast/estimate" : metric.role === "calculated" ? "calculated" : ""].filter(Boolean);
+      const comparison = Number.isFinite(metric.changePercent) && metric.previousValue
+        ? " (" + (metric.changePercent > 0 ? "+" : "") + metric.changePercent + "% from " + formatReportedMetricValue(metric.previousValue, metric.previousUnit) + ")" : "";
+      return labels.join(" · ") + ": " + formatReportedMetricValue(metric.value, metric.unit) + comparison + ".";
+    });
+    for (const development of Array.isArray(row.aiMaterialDevelopments) ? row.aiMaterialDevelopments : []) {
+      if (development?.evidenceStatus === "verified" && development.summary) lines.push(development.summary);
+    }
+    if (Number.isFinite(row.expectedMoic)) lines.push("Expected MOIC: " + row.expectedMoic.toFixed(2) + "×.");
+    return [...new Set(lines)].map((line) => "• " + line).join("\n");
+  }
+
   function reportSourceUrl(value) {
     const raw = String(value || "").trim();
     if (/^\/uploads\/[A-Za-z0-9._-]+$/.test(raw) && !/\/\.{1,2}$/.test(raw)) return raw;
@@ -412,6 +438,8 @@
     getDisplayDealClaimItems,
     getReportUpdatesEmptyMessage,
     reportCalendarDate,
+    latestInvestorReport,
+    savedInvestorReportHighlights,
     formatReportDateTime,
     formatReportMetadata,
     formatReportedMetricValue,

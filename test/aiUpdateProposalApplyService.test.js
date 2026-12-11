@@ -158,3 +158,36 @@ test("approval retry uses the report already written for the proposal", () => {
   assert.equal(result.appendedReportUpdate.aiApprovedBy, "first@example.test");
   assert.equal(result.appendedReportUpdate.aiApprovedAt, date);
 });
+
+test("company overview uses report source date rather than initial record or approval date", () => {
+  const { latestInvestorReport } = require("../public/aiUpdateSafety");
+  const older = { title: "October report", date: "2026-10-31", aiApprovedAt: "2026-12-30T18:00:00Z" };
+  const newer = { title: "November report", date: "2026-12-01", aiSourceDate: "2026-11-30T23:30:00Z" };
+  assert.equal(latestInvestorReport([older, newer]), newer);
+  assert.equal(latestInvestorReport([{ title: "Invalid date", date: "2026-02-30" }]), null);
+});
+
+test("saved report highlights distinguish estimates and include scoped business metrics", () => {
+  const { savedInvestorReportHighlights } = require("../public/aiUpdateSafety");
+  const report = {
+    aiProposalId: "fixture",
+    aiSummary: "Old abbreviated summary",
+    aiMetrics: [
+      { label: "Revenue", value: "1.2M", unit: "USD", role: "estimate", period: "2026", previousValue: "1M", previousUnit: "USD", changePercent: 20 },
+      { label: "Revenue", value: "1M", unit: "USD", role: "prior" },
+      { label: "Division A revenue", value: "400k", unit: "USD", role: "reported" },
+      { label: "Division B ARR", value: "100k", unit: "USD", role: "reported" }
+    ],
+    aiMaterialDevelopments: [
+      { evidenceStatus: "verified", summary: "Added a new customer." },
+      { evidenceStatus: "unresolved", summary: "Unsupported claim." }
+    ]
+  };
+  const summary = savedInvestorReportHighlights(report);
+  assert.match(summary, /Revenue · 2026 · forecast\/estimate: 1.2M USD \(\+20% from 1M USD\)/);
+  assert.match(summary, /Division A revenue: 400k USD/);
+  assert.match(summary, /Division B ARR: 100k USD/);
+  assert.match(summary, /Added a new customer/);
+  assert.doesNotMatch(summary, /Unsupported claim|Old abbreviated summary/);
+  assert.equal(savedInvestorReportHighlights({ summary: "Manual note" }), "Manual note");
+});
