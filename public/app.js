@@ -1093,6 +1093,7 @@ function buildInvestmentPatchPayload(investment, overrides = {}) {
 
   return {
     company: investment.company,
+    investmentAliases: investment.investmentAliases,
     entity: investment.entity,
     assetType: investment.assetType,
     ticker: investment.ticker,
@@ -1315,6 +1316,9 @@ function buildReportAnalystPrompt(mode, rows, companyRecord) {
         `Key wins: ${row.keyWins || "Not Available"}`,
         `Key risks: ${row.keyRisks || "Not Available"}`,
         `Key metrics: ${row.keyMetrics || "Not Available"}`,
+        ...row.aiMetrics.map((metric) =>
+          `${metric.label}: ${formatReportMetricValue(metric.value, metric.unit)}; ${metric.period || "period unspecified"}; ${metric.role}; evidence: ${metric.sourceEvidence}`
+        ),
         `Action items: ${row.actionItems || "Not Available"}`,
         `Attachment: ${row.attachmentLink || "Not Available"}`
       ].join("\n")
@@ -1407,6 +1411,7 @@ function normalizeReportUpdateRows(rows) {
       type: String((row && row.type) || "").trim(),
       sourceType: String((row && row.sourceType) || "").trim(),
       title: String((row && row.title) || "").trim(),
+      summary: String(row?.summary || "").trim(),
       originalNotes: String((row && row.originalNotes) || "").trim(),
       aiSummary: String((row && row.aiSummary) || "").trim(),
       keyWins: String((row && row.keyWins) || "").trim(),
@@ -1426,6 +1431,15 @@ function normalizeReportUpdateRows(rows) {
       aiApprovedAt: String((row && row.aiApprovedAt) || "").trim(),
       aiSourceFilename: String((row && row.aiSourceFilename) || "").trim(),
       aiSourceIdentifier: String((row && row.aiSourceIdentifier) || "").trim(),
+      aiSourceDate: String(row?.aiSourceDate || "").trim(),
+      aiSourceSentAt: String(row?.aiSourceSentAt || "").trim(),
+      aiSourceText: String(row?.aiSourceText || ""),
+      aiSourceTextIsExcerpt: Boolean(row?.aiSourceTextIsExcerpt),
+      aiSourceUrl: getAiUpdateSafety().reportSourceUrl(row?.aiSourceUrl),
+      aiSourceMaterials: Array.isArray(row?.aiSourceMaterials) ? row.aiSourceMaterials : [],
+      aiMetrics: Array.isArray(row?.aiMetrics) ? row.aiMetrics : [],
+      expectedMoic: Number.isFinite(row?.expectedMoic) ? row.expectedMoic : null,
+      expectedMoicBasis: String(row?.expectedMoicBasis || "").trim(),
       aiMaterialDevelopments: Array.isArray(row && row.aiMaterialDevelopments)
         ? row.aiMaterialDevelopments.map((item) => ({
             category: String((item && item.category) || "").trim(),
@@ -1687,6 +1701,66 @@ function renderReportUpdateFilters(rows) {
   }
 }
 
+function formatReportMetricValue(value, unit) {
+  return getAiUpdateSafety().formatReportedMetricValue(value, unit);
+}
+
+function renderApprovedReportMetrics(row) {
+  if (!row.aiMetrics.length) return "";
+  return `
+    <div class="update-subsection">
+      <h4>Reported metrics and comparisons</h4>
+      <div class="report-metrics-scroll">
+        <table class="report-metrics-table">
+          <thead><tr><th scope="col">Metric</th><th scope="col">Previous</th><th scope="col">Reported</th><th scope="col">Change</th><th scope="col">Source evidence</th></tr></thead>
+          <tbody>${row.aiMetrics.map((metric) => `
+            <tr>
+              <th scope="row">${escapeHtml(metric.label)}
+                <small>${escapeHtml([metric.period, metric.role === "prior" ? "Prior observation" : metric.factType].filter(Boolean).join(" · "))}</small>
+              </th>
+              <td>${escapeHtml(formatReportMetricValue(metric.previousValue, metric.previousUnit))}
+                ${metric.previousReportDate ? `<small>${escapeHtml(formatDisplayDate(metric.previousReportDate))}</small>` : ""}
+              </td>
+              <td>${escapeHtml(formatReportMetricValue(metric.value, metric.unit))}</td>
+              <td>${Number.isFinite(metric.changePercent) ? escapeHtml(`${metric.changePercent > 0 ? "+" : ""}${metric.changePercent}%`) : "—"}</td>
+              <td>${escapeHtml(metric.sourceEvidence || "")}${metric.sourcePage ? `<small>Page ${escapeHtml(metric.sourcePage)}</small>` : ""}
+                ${metric.previousEvidence && metric.previousEvidence !== metric.sourceEvidence
+                  ? `<small>Previous evidence · ${escapeHtml(metric.previousEvidence)}</small>` : ""}</td>
+            </tr>
+          `).join("")}</tbody>
+        </table>
+      </div>
+      ${Number.isFinite(row.expectedMoic)
+        ? buildReportUpdateField("Expected MOIC", [formatTurns(row.expectedMoic), row.expectedMoicBasis].filter(Boolean).join(" · ")) : ""}
+    </div>`;
+}
+
+function renderApprovedReportSources(row) {
+  const safeSourceUrl = getAiUpdateSafety().reportSourceUrl;
+  const sources = row.aiSourceMaterials.length
+    ? row.aiSourceMaterials : row.attachmentLink ? [{ name: "Original attachment", url: row.attachmentLink }] : [];
+  const links = sources.filter(Boolean).map((source) => {
+    const url = safeSourceUrl(source.url);
+    return url
+      ? `<li><a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.name || "Original attachment")}</a></li>`
+      : `<li>${escapeHtml(source.name || "Attachment")} · ${escapeHtml(source.reason || "File unavailable")}</li>`;
+  });
+  if (row.aiSourceUrl) links.unshift(`<li><a href="${escapeHtml(row.aiSourceUrl)}" target="_blank" rel="noopener noreferrer">Open original email in Outlook</a></li>`);
+  if (!row.aiProposalId || (!links.length && !row.aiSourceText)) return "";
+  return `
+    <div class="update-subsection">
+      <h4>Source material</h4>
+      ${links.length ? `<ul>${links.join("")}</ul>` : ""}
+      ${row.aiSourceText ? `<details><summary>${row.aiSourceTextIsExcerpt ? "Read scoped source excerpts" : "Read source text"}</summary>
+        <pre class="report-source-text">${escapeHtml(row.aiSourceText)}</pre></details>` : ""}
+    </div>`;
+}
+
+function formatInvestorSourceDate(value) {
+  const date = getAiUpdateSafety().reportCalendarDate(value);
+  return date ? formatDisplayDate(date) : "Source date unavailable";
+}
+
 function renderReportUpdatesSection(companyRecord) {
   const reportRows = companyRecord
     ? normalizeReportUpdateRows(companyRecord.reportUpdates).sort(
@@ -1720,14 +1794,16 @@ function renderReportUpdatesSection(companyRecord) {
                   <div>
                     <h3>${escapeHtml(row.title || row.type || "Update")}</h3>
                     <p class="update-meta">
-                      ${escapeHtml(formatDisplayDate(row.date || "") || row.date || "Not Available")} • ${escapeHtml(row.reportPeriod || "Period not set")} • ${escapeHtml(row.type || "Type not set")} • ${escapeHtml(row.sourceType || "Source not set")}
+                      ${escapeHtml(row.aiProposalId ? formatInvestorSourceDate(row.aiSourceDate || row.date) : formatDisplayDate(row.date))} • ${escapeHtml(row.reportPeriod || "Period not set")} • ${escapeHtml(row.type || "Type not set")} • ${escapeHtml(row.sourceType || "Source not set")}
+                      ${row.aiSourceSentAt ? ` • Sent ${escapeHtml(formatInvestorSourceDate(row.aiSourceSentAt))}` : ""}
                     </p>
                   </div>
                   <span class="status-chip">${escapeHtml(row.type || "Update")}</span>
                 </div>
                 <div class="report-update-grid">
-                  ${buildReportUpdateField("Contact emailed", row.contactEmailed || "Not Available")}
+                  ${buildReportUpdateField(row.aiProposalId ? "Source contact" : "Contact emailed", row.contactEmailed || "Not Available")}
                   ${buildReportUpdateField("Subject line", row.subjectLine || "Not Available")}
+                  ${row.aiApprovedAt ? buildReportUpdateField("Approved", formatDiagnosticDateTime(row.aiApprovedAt)) : ""}
                   ${buildReportUpdateField("Response status", row.responseStatus || "Not Available")}
                   ${buildReportUpdateField(
                     "Requested materials",
@@ -1735,16 +1811,18 @@ function renderReportUpdatesSection(companyRecord) {
                       ? row.materialsRequested.join(", ")
                       : "Not Available"
                   )}
-                  ${buildReportUpdateField("AI summary", row.aiSummary || "Not Available")}
+                  ${buildReportUpdateField(row.aiProposalId ? "Executive summary" : "AI summary", row.aiSummary || "Not Available")}
                   ${buildReportUpdateField("Key wins", row.keyWins || "Not Available")}
                   ${buildReportUpdateField("Key risks", row.keyRisks || "Not Available")}
-                  ${buildReportUpdateField("Key metrics", row.keyMetrics || "Not Available")}
+                  ${row.aiMetrics.length ? "" : buildReportUpdateField("Key metrics", row.keyMetrics || "Not Available")}
                   ${buildReportUpdateField("Action items / follow-ups", row.actionItems || "Not Available")}
-                  ${buildReportUpdateField("Attachment link or file reference", row.attachmentLink || "Not Available")}
+                  ${row.aiProposalId ? "" : buildReportUpdateField("Attachment link or file reference", row.attachmentLink || "Not Available")}
                 </div>
+                ${renderApprovedReportMetrics(row)}
+                ${renderApprovedReportSources(row)}
                 ${
                   row.originalNotes
-                    ? `<div class="update-subsection"><p class="dashboard-label">Original notes or pasted text</p><p class="update-notes">${escapeHtml(row.originalNotes)}</p></div>`
+                    ? `<div class="update-subsection"><p class="dashboard-label">Original notes or pasted text</p><p class="update-notes">${escapeHtml(row.originalNotes.replace(/^Approved at: (.+)$/m, (line) => getAiUpdateSafety().formatReportMetadata(line)))}</p></div>`
                     : ""
                 }
                 <div class="card-actions">
@@ -1923,7 +2001,8 @@ function summarizeCapitalActivity(investment) {
 }
 
 function formatDisplayDate(value) {
-  const parsed = parseDateValue(value, null);
+  const centralDate = getAiUpdateSafety().reportCalendarDate(value);
+  const parsed = parseDateValue(centralDate || value, null);
   if (!parsed) {
     return "Date not set";
   }
@@ -1931,7 +2010,8 @@ function formatDisplayDate(value) {
   return parsed.toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
-    day: "numeric"
+    day: "numeric",
+    ...(centralDate ? { timeZone: "UTC" } : {})
   });
 }
 
@@ -5172,7 +5252,7 @@ function buildInvestmentExecutiveSummary(latest, performance, latestUpdateText) 
   const returnedCapital = formatSummaryField(performance.distributions, formatMoney);
   const updateSentence =
     latestUpdateText && latestUpdateText !== "Not Available"
-      ? `The latest operating note is: ${latestUpdateText}`
+      ? `Latest investor update: ${latestUpdateText}`
       : "";
 
   return joinSummarySentences([
@@ -5238,10 +5318,10 @@ function buildInvestmentSummaryContext() {
   const performance =
     companyPerformanceMap.get(companyEntityKey(selectedCompany, selectedCompanyEntity)) ||
     buildCompanyPerformance(companyUpdates);
-  const latestUpdateText = summarizeText(
-    latest.notes || latest.deckSummary || latest.decisionSummary,
-    "Not Available"
-  );
+  const latestApprovedReport = companyRecord?.reportUpdates?.find((row) => row.aiProposalId && row.aiSummary);
+  const latestUpdateText = latestApprovedReport
+    ? latestApprovedReport.aiSummary.split("\n").map((line) => line.replace(/^•\s*/, "")).join(" ")
+    : summarizeText(latest.notes || latest.deckSummary || latest.decisionSummary, "Not Available");
   const currentValue = performance.internalValue || performance.officialValue || null;
   const totalValue = currentValue + performance.distributions;
   const gainLoss = totalValue - performance.investedCapital;
@@ -5504,6 +5584,7 @@ function beginEditInvestment(investmentId) {
       form.elements[fieldName].value = investment[fieldName] || "";
     }
   });
+  form.elements.investmentAliases.value = (investment.investmentAliases || []).join(", ");
   form.elements.amount.value = investment.amount || "";
   form.elements.currency.value = investment.currency || "USD";
   form.elements.stage.value = investment.stage || "";
@@ -6314,8 +6395,8 @@ function renderCompanyPanel() {
     .join("");
 
   companyHighlights.innerHTML = [
-    { label: "First entered", value: earliest.createdAt || "Unknown" },
-    { label: "Latest update", value: latest.createdAt || "Unknown" },
+    { label: "First entered", value: formatDiagnosticDateTime(earliest.createdAt) },
+    { label: "Latest update", value: formatDiagnosticDateTime(latest.createdAt) },
     { label: "Submitted by", value: latest.submittedBy || "Unknown" },
     {
       label: "Entities used",
@@ -6454,7 +6535,7 @@ function renderCompanyPanel() {
         .map(
           (investment) => `
             <article class="timeline-card timeline-card-compact">
-              <p class="dashboard-label">${escapeHtml(investment.date || investment.createdAt)}</p>
+              <p class="dashboard-label">${escapeHtml(formatDiagnosticDateTime(investment.date || investment.createdAt))}</p>
               <p class="highlight-value">${escapeHtml(investment.summary || investment.deckSummary)}</p>
             </article>
           `
@@ -6468,7 +6549,7 @@ function renderCompanyPanel() {
         .map(
           (investment) => `
             <article class="timeline-card timeline-card-compact">
-              <p class="dashboard-label">${escapeHtml(investment.date || investment.decisionDate || investment.createdAt)}</p>
+              <p class="dashboard-label">${escapeHtml(formatDiagnosticDateTime(investment.date || investment.decisionDate || investment.createdAt))}</p>
               <p class="highlight-value">${escapeHtml(investment.type || investment.decisionType || "Decision not set")}</p>
               <p class="update-meta">${escapeHtml(investment.summary || investment.decisionSummary || "No decision summary.")}</p>
               ${
@@ -6499,7 +6580,7 @@ function renderCompanyPanel() {
         .map(
           (investment) => `
             <div class="highlight-row">
-              <p class="dashboard-label">${escapeHtml(investment.date || investment.createdAt)}</p>
+              <p class="dashboard-label">${escapeHtml(formatDiagnosticDateTime(investment.date || investment.createdAt))}</p>
               <p class="highlight-value">${
                 investment.amount || investment.followOnCapitalAmount
                   ? `${escapeHtml(investment.currency || latest.currency)} ${escapeHtml(investment.amount || investment.followOnCapitalAmount)}`
@@ -6518,7 +6599,7 @@ function renderCompanyPanel() {
           (investment) => `
             <article class="timeline-card timeline-card-compact">
               <p class="dashboard-label">${escapeHtml(
-                investment.date || investment.valuationDate || investment.createdAt
+                formatDiagnosticDateTime(investment.date || investment.valuationDate || investment.createdAt)
               )}</p>
               <p class="highlight-value">Official ${escapeHtml(
                 investment.officialValue ? `${investment.currency || latest.currency} ${investment.officialValue}` : "not set"
@@ -6545,7 +6626,7 @@ function renderCompanyPanel() {
             <span class="status-chip">${escapeHtml(investment.stage || "No stage")}</span>
           </div>
           <p class="update-meta">
-            ${escapeHtml(investment.createdAt)} • ${escapeHtml(investment.entity || "No entity")} • Owner: ${escapeHtml(investment.owner || "Not set")}
+            ${escapeHtml(formatDiagnosticDateTime(investment.createdAt))} • ${escapeHtml(investment.entity || "No entity")} • Owner: ${escapeHtml(investment.owner || "Not set")}
           </p>
           <p class="update-meta">
             Amount: ${
@@ -6875,7 +6956,7 @@ function renderNewDealProposalDetail(proposal) {
     <section class="ai-detail-section">
       <h4>Source and match</h4>
       <p class="highlight-value">${escapeHtml(opportunityLabel)}</p>
-      <p class="update-meta">${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")} • ${escapeHtml(proposal.sourceDate || "Date not set")}</p>
+      <p class="update-meta">${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")} • ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))}</p>
       <p class="update-meta">Same source email • ${escapeHtml(String(sourceSiblings.length))} separately reviewable opportunit${sourceSiblings.length === 1 ? "y" : "ies"}</p>
       ${sourceSiblings.length > 1 ? `<div class="document-pill-row">${sourceSiblings.map((item) => `<span class="document-pill">${escapeHtml(item.opportunityName || getAiProposalInvestmentName(item))}</span>`).join("")}</div>` : ""}
       <p class="update-meta">${escapeHtml(match.status || "no-match")} • ${escapeHtml(match.reason || proposal.matchReason || "No match reason")}</p>
@@ -7076,7 +7157,7 @@ function renderExtractedData(value) {
                 <article class="ai-extracted-item">
                   <p class="dashboard-label">${escapeHtml(fact.category || "Fact")}</p>
                   <pre>${escapeHtml(`${fact.field || "Unlabeled"}: ${summarizeJsonValue(fact.value)}`)}</pre>
-                  <p class="update-meta">${escapeHtml([fact.unit, fact.period, fact.date, fact.factType, formatEvidencePage(fact)].filter(Boolean).join(" • ") || "No period or type")}</p>
+                  <p class="update-meta">${escapeHtml([fact.unit, fact.period, fact.date && (getAiUpdateSafety().formatReportDateTime(fact.date) || fact.date), fact.factType, formatEvidencePage(fact)].filter(Boolean).join(" • ") || "No period or type")}</p>
                   ${fact.sourceEvidence ? `<p class="update-meta"><strong>Evidence:</strong> ${escapeHtml(fact.sourceEvidence)}</p>` : ""}
                 </article>
               `
@@ -7226,7 +7307,8 @@ function renderAiAnalysisReview() {
   const needsMatch = !effectiveInvestmentId;
   const hasVerifiedProposedChange = proposedChanges.some((change) => safety.isVerified(change));
   const hasVerifiedMaterialDevelopment = materialDevelopments.some((development) => safety.isVerified(development));
-  const canCreateProposal = !needsMatch && (hasVerifiedProposedChange || hasVerifiedMaterialDevelopment);
+  const hasVerifiedFact = facts.some((fact) => safety.isVerified(fact) && fact.sourceEvidence);
+  const canCreateProposal = !needsMatch && (hasVerifiedProposedChange || hasVerifiedMaterialDevelopment || hasVerifiedFact);
   const sourceDescription = [
     source.sourceType,
     source.filename,
@@ -7317,6 +7399,11 @@ function renderAiAnalysisReview() {
       }
     </section>
 
+    ${renderApprovedReportMetrics({
+      aiMetrics: Array.isArray(analysis.reportMetrics) ? analysis.reportMetrics : [],
+      expectedMoic: analysis.expectedMoic
+    })}
+
     <section class="ai-detail-section">
       <h4>Structured Facts</h4>
       ${
@@ -7327,7 +7414,7 @@ function renderAiAnalysisReview() {
                   <article class="ai-extracted-item">
                     <p class="dashboard-label">${escapeHtml(fact.category || "Fact")}</p>
                     <p class="highlight-value">${escapeHtml(fact.field || "Unlabeled fact")}: ${escapeHtml(summarizeJsonValue(fact.value))}</p>
-                    <p class="update-meta">${escapeHtml([fact.unit, fact.period, fact.date, fact.factType, formatEvidencePage(fact)].filter(Boolean).join(" • ") || "No period or type")}</p>
+                    <p class="update-meta">${escapeHtml([fact.unit, fact.period, fact.date && (getAiUpdateSafety().formatReportDateTime(fact.date) || fact.date), fact.factType, formatEvidencePage(fact)].filter(Boolean).join(" • ") || "No period or type")}</p>
                     <p class="update-meta"><strong>Source evidence:</strong> ${escapeHtml(fact.sourceEvidence || "Not verified")}</p>
                     <div class="ai-evidence-row">
                       <span class="status-chip ${evidenceStatusClass(fact.evidenceStatus)}">${escapeHtml(formatEvidenceStatus(fact.evidenceStatus))}</span>
@@ -7354,10 +7441,10 @@ function renderAiAnalysisReview() {
                       <span class="status-chip">${escapeHtml(change.riskLevel || "medium")} risk</span>
                     </div>
                     <div class="ai-change-comparison">
-                      <div><p class="dashboard-label">Current</p><pre>${escapeHtml(summarizeJsonValue(change.currentValue))}</pre></div>
+                      <div><p class="dashboard-label">Previous / recorded</p><pre>${escapeHtml(summarizeJsonValue(change.currentValue))}</pre></div>
                       <div><p class="dashboard-label">Proposed</p><pre>${escapeHtml(summarizeJsonValue(change.proposedValue))}</pre></div>
                     </div>
-                    <p class="update-meta">${escapeHtml([change.period, change.date, formatConfidence(change.confidence)].filter(Boolean).join(" • "))}</p>
+                    <p class="update-meta">${escapeHtml([change.period, change.date && (getAiUpdateSafety().formatReportDateTime(change.date) || change.date), formatConfidence(change.confidence)].filter(Boolean).join(" • "))}</p>
                     <p class="update-meta"><strong>Source evidence:</strong> ${escapeHtml([formatEvidencePage(change), change.sourceEvidence || "Not verified"].filter(Boolean).join(" • "))}</p>
                     <span class="status-chip ${evidenceStatusClass(change.evidenceStatus)}">${escapeHtml(formatEvidenceStatus(change.evidenceStatus))}</span>
                     ${change.notes ? `<p class="update-meta">${escapeHtml(change.notes)}</p>` : ""}
@@ -7499,7 +7586,8 @@ function buildProposalPayloadFromAnalysis() {
       source: {
         filename: source.filename || "",
         pageCount: source.pageCount || 0,
-        diagnostics: latestAiUpdateAnalysis.diagnostics || source.diagnostics || {}
+        diagnostics: latestAiUpdateAnalysis.diagnostics || source.diagnostics || {},
+        originalText: source.sourceType === "PDF" ? "" : source.sourceText
       },
       analyzedAt: latestAiUpdateAnalysis.analyzedAt
     },
@@ -7558,8 +7646,7 @@ function formatDiagnosticBytes(value) {
 }
 
 function formatDiagnosticDateTime(value) {
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? String(value || "Not available") : parsed.toLocaleString();
+  return getAiUpdateSafety().formatReportDateTime(value) || "Not available";
 }
 
 function renderAiEmailIntakePreview(result) {
@@ -7674,7 +7761,7 @@ function renderAiUpdateInbox() {
                 <span class="status-chip">${escapeHtml(proposal.status)}</span>
               </div>
               <p class="update-meta">
-                ${escapeHtml(getAiProposalEntity(proposal))} • Source ${escapeHtml(proposal.sourceDate || "date not set")} • ${escapeHtml(formatConfidence(proposal.confidenceScore))}
+                ${escapeHtml(getAiProposalEntity(proposal))} • Source ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))} • ${escapeHtml(formatConfidence(proposal.confidenceScore))}
               </p>
               <p class="update-meta">
                 ${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")}
@@ -7736,7 +7823,7 @@ function renderAiUpdateProposalDetail() {
     <section class="ai-detail-section">
       <h4>Source</h4>
       <p class="update-meta">${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")}</p>
-      <p class="update-meta">${escapeHtml(proposal.sourceType || "Source type not set")} • ${escapeHtml(proposal.sourceIdentifier || "No source identifier")} • ${escapeHtml(proposal.sourceDate || "Source date not set")}</p>
+      <p class="update-meta">${escapeHtml(proposal.sourceType || "Source type not set")} • ${escapeHtml(getAiUpdateSafety().formatReportMetadata(proposal.sourceIdentifier) || "No source identifier")} • ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))}</p>
       ${
         Array.isArray(proposal.documents) && proposal.documents.length
           ? `<div class="document-pill-row">${proposal.documents
@@ -7850,7 +7937,7 @@ function renderResearchLibrary(investments) {
           (investment) => `
             <article class="timeline-card timeline-card-compact">
               <p class="dashboard-label">${escapeHtml(investment.company)} • ${escapeHtml(
-                investment.decisionDate || investment.createdAt
+                formatDiagnosticDateTime(investment.decisionDate || investment.createdAt)
               )}</p>
               <p class="highlight-value">${escapeHtml(investment.decisionType || "Decision not set")}</p>
               <p class="update-meta">${escapeHtml(investment.decisionSummary || "No decision summary.")}</p>
@@ -9887,6 +9974,7 @@ addListener(form, "submit", async (event) => {
     recipients,
     notes: formData.get("notes"),
     deckSummary: formData.get("deckSummary"),
+    investmentAliases: formData.get("investmentAliases"),
     capitalActivity: collectCapitalActivityRows(),
     valuationDate: formData.get("valuationDate"),
     officialValue: formData.get("officialValue"),
@@ -10052,7 +10140,7 @@ if (saveReportUpdateButton) {
     const currentRows = companyRecord ? normalizeReportUpdateRows(companyRecord.reportUpdates) : [];
     const draft = collectReportUpdateFormData();
     if (!draft.date) {
-      draft.date = new Date().toISOString().slice(0, 10);
+      draft.date = getAiUpdateSafety().reportCalendarDate(new Date().toISOString());
     }
 
     if (!draft.title && !draft.originalNotes && !draft.aiSummary) {

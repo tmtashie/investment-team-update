@@ -2,6 +2,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { reportCalendarDate, reportSourceUrl } = require("./public/aiUpdateSafety");
 const { createJsonStore } = require("./storage/jsonStore");
 const { createBackupService } = require("./services/backupService");
 const { createInvestmentService } = require("./services/investmentService");
@@ -12,6 +13,10 @@ const {
 } = require("./services/aiUpdateProposalApplyService");
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
+const {
+  createAiEmailPollingService,
+  verifySchedulerBearerToken
+} = require("./services/aiEmailPollingService");
 const { createAiUpdateAnalysisService } = require("./services/aiUpdateAnalysisService");
 const { createMicrosoftGraphMailService } = require("./services/microsoftGraphMailService");
 const { createNewDealAnalysisService } = require("./services/newDealAnalysisService");
@@ -59,6 +64,8 @@ const DATA_FILE = path.join(DATA_DIR, "investments.json");
 const TASKS_FILE = path.join(DATA_DIR, "tasks.json");
 const AI_UPDATE_PROPOSALS_FILE = path.join(DATA_DIR, "ai-update-proposals.json");
 const AI_EMAIL_INTAKE_STATE_FILE = path.join(DATA_DIR, "ai-email-intake-state.json");
+const AI_EMAIL_POLLING_STATE_FILE = path.join(DATA_DIR, "ai-email-polling-state.json");
+const AI_EMAIL_POLLING_LOCK_FILE = path.join(DATA_DIR, "ai-email-polling.lock");
 const COMPANY_DOCUMENTS_FILE = path.join(DATA_DIR, "company-documents.json");
 const METADATA_FILE = path.join(DATA_DIR, "metadata.json");
 const BACKUPS_DIR = path.join(DATA_DIR, "backups");
@@ -83,6 +90,11 @@ const UPDATE_REQUEST_FOLLOW_UP_DAYS = 7;
 const AI_EMAIL_INTAKE_ENABLED = String(process.env.AI_EMAIL_INTAKE_ENABLED || "")
   .trim()
   .toLowerCase() === "true";
+const AI_EMAIL_AUTO_MONITOR_ENABLED = String(process.env.AI_EMAIL_AUTO_MONITOR_ENABLED || "")
+  .trim()
+  .toLowerCase() === "true";
+const AI_EMAIL_SCHEDULER_TOKEN = process.env.AI_EMAIL_SCHEDULER_TOKEN || "";
+const AI_EMAIL_MONITOR_USER = String(process.env.AI_EMAIL_MONITOR_USER || "").trim().toLowerCase();
 const INVESTMENT_ENTITIES = [
   "Beaman Ventures",
   "Lee Beaman",
@@ -253,8 +265,16 @@ function filterCompanyDocumentsForUser(companyDocuments, user, investments = [])
   return companyDocuments.filter((document) => canViewCompanyDocument(user, document, investments));
 }
 
+function canAccessProposalCandidates(proposal, investments, canAccessInvestment) {
+  const candidates = proposal && proposal.matchResult && proposal.matchResult.candidates;
+  return !Array.isArray(candidates) || candidates.every((candidate) => {
+    const investment = investments.find((item) => item.id === candidate.investmentId);
+    return !investment || canAccessInvestment(investment);
+  });
+}
+
 function canViewAiUpdateProposal(user, proposal, investments = []) {
-  if (!user) {
+  if (!user || !canAccessProposalCandidates(proposal, investments, (candidate) => canViewInvestment(user, candidate))) {
     return false;
   }
   const investment = investments.find((item) => item.id === proposal.investmentId);
@@ -265,7 +285,8 @@ function canViewAiUpdateProposal(user, proposal, investments = []) {
 }
 
 function canReviewAiUpdateProposal(user, proposal, investments = []) {
-  if (!user || isDashboardViewerRole(user)) {
+  if (!user || isDashboardViewerRole(user) ||
+      !canAccessProposalCandidates(proposal, investments, (candidate) => canEditInvestment(user, candidate))) {
     return false;
   }
   const investment = investments.find((item) => item.id === proposal.investmentId);
@@ -339,6 +360,15 @@ function parseTeamUsers(value) {
 }
 
 const TEAM_USERS = parseTeamUsers(process.env.TEAM_USERS || "");
+function getConfiguredAiEmailMonitorUser() {
+  const configured = TEAM_USERS[AI_EMAIL_MONITOR_USER];
+  if (!AI_EMAIL_MONITOR_USER || !configured) return null;
+  return {
+    email: configured.email,
+    role: normalizeUserRole(configured.role)
+  };
+}
+
 const ALLOWED_EMAILS = Array.from(
   new Set(
     splitCsv(process.env.TEAM_ALLOWED_EMAILS || "")
@@ -528,11 +558,18 @@ function findLatestByPositionKey(positionKey, investments) {
 }
 
 function normalizeStructuredRow(row, fallback = {}) {
+  const storedDate = String(row.date || fallback.date || "").trim();
+  const isApprovedReport = Boolean(row.aiProposalId || fallback.aiProposalId);
+  const aiSourceDate = String(row.aiSourceDate || fallback.aiSourceDate ||
+    (isApprovedReport && !Object.hasOwn(row, "aiSourceDate") ? storedDate : "")).trim();
+  const legacyDatePeriod = isApprovedReport && !Object.hasOwn(row, "aiSourceDate") &&
+    row.reportPeriod === storedDate && reportCalendarDate(storedDate);
+  const expectedMoic = row.expectedMoic ?? fallback.expectedMoic;
   return {
-    date: String(row.date || fallback.date || "").trim(),
+    date: isApprovedReport ? reportCalendarDate(aiSourceDate || storedDate) : storedDate,
     type: String(row.type || fallback.type || "").trim(),
     title: String(row.title || fallback.title || "").trim(),
-    reportPeriod: String(row.reportPeriod || fallback.reportPeriod || "").trim(),
+    reportPeriod: legacyDatePeriod ? "" : String(row.reportPeriod || fallback.reportPeriod || "").trim(),
     sourceType: String(row.sourceType || fallback.sourceType || "").trim(),
     amount: String(row.amount || fallback.amount || "").trim(),
     officialValue: String(row.officialValue || fallback.officialValue || "").trim(),
@@ -563,6 +600,15 @@ function normalizeStructuredRow(row, fallback = {}) {
     aiApprovedAt: String(row.aiApprovedAt || fallback.aiApprovedAt || "").trim(),
     aiSourceFilename: String(row.aiSourceFilename || fallback.aiSourceFilename || "").trim(),
     aiSourceIdentifier: String(row.aiSourceIdentifier || fallback.aiSourceIdentifier || "").trim(),
+    aiSourceDate,
+    aiSourceSentAt: String(row.aiSourceSentAt || fallback.aiSourceSentAt || "").trim(),
+    aiSourceText: String(row.aiSourceText || fallback.aiSourceText || "").slice(0, 60000),
+    aiSourceTextIsExcerpt: Boolean(row.aiSourceTextIsExcerpt || fallback.aiSourceTextIsExcerpt),
+    aiSourceUrl: reportSourceUrl(row.aiSourceUrl || fallback.aiSourceUrl),
+    aiSourceMaterials: Array.isArray(row.aiSourceMaterials) ? row.aiSourceMaterials : [],
+    aiMetrics: Array.isArray(row.aiMetrics) ? row.aiMetrics.filter((metric) => metric && typeof metric === "object") : [],
+    expectedMoic: Number.isFinite(expectedMoic) && expectedMoic >= 0 ? expectedMoic : null,
+    expectedMoicBasis: String(row.expectedMoicBasis || fallback.expectedMoicBasis || "").trim(),
     aiMaterialDevelopments: Array.isArray(row.aiMaterialDevelopments)
       ? row.aiMaterialDevelopments.map((item) => ({
           category: String((item && item.category) || "").trim(),
@@ -1330,16 +1376,45 @@ const {
   syncNextStepReminderTasks
 });
 
+function readInvestmentSnapshot() {
+  return readInvestments({ persistMigration: false });
+}
+
+function groupIntakePositions(investments) {
+  const positions = new Map();
+  for (const investment of investments) {
+    const position = getInvestmentPositionKey(investment);
+    const key = position ? JSON.stringify([position, investment.assetType]) : investment.id;
+    const siblings = positions.get(key) || [];
+    siblings.push(investment);
+    positions.set(key, siblings);
+  }
+  return [...positions.values()].map((siblings) => {
+    const [latest] = siblings.sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt));
+    if (siblings.length === 1) return latest;
+    return {
+      ...latest,
+      investmentAliases: [...new Set(siblings.flatMap((investment) => investment.investmentAliases))],
+      reportUpdates: sortStructuredRows(siblings.flatMap((investment) => investment.reportUpdates))
+    };
+  });
+}
+
 function applyApprovedAiUpdateProposal(proposal) {
-  const investments = readInvestments();
+  const investments = readInvestmentSnapshot();
   const investment = investments.find((item) => item.id === proposal.investmentId) || null;
+  const priorReports = investment && investments.filter((item) =>
+    getInvestmentPositionKey(item) === getInvestmentPositionKey(investment) &&
+    item.assetType === investment.assetType
+  ).flatMap((item) => item.reportUpdates);
   return applyApprovedAiUpdateProposalToInvestment({
     proposal,
     investment,
     approver: proposal.reviewedBy,
     approvedAt: proposal.reviewedAt || new Date().toISOString(),
     updateInvestment,
-    normalizeStructuredRows
+    normalizeStructuredRows,
+    priorReports
   });
 }
 
@@ -1470,14 +1545,31 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   saveAiUpdateProposal,
   sourceProposalSnapshot,
   reconcilePendingSourceOpportunities,
-  readInvestments,
+  readInvestments: readInvestmentSnapshot,
   filterInvestmentsForUser,
+  groupIntakePositions,
   entities: INVESTMENT_ENTITIES,
+  houseDomains: AI_EMAIL_HOUSE_DOMAINS,
   canViewEntity,
   makeId,
   saveUpload: saveAiEmailIntakeUpload,
   allowedSenders: process.env.AI_EMAIL_ALLOWED_SENDERS || "",
   allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || ""
+});
+
+const aiEmailPollingService = createAiEmailPollingService({
+  stateFile: AI_EMAIL_POLLING_STATE_FILE,
+  lockFile: AI_EMAIL_POLLING_LOCK_FILE,
+  checkForNewEmails: (options) => aiEmailIntakeService.checkForNewEmails(options),
+  readJsonFile,
+  writeJsonFile,
+  enabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
+  initialLookbackMinutes: process.env.AI_EMAIL_POLL_INITIAL_LOOKBACK_MINUTES,
+  overlapMinutes: process.env.AI_EMAIL_POLL_OVERLAP_MINUTES,
+  maxPagesPerRun: process.env.AI_EMAIL_POLL_MAX_PAGES_PER_RUN,
+  maxRetries: process.env.AI_EMAIL_POLL_MAX_RETRIES,
+  retryBaseMs: process.env.AI_EMAIL_POLL_RETRY_BASE_MS,
+  lockTtlMinutes: process.env.AI_EMAIL_POLL_LOCK_TTL_MINUTES
 });
 
 function serializeAiUpdateProposal(proposal, investments) {
@@ -1539,7 +1631,7 @@ function deleteCompanyDocument(id) {
 }
 
 const { approveNewDealProposal } = createNewDealProposalApplyService({
-  readInvestments,
+  readInvestments: readInvestmentSnapshot,
   saveInvestment,
   readAiUpdateProposals,
   updateAiUpdateProposal,
@@ -1855,8 +1947,12 @@ function buildBiweeklyDigest(investments, tasks, metadata, recipients = DEFAULT_
 
 function sortStructuredRows(rows) {
   return [...rows].sort((left, right) => {
-    const rightTime = new Date(right.date || 0).getTime();
-    const leftTime = new Date(left.date || 0).getTime();
+    const dateOrder = String(right.date || "").localeCompare(String(left.date || ""));
+    if (left.aiProposalId && right.aiProposalId && dateOrder === 0) {
+      return (Date.parse(right.aiSourceDate) || 0) - (Date.parse(left.aiSourceDate) || 0);
+    }
+    const rightTime = right.date ? Date.parse(right.date) || 0 : 0;
+    const leftTime = left.date ? Date.parse(left.date) || 0 : 0;
     return rightTime - leftTime;
   });
 }
@@ -2758,6 +2854,10 @@ function buildCompanyAnalystContext(company) {
       keyWins: textOrNull(row.keyWins),
       keyRisks: textOrNull(row.keyRisks),
       keyMetrics: textOrNull(row.keyMetrics),
+      aiMetrics: (row.aiMetrics || []).map(({ label, value, unit, period, role, previousValue, changePercent }) => ({
+        label, value, unit, period, role, previousValue, changePercent
+      })),
+      expectedMoic: row.expectedMoic,
       actionItems: textOrNull(row.actionItems),
       attachmentLink: textOrNull(row.attachmentLink)
     })),
@@ -4458,6 +4558,7 @@ function validateTaskPatch(payload) {
 function validateSubmission(payload, sessionUser) {
   const clean = normalizeInvestment({
     company: payload.company,
+    investmentAliases: payload.investmentAliases,
     entity: payload.entity,
     assetType: payload.assetType,
     ticker: payload.ticker,
@@ -4589,6 +4690,7 @@ function validateSubmission(payload, sessionUser) {
 function validateInvestmentPatch(payload) {
   const clean = {
     company: String(payload.company || "").trim(),
+    ...(payload.investmentAliases !== undefined ? { investmentAliases: normalizeStringList(payload.investmentAliases) } : {}),
     entity: String(payload.entity || "").trim(),
     assetType: String(payload.assetType || "Private Investment").trim() || "Private Investment",
     ticker: String(payload.ticker || "").trim().toUpperCase(),
@@ -4834,7 +4936,18 @@ const server = http.createServer(async (request, response) => {
           : 0,
         allowedSendersConfigured: Boolean(process.env.AI_EMAIL_ALLOWED_SENDERS),
         allowedDomainsConfigured: Boolean(process.env.AI_EMAIL_ALLOWED_DOMAINS),
-        houseDomains: AI_EMAIL_HOUSE_DOMAINS.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean)
+        houseDomains: AI_EMAIL_HOUSE_DOMAINS.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean),
+        automaticMonitoring: {
+          enabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
+          configured: Boolean(
+            AI_EMAIL_AUTO_MONITOR_ENABLED &&
+            AI_EMAIL_INTAKE_ENABLED &&
+            microsoftGraphMailService.isConfigured() &&
+            String(AI_EMAIL_SCHEDULER_TOKEN).trim().length >= 32 &&
+            getConfiguredAiEmailMonitorUser()
+          ),
+          monitorUserConfigured: Boolean(getConfiguredAiEmailMonitorUser())
+        }
       },
       entities: INVESTMENT_ENTITIES.filter((entity) => canViewEntity(user, entity)),
       familyOfficeWorkbookAvailable: fs.existsSync(FAMILY_OFFICE_WORKBOOK_FILE),
@@ -4992,7 +5105,7 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const proposals = filterAiUpdateProposalsForUser(
       readAiUpdateProposals(),
       user,
@@ -5006,6 +5119,41 @@ const server = http.createServer(async (request, response) => {
       }, {}),
       user
     });
+    return;
+  }
+
+  if (request.method === "POST" && url.pathname === "/api/ai-email-intake/scheduled-check") {
+    if (!verifySchedulerBearerToken(request.headers.authorization, AI_EMAIL_SCHEDULER_TOKEN)) {
+      sendJson(response, 401, { error: "Scheduler authentication failed." });
+      return;
+    }
+    if (!AI_EMAIL_AUTO_MONITOR_ENABLED || !AI_EMAIL_INTAKE_ENABLED) {
+      sendJson(response, 503, { error: "Automatic Microsoft 365 intake is disabled." });
+      return;
+    }
+    const monitorUser = getConfiguredAiEmailMonitorUser();
+    if (!monitorUser) {
+      sendJson(response, 503, { error: "The configured monitor user is unavailable." });
+      return;
+    }
+    try {
+      const result = await aiEmailPollingService.runScheduled({ user: monitorUser });
+      if (result.status === "error") {
+        console.error(`Scheduled Microsoft 365 intake failed; run ${result.runId || "unknown"}.`);
+      }
+      sendJson(response, result.httpStatus || 200, result);
+      return;
+    } catch (error) {
+      console.error("Scheduled Microsoft 365 intake failed before completion.");
+      sendJson(response, 500, { error: "Scheduled Microsoft 365 intake failed safely." });
+      return;
+    }
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/ai-email-intake/monitor-status") {
+    const user = requireMasterEditor(request, response);
+    if (!user) return;
+    sendJson(response, 200, aiEmailPollingService.getStatus());
     return;
   }
 
@@ -5024,7 +5172,14 @@ const server = http.createServer(async (request, response) => {
     try {
       const result = await aiEmailIntakeService.checkForNewEmails({ user });
       const status = result.configured === false ? 400 : 200;
-      sendJson(response, status, result);
+      const visibleIds = new Set(filterAiUpdateProposalsForUser(
+        readAiUpdateProposals(), user, readInvestmentSnapshot()
+      ).map((proposal) => proposal.id));
+      const results = result.results.map((entry) => ({
+        ...entry,
+        proposalIds: (entry.proposalIds || []).filter((id) => visibleIds.has(id))
+      }));
+      sendJson(response, status, { ...result, results });
       return;
     } catch (error) {
       sendJson(response, error.statusCode || 500, {
@@ -5139,7 +5294,7 @@ const server = http.createServer(async (request, response) => {
     const analyzedAt = new Date().toISOString();
     try {
       const payload = await parseRequestBody(request);
-      const investments = filterInvestmentsForUser(readInvestments(), user);
+      const investments = filterInvestmentsForUser(readInvestmentSnapshot(), user);
       const entities = INVESTMENT_ENTITIES.filter((entity) => canViewEntity(user, entity));
       const selectedInvestmentId = String(payload.investmentId || "").trim();
       const selectedEntityId = String(payload.entityId || "").trim();
@@ -5209,7 +5364,7 @@ const server = http.createServer(async (request, response) => {
     const analyzedAt = new Date().toISOString();
     try {
       const payload = await parseRequestBody(request);
-      const investments = filterInvestmentsForUser(readInvestments(), user);
+      const investments = filterInvestmentsForUser(readInvestmentSnapshot(), user);
       const entities = INVESTMENT_ENTITIES.filter((entity) => canViewEntity(user, entity));
       const selectedInvestmentId = String(payload.investmentId || "").trim();
       const selectedEntityId = String(payload.entityId || "").trim();
@@ -5326,7 +5481,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const proposal = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!proposal || !canViewAiUpdateProposal(user, proposal, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5348,7 +5503,7 @@ const server = http.createServer(async (request, response) => {
 
     try {
       const payload = await parseRequestBody(request);
-      const investments = readInvestments();
+      const investments = readInvestmentSnapshot();
       const normalizedProposal = normalizeAiUpdateProposal(payload || {});
       const matchedInvestment = investments.find((investment) => investment.id === normalizedProposal.investmentId) || null;
       const proposal = enforceProposalSafetyInvariant(normalizedProposal, matchedInvestment);
@@ -5377,7 +5532,7 @@ const server = http.createServer(async (request, response) => {
     const user = requireEditor(request, response);
     if (!user) return;
     const proposalId = url.pathname.split("/").pop();
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5436,7 +5591,7 @@ const server = http.createServer(async (request, response) => {
     }
     const proposalId = url.pathname.split("/")[3];
     const payload = await parseRequestBody(request);
-    const investment = readInvestments().find((item) => item.id === String(payload.investmentId || "").trim());
+    const investment = readInvestmentSnapshot().find((item) => item.id === String(payload.investmentId || "").trim());
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || existing.proposalType !== "new-deal" || existing.status !== "pending" || !investment || !canEditInvestment(user, investment)) {
       sendJson(response, 404, { error: "Proposal or selected investment not found." });
@@ -5457,7 +5612,7 @@ const server = http.createServer(async (request, response) => {
       },
       matchReason: `Manual master-editor match to ${investment.company}.`
     });
-    sendJson(response, 200, { proposal: serializeAiUpdateProposal(proposal, readInvestments()) });
+    sendJson(response, 200, { proposal: serializeAiUpdateProposal(proposal, readInvestmentSnapshot()) });
     return;
   }
 
@@ -5470,14 +5625,14 @@ const server = http.createServer(async (request, response) => {
     }
     const proposalId = url.pathname.split("/")[3];
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
-    if (!existing || !canReviewAiUpdateProposal(user, existing, readInvestments())) {
+    if (!existing || !canReviewAiUpdateProposal(user, existing, readInvestmentSnapshot())) {
       sendJson(response, 404, { error: "Potential New Deal proposal not found." });
       return;
     }
     try {
       const result = await approveNewDealProposal(proposalId, user.email);
       sendJson(response, 200, {
-        proposal: serializeAiUpdateProposal(result.proposal, readInvestments()),
+        proposal: serializeAiUpdateProposal(result.proposal, readInvestmentSnapshot()),
         investment: result.investment,
         documents: result.documents,
         idempotent: result.idempotent
@@ -5503,7 +5658,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -5518,11 +5673,16 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
-    const result = approveAiUpdateProposal(proposalId, user.email);
-    sendJson(response, 200, {
-      proposal: serializeAiUpdateProposal(result.proposal, investments),
-      applyResult: result.applyResult
-    });
+    try {
+      const result = approveAiUpdateProposal(proposalId, user.email);
+      sendJson(response, 200, {
+        proposal: serializeAiUpdateProposal(result.proposal, investments),
+        applyResult: result.applyResult
+      });
+    } catch (error) {
+      console.error("Company report approval failed:", error.message);
+      sendJson(response, 500, { error: "The company report approval could not be saved. Retry the approval." });
+    }
     return;
   }
 
@@ -5537,7 +5697,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     const proposalId = url.pathname.split("/")[3];
-    const investments = readInvestments();
+    const investments = readInvestmentSnapshot();
     const existing = readAiUpdateProposals().find((item) => item.id === proposalId);
     if (!existing || !canReviewAiUpdateProposal(user, existing, investments)) {
       sendJson(response, 404, { error: "AI update proposal not found." });
@@ -6294,7 +6454,7 @@ const server = http.createServer(async (request, response) => {
       if (!canViewStoredUpload(user, requestedUpload, {
         companyDocuments: readCompanyDocuments(),
         proposals: readAiUpdateProposals(),
-        investments: readInvestments()
+        investments: readInvestmentSnapshot()
       })) {
         sendText(response, 403, "Forbidden");
         return;
@@ -6354,6 +6514,9 @@ module.exports = {
     applyNewDealEdits,
     canApprovePotentialNewDeal,
     canViewStoredUpload,
+    buildInvestmentsWorkbookBuffer,
+    importWorkbookIntoInvestments,
     isPipelinePerformanceRecord
   }
 };
+

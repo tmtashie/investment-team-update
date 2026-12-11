@@ -14,7 +14,7 @@ function createInvestmentService({
     writeJsonFile(DATA_FILE, investments);
   }
 
-  function readInvestments() {
+  function readInvestments({ persistMigration = true } = {}) {
     const parsed = readJsonFile(DATA_FILE, []);
     if (!Array.isArray(parsed)) {
       return [];
@@ -22,7 +22,7 @@ function createInvestmentService({
 
     const normalized = parsed.map(normalizeInvestment);
     const changed = JSON.stringify(parsed) !== JSON.stringify(normalized);
-    if (changed) {
+    if (changed && persistMigration) {
       writeInvestments(normalized);
       writeMetadata({ lastMigrationAt: new Date().toISOString() });
     }

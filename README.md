@@ -57,16 +57,26 @@ node server.js
 - `AI_EMAIL_ALLOWED_SENDERS`: optional comma-separated list of exact sender email addresses accepted for analysis
 - `AI_EMAIL_ALLOWED_DOMAINS`: optional comma-separated list of sender domains accepted for analysis
 - `AI_EMAIL_HOUSE_DOMAINS`: comma-separated house domains that cannot provide positive company-domain match evidence; defaults to `beamanventures.com` and includes its subdomains
+- `AI_EMAIL_AUTO_MONITOR_ENABLED`: separate opt-in switch for the scheduler trigger; defaults to disabled
+- `AI_EMAIL_SCHEDULER_TOKEN`: random bearer credential of at least 32 characters used only by the scheduler trigger
+- `AI_EMAIL_APP_BASE_URL`: HTTPS origin used by the external scheduler client; it always calls the fixed scheduled-check path
+- `AI_EMAIL_MONITOR_USER`: existing `TEAM_USERS` email whose normal role and portfolio visibility apply to scheduled intake
+- `AI_EMAIL_POLL_INITIAL_LOOKBACK_MINUTES`: first-run lookback window; defaults to 1440 minutes
+- `AI_EMAIL_POLL_OVERLAP_MINUTES`: checkpoint overlap used to tolerate clock and delivery timing; defaults to 5 minutes
+- `AI_EMAIL_POLL_MAX_PAGES_PER_RUN`: maximum chronological Graph pages handled by one trigger; defaults to 10
+- `AI_EMAIL_POLL_MAX_RETRIES`: retries for one failed Graph/intake page; defaults to 2
+- `AI_EMAIL_POLL_RETRY_BASE_MS`: exponential retry base delay; defaults to 1000 milliseconds
+- `AI_EMAIL_POLL_LOCK_TTL_MINUTES`: stale scheduler-lease recovery threshold; defaults to 30 minutes and is refreshed between pages
 
 ## Microsoft 365 investment email intake
 
-Microsoft 365 intake is disabled by default. Microsoft 365 tenant setup, application consent, and Graph permissions are operational prerequisites managed outside this repository. Configure those prerequisites and the environment variables above before setting `AI_EMAIL_INTAKE_ENABLED=true`.
+Microsoft 365 intake is disabled by default. Microsoft 365 tenant setup and mailbox-scoped, read-only Exchange application authorization are operational prerequisites managed outside this repository. Configure those prerequisites and the environment variables above before setting `AI_EMAIL_INTAKE_ENABLED=true`.
 
 An editor starts each intake run manually from the AI Update Inbox by selecting `Check for new investment emails`. The app requests up to `AI_EMAIL_MAX_MESSAGES_PER_RUN` of the most recent messages in the configured mailbox folder and reports how many were processed, skipped, or failed.
 
 A master editor can select `Preview intake window` to inspect that same ordered Graph message window without running intake. The preview shows message identifiers, sender and subject metadata, allowlist and intake-state outcomes, attachment metadata, and projected message/run attachment budgets. It does not reserve messages, write intake state, download attachment content, invoke analysis, or create proposals.
 
-The intake accepts meaningful email-body text and non-inline PDF attachments. HTML email is normalized to text, and obvious signatures and quoted thread content are removed before analysis. Inline files and attachments other than PDFs are skipped.
+Intake normalizes HTML, removes obvious signatures and quoted thread content, and analyzes the email body and extractable text from supported PDFs. Other allowed non-inline files are preserved for human review. A single-opportunity proposal carries its source attachments and download failures. For multi-opportunity messages, only explicitly assigned files appear on each proposal. The message intake state retains the full attachment inventory.
 
 Sender controls are optional. When `AI_EMAIL_ALLOWED_SENDERS` is populated, a message must come from one of those exact addresses. When `AI_EMAIL_ALLOWED_DOMAINS` is populated, its sender domain must be listed. When both settings are populated, both checks must pass. Leaving both empty permits any sender whose message is present in the configured folder.
 
@@ -78,7 +88,19 @@ One source email may describe multiple investment opportunities. Intake first pa
 
 For a legacy pending proposal created before opportunity partitioning, a master editor can explicitly select `Reanalyze source into opportunities`. The server fetches the exact preserved Graph message, verifies its Internet Message ID and configured intake folder, reuses attachment hashes, and creates only pending replacement proposals. The legacy proposal is marked `superseded` only after replacements exist. Reanalysis never approves a proposal or creates an investment.
 
-Automated intake must find explicit portfolio evidence before it creates a proposal, and the existing source-evidence safety checks still apply. Successful analysis creates a `pending` proposal only. It never approves or applies an investment update: an authorized human must review and approve or reject each proposal in the AI Update Inbox.
+An automated portfolio update requires explicit matching evidence from the source. An intake run with limited holdings access defers a source when a restricted holding could match, so an authorized reviewer can retry it. Successful analysis creates a `pending` proposal only. It never approves or applies an investment update: an authorized human must review and approve or reject each proposal in the AI Update Inbox.
+
+### Unattended polling
+
+Unattended polling is independently gated by `AI_EMAIL_AUTO_MONITOR_ENABLED` and remains disabled in checked-in deployment configuration. A scheduler invokes `POST /api/ai-email-intake/scheduled-check` with `Authorization: Bearer <AI_EMAIL_SCHEDULER_TOKEN>`. The token is accepted only when it is at least 32 characters, and the configured monitor user must resolve to an existing `TEAM_USERS` entry. The scheduler credential cannot call proposal approval, investment, email-delivery, or general application endpoints.
+
+Scheduled runs use an atomic file lease to prevent overlap, a persistent chronological checkpoint with a small overlap window, and Graph continuation links restricted to the configured Graph host, mailbox, folder, and message collection. Each successfully processed page persists its continuation before the next page. A restart can safely replay the current page because the intake message and attachment deduplication state remains authoritative. Stale leases are recovered after the configured TTL.
+
+Page failures are retried with bounded exponential backoff. A failed page does not advance the checkpoint. Sanitized failures and stale-lease recoveries are stored as operational alerts in `ai-email-polling-state.json`; a master editor can inspect them through `GET /api/ai-email-intake/monitor-status`. This path does not send alert emails. An external scheduler should continue invoking the trigger while a backlog remains; a `202` response indicates that another bounded catch-up run is required.
+
+Before production enablement, create a long random scheduler token, select the least-privileged existing monitor user that has the required portfolio visibility, validate the initial lookback in a non-production mailbox folder, and configure the external scheduler. Do not place the scheduler token in source control, command output, query strings, or logs.
+
+The repository includes `npm run poll-email` for a Render Cron Job or equivalent scheduler. Configure only `AI_EMAIL_APP_BASE_URL` and the same `AI_EMAIL_SCHEDULER_TOKEN` on that job. A successful complete run returns HTTP 200; HTTP 202 means bounded catch-up remains; HTTP 409 and 429 are safe lock/backoff no-ops for the next scheduled delivery. The cron job itself is intentionally absent from `render.yaml` so merging or deploying this code cannot activate monitoring.
 
 ### Potential New Deal intake
 
@@ -119,3 +141,9 @@ Open the deployed app in your phone browser and add it to your home screen for a
 Upload a deck as a PDF in the app, then click `Summarize deck into notes`. The app sends the PDF to OpenAI and fills the Notes field with a structured summary that can be included in the team email.
 
 PowerPoint decks should be exported to PDF first for the most reliable results.
+
+
+
+### Phase 2 deployment prerequisites (polling remains disabled)
+
+The polling checkpoint, message deduplication state, and lease files must reside on persistent storage. A Render ephemeral filesystem is insufficient. Before enabling polling, verify the actual file paths, persistent disk mount, durable backups, and restore behavior; confirm a **single application writer** owns these files. Filesystem locks are not a distributed locking solution for multiple Render instances. Configure a single worker or replace the lock with a transactional shared lease before scaling. Validate recovery across restart and redeploy, including Graph page replay and idempotent proposal creation. Monitor `processingComplete`, `requiresFollowUp`, checkpoint age, backlog, and consecutive failures; HTTP 202/409/429 indicate accepted/deferred work, **not successful completion**. The checked-in `AI_EMAIL_AUTO_MONITOR_ENABLED=false` setting must remain unchanged until approved.

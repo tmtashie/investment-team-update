@@ -1,3 +1,8 @@
+const { reportCalendarDate } = require("../public/aiUpdateSafety");
+const {
+  appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics,
+  metricDefinition, previousValueForChange, sourceStakeEstimates
+} = require("./investorReportMetrics");
 const {
   generateInvestmentMatchCandidates: generateSharedInvestmentMatchCandidates,
   confidenceFromDeterministicCandidate: sharedConfidenceFromDeterministicCandidate
@@ -19,7 +24,7 @@ function clampConfidence(value) {
 }
 
 function asString(value, maxLength = 2000) {
-  return String(value || "").trim().slice(0, maxLength);
+  return String(value ?? "").trim().slice(0, maxLength);
 }
 
 function asArray(value) {
@@ -148,6 +153,13 @@ function getFieldContextTerms(field) {
     arr: ["arr", "annual recurring revenue"],
     mrr: ["mrr", "monthly recurring revenue", "subscription", "subscription program"],
     valuation: ["valuation", "value", "mark"],
+    officialvalue: ["official value", "official valuation"],
+    internalvalue: ["internal value", "internal valuation"],
+    invested: ["invested", "funded", "paid in"],
+    estimatedvaluation: ["estimated value", "estimated valuation", "management estimate", "estimates", "estimated"],
+    monthlyburn: ["monthly burn", "monthly net burn", "cash burn", "per month"],
+    newcustomers: ["new enterprise customers", "new customers", "additional enterprise customers", "additional customers", "customer additions"],
+    expectedmoic: ["expected moic", "estimated moic", "implied moic", "projected moic", "target moic", "forecast moic"],
     nav: ["nav", "net asset value"],
     currentvalue: ["current value", "value", "nav"],
     capitalcall: ["capital call", "call"],
@@ -171,8 +183,9 @@ function getFieldContextTerms(field) {
     fte: ["fte", "headcount"],
     aum: ["aum", "assets under management"]
   };
-  if (terms[normalized]) {
-    return terms[normalized];
+  const [key] = metricDefinition(field);
+  if (terms[normalized] || terms[key.toLowerCase()]) {
+    return terms[normalized] || terms[key.toLowerCase()];
   }
   const words = normalizeMatchText(field).split(" ").filter((word) => word.length >= 3);
   return words.length ? words : [normalizeMatchText(field)].filter(Boolean);
@@ -201,7 +214,9 @@ function spanHasValue(span, value) {
   });
 }
 
-function findNumericMatch(span, value) {
+const SMALL_COUNTS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+function findNumericMatch(span, value, field) {
   const targetValue = parseNumericValue(value);
   if (targetValue === null) {
     return { numericMatchFound: false, matchedNumericText: "" };
@@ -215,6 +230,12 @@ function findNumericMatch(span, value) {
     const scale = Math.max(Math.abs(targetValue), Math.abs(parsed), 1);
     if (Math.abs(targetValue - parsed) / scale <= 1e-9) {
       return { numericMatchFound: true, matchedNumericText: match[0].trim() };
+    }
+  }
+  if (metricDefinition(field)[0] === "newCustomers" && SMALL_COUNTS[targetValue]) {
+    const written = SMALL_COUNTS[targetValue];
+    if (new RegExp(`\\b${written}\\s+(?:new|additional)\\s+(?:enterprise\\s+)?customers?\\b`, "i").test(span)) {
+      return { numericMatchFound: true, matchedNumericText: written };
     }
   }
   return { numericMatchFound: false, matchedNumericText: "" };
@@ -278,7 +299,7 @@ function buildSourceSpanWindows(sourceText, pages = []) {
 }
 
 function buildVerificationResult(span, field, value) {
-  const numeric = findNumericMatch(span.text, value);
+  const numeric = findNumericMatch(span.text, value, field);
   const context = findNearbyContextMatch(span, field, value);
   return {
     ...numeric,
@@ -299,7 +320,7 @@ function partHasConflictingNumeric(part, value) {
 function findNearbyContextMatch(span, field, value) {
   const parts = Array.isArray(span.parts) && span.parts.length ? span.parts : [span.text];
   const numericPartIndexes = parts
-    .map((part, index) => ({ part, index, numeric: findNumericMatch(part, value) }))
+    .map((part, index) => ({ part, index, numeric: findNumericMatch(part, value, field) }))
     .filter((entry) => entry.numeric.numericMatchFound);
 
   for (const entry of numericPartIndexes) {
@@ -329,10 +350,10 @@ function numericVerificationFailure(field, value, sourcePage) {
 }
 
 function findSupportingSourceSnippet({ sourceText, pages, field, value, alternateValue, period, date, hint, sourcePage }) {
-  const allSpans = buildSourceSpanWindows(sourceText, pages);
-  const spans = sourcePage
-    ? allSpans.filter((span) => Number(span.pageNumber) === Number(sourcePage))
-    : allSpans;
+  const matchingPages = sourcePage && Array.isArray(pages)
+    ? pages.filter((page) => Number(page.pageNumber) === Number(sourcePage))
+    : pages;
+  const spans = sourcePage && !matchingPages?.length ? [] : buildSourceSpanWindows(sourceText, matchingPages);
   const targetNumeric = parseNumericValue(value);
   if (!spans.length) {
     return { evidence: "", evidenceStatus: "unresolved" };
@@ -828,12 +849,19 @@ function normalizeEntityOverride(entityId, entities, normalizeEntityName) {
   return entities.find((entity) => normalizeEntityName(entity) === requested) || "";
 }
 
+function normalizeExtractedFactValue(fact) {
+  const value = fact?.value ?? "";
+  const count = SMALL_COUNTS.indexOf(asString(value).toLowerCase());
+  return metricDefinition(fact?.field)[0] === "newCustomers" && count >= 0 ? String(count) : value;
+}
+
 function normalizeFact(fact) {
   const sourceEvidence = asString(fact && (fact.sourceEvidence || fact.source_evidence), 500);
   return {
     category: asString(fact && fact.category, 120),
-    field: asString(fact && fact.field, 160),
-    value: fact && fact.value !== undefined ? fact.value : "",
+    field: metricDefinition(fact?.field, sourceEvidence, fact?.factType)[0] === "estimatedValuation"
+      ? "estimatedValuation" : asString(fact && fact.field, 160),
+    value: normalizeExtractedFactValue(fact),
     unit: asString(fact && fact.unit, 80),
     period: asString(fact && fact.period, 120),
     date: asString(fact && fact.date, 80),
@@ -850,7 +878,8 @@ function normalizeProposedChange(change) {
   const sourceEvidence = asString(change && (change.sourceEvidence || change.source_evidence), 500);
   return {
     actionType: asString(change && (change.actionType || change.action_type || change.action), 160),
-    field: asString(change && change.field, 160),
+    field: metricDefinition(change?.field, sourceEvidence)[0] === "estimatedValuation"
+      ? "estimatedValuation" : asString(change && change.field, 160),
     currentValue:
       change && change.currentValue !== undefined
         ? change.currentValue
@@ -894,7 +923,7 @@ function normalizeMaterialDevelopment(item) {
 
 function isHighRiskNumericField(field) {
   const normalized = compactMatchText(field);
-  return /revenue|ebitda|cash|runway|valuation|ownership|capitalcall|distribution|commitment|debt|lineofcredit|loc|costbasis|nav|irr|moic|cashflow|recurringrevenue|mrr|arr|unit|units|kpi|pipeline/.test(
+  return /revenue|ebitda|cash|burn|customers|invested|runway|valuation|ownership|capitalcall|distribution|commitment|debt|lineofcredit|loc|costbasis|nav|irr|moic|cashflow|recurringrevenue|mrr|arr|unit|units|kpi|pipeline/.test(
     normalized
   );
 }
@@ -1017,16 +1046,13 @@ function getCurrentInvestmentValue(investment, field) {
   return key && investment[key] !== undefined ? investment[key] : "";
 }
 
-function addCurrentValuesFromInvestment(changes, investment) {
+function addCurrentValuesFromInvestment(changes, investment, metrics) {
   return changes.map((change) => {
-    if (!investment) {
-      return change;
-    }
-    const currentValue = getCurrentInvestmentValue(investment, change.field || change.actionType);
-    return {
-      ...change,
-      currentValue: currentValue === "" ? "Not currently recorded" : currentValue
-    };
+    const field = change.field || change.actionType;
+    const [key] = metricDefinition(field, change.sourceEvidence);
+    const currentValue = previousValueForChange(metrics, change) ||
+      (key === "estimatedValuation" ? "" : getCurrentInvestmentValue(investment, field));
+    return { ...change, currentValue: currentValue === "" ? "Not currently recorded" : currentValue };
   });
 }
 
@@ -1384,7 +1410,9 @@ function normalizeAnalysisResult({
   entityOverrideId,
   deterministicMatch,
   sourceText = "",
-  sourcePages = []
+  sourcePages = [],
+  sourceDate = "",
+  pageExtractedFacts = []
 }) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error("AI analysis returned malformed JSON.");
@@ -1454,6 +1482,8 @@ function normalizeAnalysisResult({
     matchedInvestment = deterministicBest.investment;
   }
 
+  if (!overrideInvestment && hasCompetingCandidate) matchedInvestment = null;
+
   const entityOverride = normalizeEntityOverride(entityOverrideId, entities, normalizeEntityName);
   if (entityOverrideId && !entityOverride) {
     throw new Error("Selected entity is not available.");
@@ -1521,17 +1551,21 @@ function normalizeAnalysisResult({
     warnings.push("Entity match confidence is below 70%; confirm the entity before creating a proposal.");
   }
 
-  const extractedFacts = inferSourceBackedOperatingFacts(
-    sourceText,
-    sourcePages,
-    enforceSourceEvidence(
+  const factSource = { sourceText, pages: sourcePages };
+  const consolidatedFacts = enforceSourceEvidence(
     asArray(raw.extractedFacts || raw.extracted_facts).map(normalizeFact),
-    { sourceText, pages: sourcePages },
-    unresolved,
-    new Set(),
-    "Extracted fact"
-    )
+    factSource, unresolved, new Set(), "Extracted fact"
   );
+  const verifiedPageFacts = enforceSourceEvidence(
+    [...pageExtractedFacts, ...sourceStakeEstimates(sourceText, sourcePages)].map(normalizeFact),
+    factSource, [], new Set(), "Extracted fact"
+  ).filter((fact) => fact.evidenceStatus === "verified");
+  const uniqueFacts = new Map();
+  for (const fact of consolidatedFacts.concat(verifiedPageFacts)) {
+    const key = JSON.stringify([fact.field, fact.value, fact.period, fact.date, fact.sourcePage, fact.sourceEvidence, fact.evidenceStatus]);
+    if (!uniqueFacts.has(key)) uniqueFacts.set(key, fact);
+  }
+  const extractedFacts = inferSourceBackedOperatingFacts(sourceText, sourcePages, [...uniqueFacts.values()]);
   const unverifiedClaims = [];
   const materialDevelopments = enforceSourceEvidence(
     asArray(raw.materialDevelopments || raw.material_developments || raw.developments).map(normalizeMaterialDevelopment),
@@ -1557,28 +1591,26 @@ function normalizeAnalysisResult({
       .filter((fact) => fact.evidenceStatus === "unresolved")
       .map(evidenceWarningKey)
   );
-  const evidenceCheckedProposedChanges = addCurrentValuesFromInvestment(
-    enforceSourceEvidence(
-      asArray(raw.proposedChanges || raw.proposed_changes).map(normalizeProposedChange),
-      { sourceText, pages: sourcePages },
-      unresolved,
-      seenEvidenceWarnings,
-      "Proposed change"
-    ),
-    matchedInvestment
+  const evidenceCheckedProposedChanges = enforceSourceEvidence(
+    asArray(raw.proposedChanges || raw.proposed_changes).map(normalizeProposedChange),
+    factSource, unresolved, seenEvidenceWarnings, "Proposed change"
   );
   const shouldEnforceEvidenceGate = hasEvidenceCorpus(sourceText, sourcePages);
-  const proposedChanges = shouldEnforceEvidenceGate
-    ? filterProposedChangesByEvidence(
-        evidenceCheckedProposedChanges,
-        extractedFacts,
-        warnings,
-        unresolved
-      )
+  const verifiedChanges = shouldEnforceEvidenceGate
+    ? filterProposedChangesByEvidence(evidenceCheckedProposedChanges, extractedFacts, warnings, unresolved)
     : evidenceCheckedProposedChanges;
+  const reportMetrics = buildInvestorReportMetrics({
+    sourceDate, extractedData: { facts: extractedFacts }, proposedChanges: verifiedChanges
+  }, matchedInvestment || {}, reportCalendarDate(sourceDate));
+  appendCalculatedRunway(reportMetrics);
+  const expectedMoic = expectedMoicFromMetrics(reportMetrics, matchedInvestment || {});
+  const proposedChanges = addCurrentValuesFromInvestment(verifiedChanges, matchedInvestment, reportMetrics);
   const whatChanged = shouldEnforceEvidenceGate
     ? enrichSafeWhatChangedSummary([], proposedChanges, materialDevelopments)
     : enrichWhatChangedSummary(raw.whatChanged || raw.what_changed, proposedChanges);
+  const matchedDeterministicCandidate = matchedInvestment && !hasCompetingCandidate
+    ? deterministicCandidates.find((candidate) => candidate.investmentId === matchedInvestment.id)
+    : null;
 
   const normalizedAnalysis = {
     investmentMatch: {
@@ -1592,6 +1624,12 @@ function normalizeAnalysisResult({
         : deterministicBest && matchedInvestment && matchedInvestment.id === deterministicBest.investmentId
           ? deterministicReason
           : asString(modelInvestmentMatch.reason || modelInvestmentMatch.matchReason, 600)
+    },
+    deterministicEvidence: {
+      investmentId: matchedDeterministicCandidate ? matchedDeterministicCandidate.investmentId : "",
+      types: matchedDeterministicCandidate && Array.isArray(matchedDeterministicCandidate.evidenceTypes)
+        ? matchedDeterministicCandidate.evidenceTypes.slice()
+        : []
     },
     entityMatch: {
       entityId: entityName,
@@ -1611,6 +1649,8 @@ function normalizeAnalysisResult({
     materialDevelopments,
     whatChanged,
     proposedChanges,
+    reportMetrics,
+    expectedMoic,
     warnings: Array.from(new Set(warnings.filter(Boolean))),
     unresolved: Array.from(new Set(unresolved.filter(Boolean))),
     unverifiedClaims
@@ -1741,6 +1781,9 @@ function buildAnalysisPrompt({ source, investments, entities, selectedInvestment
     ),
     "",
     "Risk levels: low for narrative/milestones/important dates; medium for operating metrics; high for capital calls, distributions, valuations, ownership, commitments, historical cash flows, cost basis, IRR, or MOIC.",
+    "Extract every material operating and financial metric with its own verbatim evidence and reporting period. Include revenue, MRR, ARR, cash balance, monthly cash burn, cash runway, investor-specific invested capital, and new customers when present.",
+    "For comparisons, retain the verbatim 'from ... to ...' text. Extract explicit earlier values as separate facts marked prior, and current values as separately cited facts marked actual. Leave a reporting period blank unless stated.",
+    "Use distinct field names for management estimated valuation, official valuation, internal valuation, and expected MOIC. Specify whether the estimate refers to the entire company or the investor's stake. Never label management's estimate as an approved valuation.",
     "Preserve distinctions between actual results, run-rate, forecast, budget, target, and management estimates.",
     "Preserve distinctions between committed capital, funded capital, called capital, invested capital, current value, NAV, and proceeds.",
     "Do not classify expected or potential payments as actual capital calls or distributions.",
@@ -1866,6 +1909,7 @@ function createAiUpdateAnalysisService({
       sourceType: asString(source && source.sourceType, 80) || "Email",
       sender: asString(source && source.sender, 240),
       subject: asString(source && source.subject, 240),
+      matchSubject: source?.matchSubject,
       sourceDate: asString(source && source.sourceDate, 80),
       sourceIdentifier: asString(source && source.sourceIdentifier, 240),
       filename: asString(source && source.filename, 240),
@@ -1906,11 +1950,17 @@ function createAiUpdateAnalysisService({
       matchCandidates: modelCandidateList
     });
     let raw;
+    let pageExtractedFacts = [];
     if (cleanSource.sourceType.toLowerCase() === "pdf" && cleanSource.pages.length > 1) {
       const pageAnalyses = [];
       for (const page of cleanSource.pages) {
         pageAnalyses.push(await callModel(buildPageExtractionPrompt({ source: cleanSource, page })));
       }
+      pageExtractedFacts = pageAnalyses.flatMap((analysis, index) =>
+        asArray(analysis?.extractedFacts || analysis?.extracted_facts)
+          .filter((fact) => fact && typeof fact === "object")
+          .map((fact) => ({ ...fact, sourcePage: cleanSource.pages[index].pageNumber }))
+      );
       raw = await callModel(
         buildConsolidationPrompt({
           source: cleanSource,
@@ -1934,7 +1984,9 @@ function createAiUpdateAnalysisService({
       entityOverrideId,
       deterministicMatch,
       sourceText: cleanSource.sourceText,
-      sourcePages: cleanSource.pages
+      sourcePages: cleanSource.pages,
+      sourceDate: cleanSource.sourceDate,
+      pageExtractedFacts
     });
 
     return {
@@ -1963,3 +2015,4 @@ module.exports = {
     warningMessage
   }
 };
+

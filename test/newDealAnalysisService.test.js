@@ -512,3 +512,23 @@ test("body-only emails can decompose without attachment identifiers", async () =
   assert.doesNotMatch(results[0].source.sourceText, /Project South/);
   assert.doesNotMatch(results[1].source.sourceText, /Project North/);
 });
+
+test("a model-supplied opportunity name alone cannot match an existing holding", async () => {
+  const evidence = "Synthetic Cedar is inviting you to review its seed round.";
+  const { analyzePotentialNewDeals } = createNewDealAnalysisService({
+    callModel: async (prompt) => prompt.startsWith("You are partitioning")
+      ? { opportunities: [{ name: "Synthetic Cedar Ridge", attachmentIds: ["synthetic-memo"] }] }
+      : { isPotentialNewDeal: true, companyName: { value: "Synthetic Cedar", sourceEvidence: evidence } }
+  });
+  const [partition] = await analyzePotentialNewDeals({
+    source: {
+      subject: "Seed invitation",
+      emailBodyText: evidence,
+      attachments: [{ id: "synthetic-memo", name: "Investment memo.pdf", text: evidence }]
+    },
+    investments: [{ id: "unrelated", company: "Synthetic Cedar Ridge" }]
+  });
+  assert.equal(partition.opportunity.name, "Synthetic Cedar Ridge");
+  assert.equal(partition.result.route, "new-deal");
+  assert.equal(partition.result.matchResult.status, "no-match");
+});

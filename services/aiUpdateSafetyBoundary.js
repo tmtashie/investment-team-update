@@ -1,3 +1,6 @@
+const { buildInvestorReportMetrics, metricDefinition, previousValueForChange } = require("./investorReportMetrics");
+const { reportCalendarDate } = require("../public/aiUpdateSafety");
+
 function parseAiNumericValue(value) {
   const text = String(value || "").trim().toLowerCase();
   const match = text.match(/(?<![a-z])-?\$?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[0-9]*\.[0-9]+)\s*(m|mm|b|bn|k|thousand|million|billion)?(?![a-z])/i);
@@ -264,14 +267,19 @@ function getProposalCurrentValueFromInvestment(investment, field) {
     : "Not currently recorded";
 }
 
-function protectProposalCurrentValues(proposedChanges, investment) {
-  return proposedChanges.map((change) => ({
-    ...change,
-    currentValue: getProposalCurrentValueFromInvestment(
-      investment,
-      getAiUpdateItemField(change)
-    )
-  }));
+function protectProposalCurrentValues(proposedChanges, investment, proposal, facts) {
+  const metrics = buildInvestorReportMetrics({
+    sourceDate: proposal?.sourceDate,
+    extractedData: { facts },
+    proposedChanges
+  }, investment || {}, reportCalendarDate(proposal?.sourceDate));
+  return proposedChanges.map((change) => {
+    const field = getAiUpdateItemField(change);
+    const [key] = metricDefinition(field, change.sourceEvidence);
+    const previous = previousValueForChange(metrics, change) || (key === "estimatedValuation"
+      ? "Not currently recorded" : getProposalCurrentValueFromInvestment(investment, field));
+    return { ...change, currentValue: previous };
+  });
 }
 
 function enforceProposalSafetyInvariant(proposal, investment) {
@@ -288,7 +296,9 @@ function enforceProposalSafetyInvariant(proposal, investment) {
   });
   const protectedProposedChanges = protectProposalCurrentValues(
     sanitizedAnalysis.proposedChanges,
-    investment
+    investment,
+    proposal,
+    sanitizedAnalysis.extractedFacts
   );
   const summaryLines = rebuildWhatChanged(protectedProposedChanges, sanitizedAnalysis.materialDevelopments);
 

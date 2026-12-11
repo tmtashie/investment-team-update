@@ -1,3 +1,4 @@
+const { generateInvestmentMatchCandidates } = require("./investmentMatchService");
 const crypto = require("crypto");
 
 function cleanString(value, maxLength = 2000) {
@@ -57,7 +58,7 @@ function isMeaningfulBody(text) {
 function attachmentHash(contentBytes) {
   return crypto
     .createHash("sha256")
-    .update(Buffer.from(cleanString(contentBytes, 20 * 1024 * 1024), "base64"))
+    .update(Buffer.from(String(contentBytes || "").trim(), "base64"))
     .digest("hex");
 }
 
@@ -180,7 +181,12 @@ function createProposalPayload({ analysis, source, document, documents }) {
         pageCount: source.pageCount || 0,
         diagnostics: source.diagnostics || {},
         graphMessageId: source.graphMessageId || "",
-        internetMessageId: source.internetMessageId || ""
+        internetMessageId: source.internetMessageId || "",
+        senderName: cleanString(source.senderName, 320),
+        originalText: cleanString(source.originalText, 60000),
+        originalTextIsExcerpt: Boolean(source.originalTextIsExcerpt),
+        sentDateTime: cleanString(source.sentDateTime, 80),
+        webLink: cleanString(source.webLink, 4000)
       },
       analyzedAt: source.analyzedAt
     },
@@ -220,42 +226,17 @@ function hasAutomatedExplicitInvestmentMatch(analysis) {
     return false;
   }
 
-  const reason = cleanString(investmentMatch.reason, 1000).toLowerCase();
-  if (/exact .+ match for|sender domain .+ supports/.test(reason)) {
-    return true;
-  }
-
-  return (Array.isArray(analysis.candidates) ? analysis.candidates : []).some((candidate) =>
-    candidate &&
-    candidate.investmentId === investmentMatch.investmentId &&
-    /exact .+ match for|sender domain .+ supports/i.test(cleanString(candidate.reason, 1000))
-  );
+  return getDeterministicEvidenceTypes(analysis).length > 0;
 }
 
 function getDeterministicEvidenceTypes(analysis) {
   const investmentId = analysis && analysis.investmentMatch && analysis.investmentMatch.investmentId;
-  const reasons = [analysis && analysis.investmentMatch && analysis.investmentMatch.reason]
-    .concat(
-      (Array.isArray(analysis && analysis.candidates) ? analysis.candidates : [])
-        .filter((candidate) => !investmentId || candidate.investmentId === investmentId)
-        .map((candidate) => candidate.reason)
-    )
-    .map((reason) => cleanString(reason, 1000).toLowerCase())
-    .filter(Boolean);
-  const types = [];
-  if (reasons.some((reason) => reason.includes("exact subject match"))) {
-    types.push("subject");
+  const evidence = analysis && analysis.deterministicEvidence;
+  if (!investmentId || !evidence || evidence.investmentId !== investmentId || !Array.isArray(evidence.types)) {
+    return [];
   }
-  if (reasons.some((reason) => reason.includes("sender domain"))) {
-    types.push("senderDomain");
-  }
-  if (reasons.some((reason) => reason.includes("exact source body match"))) {
-    types.push("sourceBody");
-  }
-  if (reasons.some((reason) => reason.includes("exact filename match"))) {
-    types.push("attachmentFilename");
-  }
-  return types;
+  const allowedTypes = new Set(["subject", "senderDomain", "sourceBody", "attachmentFilename"]);
+  return Array.from(new Set(evidence.types.filter((type) => allowedTypes.has(type))));
 }
 
 function countItems(value) {
@@ -327,10 +308,12 @@ function createAiEmailIntakeService({
   reconcilePendingSourceOpportunities,
   readInvestments,
   filterInvestmentsForUser,
+  groupIntakePositions = (investments) => investments,
   entities = [],
   canViewEntity = () => true,
   makeId = () => crypto.randomUUID(),
   saveUpload,
+  houseDomains = [],
   allowedSenders = "",
   allowedDomains = ""
 }) {
@@ -438,13 +421,13 @@ function createAiEmailIntakeService({
     message,
     bodyText,
     investments,
+    restrictedInvestments = [],
     entitiesForUser,
     analyzedAt,
     replacePendingSourceOpportunities = false,
     deferProposalPersistence = false
   }) {
     const prepared = await prepareNewDealSource(message, bodyText);
-    const preserved = preserveNewDealAttachments(message, analyzedAt, prepared.pdfExtractions);
     const analyzeMany = typeof analyzePotentialNewDeals === "function"
       ? analyzePotentialNewDeals
       : async ({ source, investments: availableInvestments }) => [{
@@ -453,17 +436,36 @@ function createAiEmailIntakeService({
           result: await analyzePotentialNewDeal({ source, investments: availableInvestments })
         }];
     const partitions = await analyzeMany({ source: prepared.source, investments });
+    // A visible investment cannot win solely because a competing holding is hidden.
+    // Check before saving any proposal so a reviewer with broader access can retry.
+    if (restrictedInvestments.length && partitions.some((partition) =>
+      generateInvestmentMatchCandidates({
+        source: partition.source,
+        investments: restrictedInvestments,
+        houseDomains
+      }).best
+    )) {
+      throw new Error("Source requires intake by a reviewer with access to the matching holdings.");
+    }
+    const preserved = preserveNewDealAttachments(message, analyzedAt, prepared.pdfExtractions);
     const proposals = [];
     const children = [];
     const sourceMessageKey = stateService.messageDedupeKey(message);
     for (const partition of partitions) {
       const opportunityDocuments = preserved.documents.filter((document) =>
-        !partition.opportunity.attachmentIds || partition.opportunity.attachmentIds.includes(document.graphAttachmentId)
+        partitions.length === 1 || !partition.opportunity.attachmentIds ||
+        partition.opportunity.attachmentIds.includes(document.graphAttachmentId)
       );
       if (partition.result.route === "existing-investment") {
         const updateResult = await analyzeSource({
           source: {
             ...partition.source,
+            originalText: partitions.length === 1
+              ? (message.bodyContentType === "html" ? htmlToText(message.body) : message.body) || bodyText
+              : partition.source.sourceText,
+            originalTextIsExcerpt: partitions.length > 1,
+            sentDateTime: message.sentDateTime,
+            webLink: partitions.length === 1 ? message.webLink : "",
             analyzedAt,
             sourceMessageKey,
             opportunityName: partition.opportunity.name,
@@ -503,6 +505,12 @@ function createAiEmailIntakeService({
         confidenceScore: analysis.matchResult.confidence,
         matchReason: analysis.matchResult.reason,
         summary: analysis.dealData.dealSummary.value || analysis.classificationReason || "Potential new deal from Microsoft 365 email.",
+        extractedData: {
+          source: {
+            graphMessageId: message.id,
+            internetMessageId: message.internetMessageId
+          }
+        },
         dealData: analysis.dealData,
         matchResult: analysis.matchResult,
         opportunityName: partition.opportunity.name,
@@ -587,6 +595,9 @@ function createAiEmailIntakeService({
       sender: message.sender,
       subject: message.subject,
       sourceDate: message.receivedDateTime,
+      sentDateTime: message.sentDateTime,
+      webLink: message.webLink,
+      originalText: (message.bodyContentType === "html" ? htmlToText(message.body) : message.body) || bodyText,
       sourceIdentifier: ["Microsoft 365", message.sender, message.subject, message.receivedDateTime]
         .map((item) => cleanString(item, 500))
         .filter(Boolean)
@@ -646,7 +657,7 @@ function createAiEmailIntakeService({
     });
   }
 
-  async function checkForNewEmails({ user }) {
+  async function checkForNewEmails({ user, since = "", continuationCursor = "" }) {
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
         checked: 0,
@@ -660,11 +671,15 @@ function createAiEmailIntakeService({
       };
     }
 
-    const investments = filterInvestmentsForUser(readInvestments(), user);
+    const allInvestments = readInvestments();
+    const visibleInvestments = filterInvestmentsForUser(allInvestments, user);
+    const visibleIds = new Set(visibleInvestments.map((investment) => investment.id));
+    const investments = groupIntakePositions(visibleInvestments);
+    const restrictedInvestments = groupIntakePositions(allInvestments.filter((investment) => !visibleIds.has(investment.id)));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     try {
-      run = await graphMailService.fetchIntakeMessages();
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor });
     } catch (error) {
       return {
         checked: 0,
@@ -707,7 +722,9 @@ function createAiEmailIntakeService({
         const childResults = [];
 
         if (typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
-          const newDealResult = await processPotentialNewDeals({ message, bodyText, investments, entitiesForUser, analyzedAt });
+          const newDealResult = await processPotentialNewDeals({
+            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt
+          });
           proposalIds.push(...newDealResult.proposals.map((proposal) => proposal.id));
           attachmentHashes.push(...newDealResult.attachmentHashes);
           childResults.push(...newDealResult.children);
@@ -830,6 +847,7 @@ function createAiEmailIntakeService({
       configured: true,
       mailbox: run.mailbox,
       folderName: run.folder.displayName,
+      continuationCursor: cleanString(run.continuationCursor, 8000),
       results
     };
   }
@@ -905,7 +923,7 @@ function createAiEmailIntakeService({
       error.statusCode = 403;
       throw error;
     }
-    const investments = filterInvestmentsForUser(readInvestments(), user);
+    const investments = groupIntakePositions(filterInvestmentsForUser(readInvestments(), user));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     const analyzedAt = new Date().toISOString();
     const bodyText = normalizeEmailBody(message);
@@ -993,3 +1011,4 @@ module.exports = {
   previewMessageEligibility,
   senderAllowlistOutcome
 };
+

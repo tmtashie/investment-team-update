@@ -10,6 +10,7 @@ test("shared matcher returns a confident deterministic existing investment", () 
   });
   assert.equal(result.status, "existing-confident");
   assert.equal(result.best.investmentId, "acme");
+  assert.deepEqual(result.best.evidenceTypes, ["sourceBody", "senderDomain"]);
 });
 
 test("competing deterministic candidates are ambiguous", () => {
@@ -78,4 +79,60 @@ test("house-domain-only false match cannot pass automated proposal eligibility",
   };
 
   assert.equal(hasAutomatedExplicitInvestmentMatch(analysis), false);
+});
+
+test("compact aliases must occupy complete normalized source tokens", () => {
+  const result = generateInvestmentMatchCandidates({
+    source: { sourceText: "The integration uses a FINSYNChronization process." },
+    investments: [{ id: "finsync", company: "FINSYNC", entity: "Beaman Ventures" }]
+  });
+
+  assert.equal(result.status, "no-match");
+  assert.equal(result.candidates.length, 0);
+});
+
+test("compact aliases still match complete punctuation-normalized tokens", () => {
+  const result = generateInvestmentMatchCandidates({
+    source: { sourceText: "ELF Beauty issued its monthly investor update." },
+    investments: [{ id: "elf", company: "E.L.F. Beauty", entity: "Beaman Ventures" }]
+  });
+
+  assert.equal(result.status, "existing-confident");
+  assert.deepEqual(result.best.evidenceTypes, ["sourceBody"]);
+});
+
+test("sender domain substrings are not deterministic evidence", () => {
+  const result = generateInvestmentMatchCandidates({
+    source: { sender: "updates@sunbeam.com", sourceText: "Monthly investor report." },
+    investments: [{ id: "beam", company: "Beam", entity: "Beaman Ventures" }]
+  });
+
+  assert.equal(result.status, "no-match");
+  assert.equal(result.candidates.length, 0);
+});
+
+
+test("registered case-sensitive acronyms and later Unicode names match without weakening entity ambiguity", () => {
+  const holdings = [{
+    id: "summit", company: "Súmmit Technologies, Inc.", entity: "Beaman Ventures", investmentAliases: ["SUT", "Summit Tech"]
+  }];
+  const match = (sourceText, investments = holdings) => generateInvestmentMatchCandidates({ source: { sourceText }, investments });
+  assert.equal(match("SUT investor report").best.investmentId, "summit");
+  assert.equal(match("SUTter and sut are unrelated words").status, "no-match");
+  assert.equal(match("Investor introduction ".repeat(80) + "Summit Technologies posted earnings.").best.investmentId, "summit");
+  assert.equal(match("Summit Tech review", [...holdings, { ...holdings[0], id: "trust", entity: "Trust" }]).status, "ambiguous");
+});
+
+test("a staging record prefix does not require a configured alias, and duplicate holdings stay ambiguous", () => {
+  const investments = [{
+    id: "staging-summit", company: "STAGING TEST- Summit Technologies", entity: "Beaman Ventures", investmentAliases: []
+  }];
+  const source = { subject: "Summit Technologies - December 2026 Investor Update" };
+  assert.equal(generateInvestmentMatchCandidates({ source, investments }).status, "existing-confident");
+  assert.equal(generateInvestmentMatchCandidates({
+    source: { subject: "STAGING TEST - investor update" }, investments
+  }).status, "no-match");
+  assert.equal(generateInvestmentMatchCandidates({
+    source, investments: [...investments, { id: "trust", company: "Summit Technologies", entity: "Trust" }]
+  }).status, "ambiguous");
 });

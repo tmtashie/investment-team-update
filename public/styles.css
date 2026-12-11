@@ -2068,3 +2068,34 @@ a.secondary-button.inline-action-button {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.report-metrics-scroll {
+  overflow-x: auto;
+}
+
+.report-metrics-table {
+  width: 100%;
+  min-width: 40rem;
+  border-collapse: collapse;
+}
+
+.report-metrics-table th,
+.report-metrics-table td {
+  padding: 0.6rem;
+  border-bottom: 1px solid currentColor;
+  text-align: left;
+  vertical-align: top;
+}
+
+.report-metrics-table small {
+  display: block;
+  margin-top: 0.2rem;
+  font-weight: normal;
+}
+
+.report-source-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow-y: auto;
+}

@@ -142,3 +142,19 @@ test("approval apply does not mutate investment when no verified material develo
   assert.equal(result.applied, false);
   assert.equal(result.appendedReportUpdate, null);
 });
+
+test("approval retry uses the report already written for the proposal", () => {
+  const proposal = createProposal();
+  const date = "2026-08-28T20:30:00.000Z";
+  const original = buildApprovedMaterialDevelopmentsReportUpdate(proposal, "first@example.test", date);
+  const result = applyApprovedAiUpdateProposalToInvestment({
+    proposal,
+    investment: { id: "healing-id", reportUpdates: [original] },
+    approver: "retry@example.test",
+    approvedAt: "2026-08-29T20:30:00.000Z",
+    updateInvestment: () => assert.fail("An approval retry should never append a duplicate report.")
+  });
+  assert.equal(result.applied, true);
+  assert.equal(result.appendedReportUpdate.aiApprovedBy, "first@example.test");
+  assert.equal(result.appendedReportUpdate.aiApprovedAt, date);
+});
