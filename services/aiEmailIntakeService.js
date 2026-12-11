@@ -686,8 +686,27 @@ function createAiEmailIntakeService({
     const restrictedInvestments = groupIntakePositions(allInvestments.filter((investment) => !visibleIds.has(investment.id)));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
+    const metadataSkips = new Map();
+    const selectManualMessageForRun = (message) => {
+      const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
+      if (!allowlist.allowed) return false;
+      const state = stateService.findByMessage(message);
+      const eligibility = previewMessageEligibility(message, state, allowlist);
+      if (eligibility.status !== "eligible") {
+        const key = message.internetMessageId || message.id;
+        if (key) metadataSkips.set(key, {
+          ...resultSkeleton(message),
+          kind: "message",
+          status: "skipped",
+          reason: eligibility.reason,
+          proposalIds: state && state.proposalIds || []
+        });
+        return false;
+      }
+      return true;
+    };
     try {
-      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessage } : {}) });
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessageForRun } : {}) });
     } catch (error) {
       return {
         checked: 0,
@@ -850,6 +869,7 @@ function createAiEmailIntakeService({
       }
     }
 
+    results.push(...metadataSkips.values());
     return {
       ...summarizeCounts(results),
       configured: true,
