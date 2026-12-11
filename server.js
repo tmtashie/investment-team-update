@@ -5233,8 +5233,9 @@ const server = http.createServer(async (request, response) => {
       const payload = await parseRequestBody(request);
       const proposalId = String(payload.proposalId || "").trim();
       const existing = readAiUpdateProposals().find((proposal) => proposal.id === proposalId);
-      if (!existing || existing.proposalType !== "new-deal") {
-        sendJson(response, 404, { error: "Potential New Deal proposal not found." });
+      if (!existing || !["new-deal", "investment-update"].includes(existing.proposalType) ||
+          (existing.proposalType === "investment-update" && !existing.sourceMessageKey)) {
+        sendJson(response, 404, { error: "Email intake proposal not found." });
         return;
       }
       if (existing.status !== "pending") {
@@ -5253,7 +5254,7 @@ const server = http.createServer(async (request, response) => {
         graphMessageId: sourceState.graphMessageId,
         expectedInternetMessageId: sourceState.internetMessageId
       });
-      if (existing.opportunityId) {
+      if (existing.opportunityId || existing.proposalType === "investment-update") {
         sendJson(response, 200, {
           ...result,
           refreshedProposalIds: result.proposalIds,
