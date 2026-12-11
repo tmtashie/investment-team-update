@@ -108,10 +108,24 @@ function createAiUpdateProposalService({
     const replacements = new Map();
     const supersededById = new Map();
     const canonicalProposals = [];
+    const activeSourceProposals = proposals.filter((proposal) =>
+      proposal.sourceMessageKey === sourceMessageKey && proposal.status !== "superseded"
+    );
     for (const entry of normalizedEntries) {
+      // A previously tentative new-deal candidate may become a confirmed holding
+      // on reanalysis even if the generated opportunity title changes. Restrict
+      // this fallback to one source, one prior opportunity and one new result.
+      const prior = activeSourceProposals.length === 1 ? activeSourceProposals[0] : null;
+      const resolvedPrior = normalizedEntries.length === 1 && prior &&
+        entry.proposalType === "investment-update" && entry.investmentId &&
+        ((prior.proposalType === "new-deal" &&
+          Array.isArray(prior.matchResult?.candidates) &&
+          prior.matchResult.candidates.some((candidate) => candidate.investmentId === entry.investmentId)) ||
+          (prior.proposalType === "investment-update" && prior.investmentId === entry.investmentId))
+          ? prior : null;
       const matching = proposals.filter((proposal) =>
-        proposal.sourceMessageKey === sourceMessageKey && proposal.opportunityId &&
-          proposalsRepresentSameOpportunity(proposal, entry)
+        proposal.sourceMessageKey === sourceMessageKey &&
+          (proposal === resolvedPrior || (proposal.opportunityId && proposalsRepresentSameOpportunity(proposal, entry)))
       );
       const pendingMatches = matching.filter((proposal) => proposal.status === "pending");
       const exactPending = pendingMatches.find((proposal) => proposal.opportunityId === entry.opportunityId);
@@ -311,3 +325,4 @@ function createAiUpdateProposalService({
 module.exports = {
   createAiUpdateProposalService
 };
+
