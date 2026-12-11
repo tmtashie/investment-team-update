@@ -296,6 +296,53 @@ function createMicrosoftGraphMailService({
     return parseGraphCollection(await graphGet(path, token)).map(normalizeGraphMessage);
   }
 
+  // Manual intake scans only routing/deduplication metadata before selecting messages.
+  // Never ask Graph for bodies, subjects or attachments of unselected messages.
+  const routingFields = "id,internetMessageId,from,sender,receivedDateTime";
+  const previewFields = routingFields + ",conversationId,subject,sentDateTime,webLink,hasAttachments,parentFolderId";
+
+  async function listSelectedMessagesInFolder(token, folderId, selectMessage) {
+    const path = `${mailboxMailApiPath()}/mailFolders/${encodeURIComponent(folderId)}/messages?$top=50&$orderby=receivedDateTime desc&$select=${routingFields}`;
+    const messages = [];
+    const seen = new Set();
+    let next = "";
+    let scannedMessages = 0;
+    let scanLimitReached = false;
+    for (let page = 0; page < 20; page++) {
+      const payload = page === 0 ? await graphGet(path, token) : await graphGetContinuation(next, token, folderId);
+      for (const raw of parseGraphCollection(payload)) {
+        const message = normalizeGraphMessage(raw);
+        scannedMessages++;
+        const key = message.internetMessageId || message.id;
+        if (!message.id || !key || seen.has(key)) continue;
+        seen.add(key);
+        if (selectMessage(message)) messages.push(message);
+        if (messages.length >= config.maxMessagesPerRun) return { messages, scannedMessages, scanLimitReached };
+      }
+      next = payload && payload["@odata.nextLink"] ? validateContinuationUrl(payload["@odata.nextLink"], folderId) : "";
+      if (!next) break;
+      if (page === 19) scanLimitReached = true;
+    }
+    return { messages, scannedMessages, scanLimitReached };
+  }
+
+  async function readSelectedMessage(token, folderId, candidate, selectMessage, includeBody = false) {
+    const fields = previewFields + (includeBody ? ",body,bodyPreview" : "");
+    const payload = await graphGet(
+      `${mailboxMailApiPath()}/messages/${encodeURIComponent(candidate.id)}?$select=${fields}`,
+      token
+    );
+    const message = normalizeGraphMessage(payload);
+    if (cleanString(payload.parentFolderId, 500) !== folderId ||
+        message.id !== candidate.id ||
+        (candidate.internetMessageId && message.internetMessageId !== candidate.internetMessageId) ||
+        message.sender.toLowerCase() !== candidate.sender.toLowerCase() ||
+        !selectMessage(message)) {
+      throw graphError("Selected source message is no longer eligible in the configured intake folder.", 409);
+    }
+    return message;
+  }
+
   async function listScheduledMessages(token, folderId, { since, continuationCursor } = {}) {
     let payload;
     if (continuationCursor) {
@@ -395,10 +442,13 @@ function createMicrosoftGraphMailService({
     };
   }
 
-  async function previewIntakeMessages() {
+  async function previewIntakeMessages({ selectMessage } = {}) {
     const token = await getAccessToken();
     const folder = await resolveFolder(token);
-    const messages = await listMessagesInFolder(token, folder.id);
+    const selection = selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage) : null;
+    const messages = selection
+      ? await Promise.all(selection.messages.map((message) => readSelectedMessage(token, folder.id, message, selectMessage)))
+      : await listMessagesInFolder(token, folder.id);
     const previews = [];
     let projectedRunBytes = 0;
     for (const message of messages) {
@@ -447,22 +497,25 @@ function createMicrosoftGraphMailService({
         maxRunBytes: MAX_ATTACHMENT_RUN_BYTES,
         maxAttachmentsPerMessage: MAX_ATTACHMENTS_PER_MESSAGE
       },
+      ...(selection ? { scannedMessages: selection.scannedMessages, scanLimitReached: selection.scanLimitReached } : {}),
       messages: previews
     };
   }
 
-  async function fetchIntakeMessages({ since = "", continuationCursor = "" } = {}) {
+  async function fetchIntakeMessages({ since = "", continuationCursor = "", selectMessage } = {}) {
     const token = await getAccessToken();
     const folder = await resolveFolder(token);
     const scheduledPage = since || continuationCursor
       ? await listScheduledMessages(token, folder.id, { since, continuationCursor })
       : null;
+    const selection = !scheduledPage && selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage) : null;
     const messages = scheduledPage
       ? scheduledPage.messages
-      : await listMessagesInFolder(token, folder.id);
+      : selection ? selection.messages : await listMessagesInFolder(token, folder.id);
     const messagesWithAttachments = [];
     let runAttachmentBytes = 0;
-    for (const message of messages) {
+    for (const candidate of messages) {
+      const message = selection ? await readSelectedMessage(token, folder.id, candidate, selectMessage, true) : candidate;
       const attachments = message.hasAttachments ? await listAttachments(token, message.id) : [];
       const preservedAttachments = [];
       const pdfAttachments = [];
@@ -546,15 +599,28 @@ function createMicrosoftGraphMailService({
       mailbox: config.mailboxUser,
       folder,
       continuationCursor: scheduledPage ? scheduledPage.continuationCursor : "",
+      ...(selection ? { scannedMessages: selection.scannedMessages, scanLimitReached: selection.scanLimitReached } : {}),
       messages: messagesWithAttachments
     };
   }
 
-  async function fetchIntakeMessageById(messageId) {
+  async function fetchIntakeMessageById(messageId, { selectMessage, expectedInternetMessageId = "" } = {}) {
     const cleanMessageId = cleanString(messageId, 500);
     if (!cleanMessageId) throw graphError("A Graph message ID is required for reanalysis.", 400);
     const token = await getAccessToken();
     const folder = await resolveFolder(token);
+    if (selectMessage) {
+      const metadata = await graphGet(
+        `${mailboxMailApiPath()}/messages/${encodeURIComponent(cleanMessageId)}?$select=${routingFields},parentFolderId`,
+        token
+      );
+      const candidate = normalizeGraphMessage(metadata);
+      if (cleanString(metadata.parentFolderId, 500) !== folder.id || candidate.id !== cleanMessageId ||
+          (expectedInternetMessageId && candidate.internetMessageId !== expectedInternetMessageId) ||
+          !selectMessage(candidate)) {
+        throw graphError("The source message is outside the configured intake scope.", 403);
+      }
+    }
     const select = [
       "id", "internetMessageId", "conversationId", "subject", "from", "sender",
       "receivedDateTime", "sentDateTime", "webLink", "hasAttachments", "body", "bodyPreview", "parentFolderId"
@@ -567,6 +633,10 @@ function createMicrosoftGraphMailService({
       throw graphError("The source message is no longer in the configured intake folder.", 409);
     }
     const message = normalizeGraphMessage(payload);
+    if (selectMessage && (message.id !== cleanMessageId ||
+        (expectedInternetMessageId && message.internetMessageId !== expectedInternetMessageId) || !selectMessage(message))) {
+      throw graphError("The source message is outside the configured intake scope.", 403);
+    }
     const attachments = message.hasAttachments ? await listAttachments(token, message.id) : [];
     const preservedAttachments = [];
     const pdfAttachments = [];
@@ -643,4 +713,5 @@ module.exports = {
   attachmentPreviewOutcome,
   createMicrosoftGraphMailService
 };
+
 
