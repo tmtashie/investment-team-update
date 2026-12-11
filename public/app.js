@@ -7867,6 +7867,7 @@ function renderAiUpdateProposalDetail() {
       ${
         proposal.status === "pending" && canEditWorkspace()
           ? `<div class="card-actions">
+              ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">Reanalyze full source email</button>` : ""}
               <button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">Approve</button>
               <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Reject</button>
               <button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>
@@ -11784,7 +11785,7 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
   }
 
   if (action === "reanalyze-source-message" && proposalId) {
-    const confirmed = window.confirm("Reanalyze this preserved source email? Pending decomposed opportunities will be refreshed in place; a legacy unpartitioned proposal is superseded only after replacements exist. No investment will be created.");
+    const confirmed = window.confirm("Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
     if (!confirmed) return;
     target.disabled = true;
     try {
