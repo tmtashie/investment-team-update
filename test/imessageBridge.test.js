@@ -132,6 +132,21 @@ test("recent-message limiting uses normalized Apple timestamps", (t) => {
   assert.deepEqual(result.messages.map((message) => message.messageId), ["message-later"]);
 });
 
+test("malformed stored dates fail closed without exposing message text", (t) => {
+  for (const invalidDate of ["not-a-date", 0]) {
+    const fixture = buildFixture();
+    t.after(fixture.cleanup);
+    const writer = new DatabaseSync(fixture.databasePath);
+    writer.prepare("UPDATE message SET date = ? WHERE guid = ?").run(invalidDate, "message-later");
+    writer.close();
+    const database = openReadOnlyMessagesDatabase(fixture.databasePath);
+    t.after(() => database.close());
+    const service = createImessageBridgeService({ database, allowlist: allowlist() });
+    assert.throws(() => service.readRecentMessages({ threadId: THREAD_ONE }),
+      (error) => error.code === "MALFORMED_RECORD" && !error.message.includes("Synthetic outbound body"));
+  }
+});
+
 test("a non-allowlisted conversation is rejected before message access", (t) => {
   const { service } = withService(t);
   assert.throws(
@@ -440,3 +455,4 @@ test("allowlist parsing rejects extra fields and empty participant sets", () => 
   assert.throws(() => normalizeAllowlist({ ...allowlist(), databasePath: "/tmp/chat.db" }), /allowlist is invalid/i);
   assert.throws(() => normalizeAllowlist({ schemaVersion: 1, selfDisplayName: "Local User", threads: [{ threadId: "x", chatGuid: "guid", displayName: "x", participants: [] }] }), /allowlist is invalid/i);
 });
+
