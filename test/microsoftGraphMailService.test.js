@@ -586,3 +586,83 @@ test("exact-message reanalysis leaves failed attachment downloads unresolved", a
   assert.equal(message.unresolvedAttachments[0].reason, "Attachment unavailable");
 });
 
+
+
+function scopedMessage(id, sender, extra = {}) {
+  return {
+    id, internetMessageId: `<${id}@example.test>`,
+    from: { emailAddress: { address: sender } },
+    ...extra
+  };
+}
+
+function scopedGraphService(fetchImpl) {
+  return createMicrosoftGraphMailService({
+    tenantId: "tenant", clientId: "client", clientSecret: "secret",
+    mailboxUser: "updates@example.test", folderName: "Inbox", maxMessagesPerRun: 2,
+    fetchImpl, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test"
+  });
+}
+
+test("manual intake pages past unrelated and terminal messages without reading their subjects, bodies or attachments", async () => {
+  const outsider = scopedMessage("outside", "unrelated@example.test", { hasAttachments: true });
+  const terminal = scopedMessage("terminal", "investor@example.test", { hasAttachments: true });
+  const eligible = scopedMessage("eligible", "investor@example.test");
+  const eligible2 = scopedMessage("eligible-2", "investor@example.test");
+  const later = scopedMessage("later", "investor@example.test");
+  const cursor = "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?$skip=50&$select=id,internetMessageId,from,sender,receivedDateTime";
+  const fetchImpl = createFetchMock([
+    graphResponse({ access_token: "token" }),
+    graphResponse({ value: [{ id: "folder-1", displayName: "Inbox" }] }),
+    graphResponse({ value: [outsider, terminal], "@odata.nextLink": cursor }),
+    graphResponse({ value: [eligible, eligible, eligible2, later] }),
+    graphResponse({ ...eligible, parentFolderId: "folder-1", body: { content: "Synthetic eligible body" } }),
+    graphResponse({ ...eligible2, parentFolderId: "folder-1", body: { content: "Synthetic second body" } })
+  ]);
+  const result = await scopedGraphService(fetchImpl).fetchIntakeMessages({
+    selectMessage: (message) => message.sender === "investor@example.test" && message.id !== "terminal"
+  });
+  assert.deepEqual(result.messages.map((m) => m.id), ["eligible", "eligible-2"]);
+  assert.equal(result.scannedMessages, 5);
+  assert.equal(result.scanLimitReached, false);
+  assert.equal(result.messages[0].body, "Synthetic eligible body");
+  const routingQuery = new URL(fetchImpl.calls[2].url).searchParams.get("$select");
+  assert.equal(routingQuery, "id,internetMessageId,from,sender,receivedDateTime");
+  assert.equal(fetchImpl.calls[3].url, cursor);
+  assert.equal(fetchImpl.calls.length, 6);
+  assert.match(fetchImpl.calls[4].url, /messages\/eligible\?\$select=.*body/);
+  assert.match(fetchImpl.calls[5].url, /messages\/eligible-2\?\$select=.*body/);
+});
+
+test("scoped preview never requests bodies and reads attachment metadata only for eligible sources", async () => {
+  const allowed = scopedMessage("allowed", "investor@example.test");
+  const fetchImpl = createFetchMock([
+    graphResponse({ access_token: "token" }),
+    graphResponse({ value: [{ id: "folder-1", displayName: "Inbox" }] }),
+    graphResponse({ value: [scopedMessage("outside", "unrelated@example.test"), allowed] }),
+    graphResponse({ ...allowed, parentFolderId: "folder-1", subject: "Synthetic update", hasAttachments: true }),
+    graphResponse({ value: [{ id: "a", name: "Synthetic.pdf", contentType: "application/pdf", size: 10 }] })
+  ]);
+  const result = await scopedGraphService(fetchImpl).previewIntakeMessages({
+    selectMessage: (message) => message.sender === "investor@example.test"
+  });
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.messages[0].subject, "Synthetic update");
+  assert.equal(result.messages[0].attachmentCount, 1);
+  assert.equal(result.scannedMessages, 2);
+  assert.equal(fetchImpl.calls.length, 5);
+  assert.equal(fetchImpl.calls.slice(2).some((call) => /body|contentBytes|messages\/outside/.test(call.url)), false);
+});
+
+test("scoped reanalysis rejects an unapproved sender before downloading its body", async () => {
+  const fetchImpl = createFetchMock([
+    graphResponse({ access_token: "token" }),
+    graphResponse({ value: [{ id: "folder-1", displayName: "Inbox" }] }),
+    graphResponse({ ...scopedMessage("outside", "unrelated@example.test"), parentFolderId: "folder-1" })
+  ]);
+  await assert.rejects(scopedGraphService(fetchImpl).fetchIntakeMessageById("outside", {
+    selectMessage: (message) => message.sender === "investor@example.test"
+  }), /outside the configured intake scope/);
+  assert.equal(fetchImpl.calls.length, 3);
+  assert.doesNotMatch(fetchImpl.calls[2].url, /body|subject|attachments/);
+});
