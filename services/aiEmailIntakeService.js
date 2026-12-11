@@ -659,6 +659,12 @@ function createAiEmailIntakeService({
     });
   }
 
+  function selectManualMessage(message, now = new Date()) {
+    const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
+    if (!allowlist.allowed) return false;
+    return previewMessageEligibility(message, stateService.findByMessage(message), allowlist, now).status === "eligible";
+  }
+
   async function checkForNewEmails({ user, since = "", continuationCursor = "" }) {
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
@@ -680,8 +686,27 @@ function createAiEmailIntakeService({
     const restrictedInvestments = groupIntakePositions(allInvestments.filter((investment) => !visibleIds.has(investment.id)));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
+    const metadataSkips = new Map();
+    const selectManualMessageForRun = (message) => {
+      const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
+      if (!allowlist.allowed) return false;
+      const state = stateService.findByMessage(message);
+      const eligibility = previewMessageEligibility(message, state, allowlist);
+      if (eligibility.status !== "eligible") {
+        const key = message.internetMessageId || message.id;
+        if (key) metadataSkips.set(key, {
+          ...resultSkeleton(message),
+          kind: "message",
+          status: "skipped",
+          reason: eligibility.reason,
+          proposalIds: state && state.proposalIds || []
+        });
+        return false;
+      }
+      return true;
+    };
     try {
-      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor });
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessageForRun } : {}) });
     } catch (error) {
       return {
         checked: 0,
@@ -844,12 +869,15 @@ function createAiEmailIntakeService({
       }
     }
 
+    results.push(...metadataSkips.values());
     return {
       ...summarizeCounts(results),
       configured: true,
       mailbox: run.mailbox,
       folderName: run.folder.displayName,
       continuationCursor: cleanString(run.continuationCursor, 8000),
+      scannedMessages: run.scannedMessages,
+      scanLimitReached: run.scanLimitReached,
       results
     };
   }
@@ -864,7 +892,7 @@ function createAiEmailIntakeService({
     }
     let run;
     try {
-      run = await graphMailService.previewIntakeMessages();
+      run = await graphMailService.previewIntakeMessages({ selectMessage: (message) => selectManualMessage(message, now) });
     } catch (error) {
       return {
         configured: true,
@@ -903,6 +931,8 @@ function createAiEmailIntakeService({
       mailbox: run.mailbox,
       folderName: run.folder.displayName,
       maxMessagesPerRun: run.maxMessagesPerRun,
+      scannedMessages: run.scannedMessages,
+      scanLimitReached: run.scanLimitReached,
       limits: run.limits,
       messages
     };
@@ -914,7 +944,7 @@ function createAiEmailIntakeService({
       error.statusCode = 400;
       throw error;
     }
-    const message = await graphMailService.fetchIntakeMessageById(graphMessageId);
+    const message = await graphMailService.fetchIntakeMessageById(graphMessageId, { expectedInternetMessageId, selectMessage: (message) => senderAllowed(message.sender, senderAllowlist, domainAllowlist) });
     if (expectedInternetMessageId && message.internetMessageId !== expectedInternetMessageId) {
       const error = new Error("The fetched source message does not match the preserved Internet Message ID.");
       error.statusCode = 409;

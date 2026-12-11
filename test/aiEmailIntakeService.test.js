@@ -1320,3 +1320,40 @@ test("a named, domain-corroborated investor report retains parent and business-l
   assert.match(proposal.summary, /regional school leaders/);
   assert.equal(JSON.stringify(investments), before);
 });
+
+test("manual preview and intake supply a scope predicate that excludes unrelated and previously processed sources", async () => {
+  const eligible = createMessage({ sender: "trusted@example.test" });
+  const processed = createMessage({ id: "processed-id", internetMessageId: "<processed@example.test>" });
+  const outsider = createMessage({ id: "outside-id", internetMessageId: "<outside@example.test>", sender: "outside@example.test" });
+  let selectionTests = 0;
+  const validateSelector = (selectMessage) => {
+    assert.equal(typeof selectMessage, "function");
+    assert.equal(selectMessage(eligible), true);
+    assert.equal(selectMessage(processed), false);
+    assert.equal(selectMessage(outsider), false);
+    selectionTests++;
+  };
+  const { service: stateService } = createMemoryStateService([{
+    graphMessageId: processed.id, internetMessageId: processed.internetMessageId, status: "processed"
+  }]);
+  const response = { mailbox: "updates@example.test", folder: { displayName: "Inbox" }, scannedMessages: 3, scanLimitReached: false, messages: [] };
+  const service = createAiEmailIntakeService({
+    graphMailService: {
+      isConfigured: () => true,
+      previewIntakeMessages: async ({ selectMessage }) => { validateSelector(selectMessage); return response; },
+      fetchIntakeMessages: async ({ selectMessage }) => { validateSelector(selectMessage); return response; }
+    },
+    stateService,
+    readInvestments: () => [],
+    filterInvestmentsForUser: (rows) => rows,
+    entities: [],
+    canViewEntity: () => true,
+    allowedSenders: "trusted@example.test"
+  });
+  const preview = await service.previewEmails();
+  const run = await service.checkForNewEmails({ user: {} });
+  assert.equal(selectionTests, 2);
+  assert.equal(preview.scannedMessages, 3);
+  assert.equal(run.scannedMessages, 3);
+  assert.equal(run.proposalsCreated, 0);
+});
