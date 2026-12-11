@@ -532,3 +532,22 @@ test("a model-supplied opportunity name alone cannot match an existing holding",
   assert.equal(partition.result.route, "new-deal");
   assert.equal(partition.result.matchResult.status, "no-match");
 });
+
+
+test("corroborated short punctuation variant routes investor reporting to existing investment analysis", async () => {
+  const body = "Xloop investor team: projected annual revenue is $800,000 versus $700,000 last year. No additional financing is being offered.";
+  let modelCalls = 0;
+  const service = createNewDealAnalysisService({ callModel: async () => {
+    modelCalls += 1;
+    assert.equal(modelCalls, 1, "a confident existing match must not invoke the new-deal model");
+    return { opportunities: [{ name: "Xloop performance update", attachmentIds: [], emailEvidence: [body], currentStatus: {} }] };
+  } });
+  const results = await service.analyzePotentialNewDeals({
+    source: { sender: "founder@xloop.example", subject: "Xloop investor update", sourceText: body, emailBodyText: body, attachments: [] },
+    investments: [{ id: "xloop", company: "X-Loop", entity: "Example Ventures" }]
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0].result.route, "existing-investment");
+  assert.equal(results[0].result.matchResult.best.investmentId, "xloop");
+  assert.equal(results[0].result.analysis, null);
+});

@@ -149,6 +149,7 @@ function previewMessageEligibility(message, stateEntry, allowlist, now = new Dat
 
 function createProposalPayload({ analysis, source, document, documents }) {
   return {
+    proposalType: "investment-update",
     investmentId: analysis.investmentMatch && analysis.investmentMatch.investmentId,
     entityId: analysis.entityMatch && (analysis.entityMatch.entityId || analysis.entityMatch.entityName),
     sourceType: source.sourceType,
@@ -1011,4 +1012,5 @@ module.exports = {
   previewMessageEligibility,
   senderAllowlistOutcome
 };
+
 

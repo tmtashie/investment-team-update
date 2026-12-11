@@ -101,7 +101,7 @@ function createHarness({
     analyzeInvestmentUpdate: async ({ source, investments, entities }) => {
       analyzeCalls.push({ source, investments, entities });
       const analysis = analysisFactory
-        ? analysisFactory({ source, investments, entities })
+        ? await analysisFactory({ source, investments, entities })
         : {
             investmentMatch: {
               investmentId: "healing-id",
@@ -933,6 +933,104 @@ test("explicit reanalysis fetches the exact preserved source and only stages pen
   assert.deepEqual(harness.getStored()[0].proposalIds, ["proposal-1", "proposal-2", "proposal-3"]);
 });
 
+test("reanalysis resolves a tentative short-name match into the same pending investment report despite a changed title", async () => {
+  const body = "Xloop investor update: projected annual revenue is $800,000 versus $700,000 last year. No new financing is being offered.";
+  const message = createMessage({
+    sender: "founder@xloop.example",
+    subject: "Xloop investor update",
+    bodyContentType: "text",
+    body
+  });
+  const investments = [{ id: "xloop-id", company: "X-Loop", entity: "Beaman Ventures", owningEntity: "Beaman Ventures" }];
+  const original = {
+    id: "previous-pending",
+    proposalType: "new-deal",
+    opportunityName: "Xloop portfolio growth",
+    opportunityId: "legacy-opportunity-id",
+    sourceMessageKey: message.internetMessageId,
+    matchResult: { status: "existing-possible", candidates: [{ investmentId: "xloop-id", score: 18 }] },
+    dealData: { companyName: { value: "Xloop" } },
+    status: "pending",
+    createdAt: "2026-08-01T00:00:00Z",
+    documents: []
+  };
+  let stored = [original];
+  let generatedId = 0;
+  const proposalService = createAiUpdateProposalService({
+    AI_UPDATE_PROPOSALS_FILE: "proposals.json",
+    readJsonFile: () => stored,
+    writeJsonFile: (_file, value) => { stored = value; },
+    writeMetadata: () => {},
+    normalizeAiUpdateProposal: (value) => ({
+      ...value,
+      id: value.id || `generated-${++generatedId}`,
+      proposalType: value.proposalType || "investment-update",
+      documents: value.documents || [],
+      dealData: value.dealData || {},
+      matchResult: value.matchResult || {}
+    }),
+    createBackupSnapshot: () => {},
+    applyApprovedAiUpdateProposal: () => { throw new Error("Reanalysis must never approve or modify a holding"); }
+  });
+  const before = JSON.stringify(investments);
+  let decompositionCalls = 0;
+  const newDealService = createNewDealAnalysisService({ callModel: async () => {
+    const name = ["Xloop annual performance", "Xloop projected results", "Xloop operating update"][decompositionCalls++];
+    assert.ok(name, "only source decomposition may use the new-deal model");
+    return { opportunities: [{ name, attachmentIds: [], emailEvidence: [body], currentStatus: {} }] };
+  } });
+  const analysisService = createAiUpdateAnalysisService({
+    normalizeEntityName: (value) => String(value || "").trim(),
+    callModel: async () => ({
+      investmentMatch: {},
+      entityMatch: {},
+      extractedFacts: [{ field: "revenue", value: "$800,000", sourceEvidence: "projected annual revenue is $800,000", confidence: 95 }],
+      materialDevelopments: [{ category: "revenue", summary: "Projected annual revenue is $800,000 versus $700,000 last year.", sourceEvidence: "projected annual revenue is $800,000 versus $700,000 last year", confidence: 95 }],
+      proposedChanges: []
+    })
+  });
+  const harness = createHarness({
+    messages: [],
+    exactMessage: message,
+    investments,
+    analyzePotentialNewDeals: newDealService.analyzePotentialNewDeals,
+    analysisFactory: async ({ source, investments, entities }) => (await analysisService.analyzeInvestmentUpdate({
+      source, investments, entities: entities.map((entity) => entity.name)
+    })).analysis,
+    saveAiUpdateProposal: proposalService.saveAiUpdateProposal,
+    sourceProposalSnapshot: proposalService.sourceProposalSnapshot,
+    reconcilePendingSourceOpportunities: proposalService.reconcilePendingSourceOpportunities
+  });
+  const result = await harness.service.reanalyzeMessage({
+    user: { email: "reviewer@example.test" },
+    graphMessageId: message.id,
+    expectedInternetMessageId: message.internetMessageId
+  });
+  assert.deepEqual(result.proposalIds, ["previous-pending"]);
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].proposalType, "investment-update");
+  assert.equal(stored[0].investmentId, "xloop-id");
+  assert.equal(stored[0].status, "pending");
+  assert.deepEqual(stored[0].dealData, {});
+  assert.match(JSON.stringify(stored[0].extractedData), /800,000/);
+  const repeated = await harness.service.reanalyzeMessage({
+    user: { email: "reviewer@example.test" },
+    graphMessageId: message.id,
+    expectedInternetMessageId: message.internetMessageId
+  });
+  assert.deepEqual(repeated.proposalIds, ["previous-pending"]);
+  assert.equal(stored.length, 1);
+  stored[0].status = "approved";
+  const reviewed = JSON.stringify(stored);
+  await assert.rejects(harness.service.reanalyzeMessage({
+    user: { email: "reviewer@example.test" },
+    graphMessageId: message.id,
+    expectedInternetMessageId: message.internetMessageId
+  }), /reviewed source opportunity cannot be overwritten/);
+  assert.equal(JSON.stringify(stored), reviewed);
+  assert.equal(JSON.stringify(investments), before);
+});
+
 test("complete BEP reanalysis reconciles five legacy pending siblings to three canonical active proposals", async () => {
   const exactMessage = createMessage({
     id: "bep-graph-id",
@@ -1143,4 +1241,5 @@ test("intake preview explains blocked, reserved, terminal, and retryable state",
   assert.equal(previewMessageEligibility(message, { status: "failed" }, allowed, now).status, "eligible");
   assert.equal(previewMessageEligibility(message, null, { allowed: false }, now).status, "skipped");
 });
+
 
