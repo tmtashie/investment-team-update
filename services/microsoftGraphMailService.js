@@ -203,28 +203,102 @@ function createMicrosoftGraphMailService({
     return `/users/${encodeURIComponent(config.mailboxUser)}`;
   }
 
-  function validateContinuationUrl(value, folderId) {
-    const raw = cleanString(value, 8000);
+  // Graph may serialize the same OData resource with literal rather than
+  // percent-encoded keys, lower-case route names, or parenthesized keys.
+  // Compare decoded segments, never an entire decoded pathname.
+  function extractCollectionKey(segments, name) {
+    const segment = segments.shift() || "";
+    if (segment.toLowerCase() === name.toLowerCase()) return segments.shift() || "";
+    const prefix = name.toLowerCase() + "('";
+    if (!segment.toLowerCase().startsWith(prefix) || !segment.endsWith("')")) return "";
+    const key = segment.slice(prefix.length, -2);
+    if (key.replace(/''/g, "").includes("'")) return "";
+    return key.replace(/''/g, "'");
+  }
+
+  function mailboxMatches(actual, canonicalMailboxId) {
+    return Boolean(actual) && (
+      actual.toLowerCase() === config.mailboxUser.toLowerCase() ||
+      (canonicalMailboxId && actual.toLowerCase() === canonicalMailboxId.toLowerCase())
+    );
+  }
+
+  // Only an authenticated response from the configured mailbox's own folder
+  // listing can establish a canonical user ID. Never infer it from nextLink.
+  function canonicalMailboxFromFolderContext(value) {
+    try {
+      const context = new URL(value);
+      const base = new URL(graphBaseUrl);
+      if (context.origin !== base.origin || context.username || context.password ||
+          context.pathname !== base.pathname.replace(/\/$/, "") + "/$metadata" ||
+          context.search) return "";
+      const match = decodeURIComponent(context.hash).match(/^#users\('([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'\)\/mailFolders$/i);
+      return match ? match[1] : "";
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false } = {}) {
+    const raw = String(value || "").trim();
     if (!raw) return "";
+    const reject = (reason) => graphError(
+      `Microsoft Graph returned an untrusted continuation cursor (${reason}).`, 502
+    );
     let candidate;
     let base;
+    let segments;
     try {
+      // Do not let URL normalization silently reinterpret slash or dot segments.
+      if (raw.length > 8000 || /[\\\x00-\x20\x7f]/.test(raw) ||
+          /(?:^|\/)(?:\.|%2e){1,2}(?:\/|\?|$)/i.test(raw.split("?")[0])) throw new Error("invalid URL");
       candidate = new URL(raw);
       base = new URL(graphBaseUrl);
+      segments = candidate.pathname.split("/").map(decodeURIComponent);
     } catch (error) {
       throw graphError("Microsoft Graph returned an invalid continuation cursor.", 502);
     }
-    const expectedPath = `${base.pathname.replace(/\/$/, "")}${mailboxMailApiPath()}/mailFolders/${encodeURIComponent(folderId)}/messages`;
-    if (candidate.origin !== base.origin || candidate.pathname !== expectedPath) {
-      throw graphError("Microsoft Graph returned an untrusted continuation cursor.", 502);
+    if (candidate.origin !== base.origin || candidate.username || candidate.password || candidate.hash) {
+      throw reject("origin");
+    }
+    const baseSegments = base.pathname.replace(/\/$/, "").split("/").map(decodeURIComponent);
+    if (!baseSegments.every((segment, index) => segments[index] === segment)) {
+      throw reject("API version");
+    }
+    segments = segments.slice(baseSegments.length);
+    const mailbox = extractCollectionKey(segments, "users");
+    const folder = extractCollectionKey(segments, "mailFolders");
+    if (!mailboxMatches(mailbox, canonicalMailboxId)) throw reject("mailbox");
+    if (folder !== folderId) throw reject("folder");
+    if (segments.length !== 1 || segments[0].toLowerCase() !== "messages") throw reject("resource");
+
+    if (routingOnly) {
+      const parameters = candidate.searchParams;
+      const allowed = new Set(["$select", "$top", "$orderby", "$skip", "$skiptoken"]);
+      const seen = new Set();
+      for (const [name] of parameters) {
+        const normalized = name.toLowerCase();
+        if (!allowed.has(normalized) || seen.has(normalized)) throw reject("routing query");
+        seen.add(normalized);
+      }
+      const selected = [...parameters].find(([name]) => name.toLowerCase() === "$select");
+      const fields = selected ? selected[1].split(",").map((field) => field.trim().toLowerCase()).sort() : [];
+      const expectedFields = routingFields.toLowerCase().split(",").sort();
+      if (fields.join(",") !== expectedFields.join(",")) throw reject("routing fields");
+      const topParameter = [...parameters].find(([name]) => name.toLowerCase() === "$top");
+      if (topParameter && (!/^\d+$/.test(topParameter[1]) || Number(topParameter[1]) < 1 || Number(topParameter[1]) > 50)) {
+        throw reject("page size");
+      }
+      if (!seen.has("$skip") && !seen.has("$skiptoken")) throw reject("paging token");
     }
     return candidate.toString();
   }
 
-  async function graphGetContinuation(value, token, folderId) {
-    const url = validateContinuationUrl(value, folderId);
+  async function graphGetContinuation(value, token, folderId, options) {
+    const url = validateContinuationUrl(value, folderId, options);
     return requestJson(url, {
       method: "GET",
+      redirect: "error",
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: "application/json"
@@ -259,12 +333,8 @@ function createMicrosoftGraphMailService({
   }
 
   async function resolveFolder(token) {
-    const folders = parseGraphCollection(
-      await graphGet(
-        `${mailboxMailApiPath()}/mailFolders?$top=100`,
-        token
-      )
-    );
+    const payload = await graphGet(`${mailboxMailApiPath()}/mailFolders?$top=100`, token);
+    const folders = parseGraphCollection(payload);
     const folder = folders.find(
       (item) => cleanString(item.displayName, 200).toLowerCase() === config.folderName.toLowerCase()
     );
@@ -273,7 +343,8 @@ function createMicrosoftGraphMailService({
     }
     return {
       id: cleanString(folder.id, 500),
-      displayName: cleanString(folder.displayName, 200)
+      displayName: cleanString(folder.displayName, 200),
+      canonicalMailboxId: canonicalMailboxFromFolderContext(payload["@odata.context"])
     };
   }
 
@@ -301,7 +372,8 @@ function createMicrosoftGraphMailService({
   const routingFields = "id,internetMessageId,from,sender,receivedDateTime";
   const previewFields = routingFields + ",conversationId,subject,sentDateTime,webLink,hasAttachments,parentFolderId";
 
-  async function listSelectedMessagesInFolder(token, folderId, selectMessage) {
+  async function listSelectedMessagesInFolder(token, folderId, selectMessage, canonicalMailboxId) {
+    const cursorOptions = { canonicalMailboxId, routingOnly: true };
     const path = `${mailboxMailApiPath()}/mailFolders/${encodeURIComponent(folderId)}/messages?$top=50&$orderby=receivedDateTime desc&$select=${routingFields}`;
     const messages = [];
     const seen = new Set();
@@ -309,7 +381,7 @@ function createMicrosoftGraphMailService({
     let scannedMessages = 0;
     let scanLimitReached = false;
     for (let page = 0; page < 20; page++) {
-      const payload = page === 0 ? await graphGet(path, token) : await graphGetContinuation(next, token, folderId);
+      const payload = page === 0 ? await graphGet(path, token) : await graphGetContinuation(next, token, folderId, cursorOptions);
       for (const raw of parseGraphCollection(payload)) {
         const message = normalizeGraphMessage(raw);
         scannedMessages++;
@@ -319,7 +391,7 @@ function createMicrosoftGraphMailService({
         if (selectMessage(message)) messages.push(message);
         if (messages.length >= config.maxMessagesPerRun) return { messages, scannedMessages, scanLimitReached };
       }
-      next = payload && payload["@odata.nextLink"] ? validateContinuationUrl(payload["@odata.nextLink"], folderId) : "";
+      next = payload && payload["@odata.nextLink"] ? validateContinuationUrl(payload["@odata.nextLink"], folderId, cursorOptions) : "";
       if (!next) break;
       if (page === 19) scanLimitReached = true;
     }
@@ -343,10 +415,10 @@ function createMicrosoftGraphMailService({
     return message;
   }
 
-  async function listScheduledMessages(token, folderId, { since, continuationCursor } = {}) {
+  async function listScheduledMessages(token, folderId, { since, continuationCursor, canonicalMailboxId } = {}) {
     let payload;
     if (continuationCursor) {
-      payload = await graphGetContinuation(continuationCursor, token, folderId);
+      payload = await graphGetContinuation(continuationCursor, token, folderId, { canonicalMailboxId });
     } else {
       const sinceDate = new Date(since || 0);
       if (!Number.isFinite(sinceDate.getTime())) {
@@ -377,7 +449,7 @@ function createMicrosoftGraphMailService({
       );
     }
     const nextLink = payload && payload["@odata.nextLink"]
-      ? validateContinuationUrl(payload["@odata.nextLink"], folderId)
+      ? validateContinuationUrl(payload["@odata.nextLink"], folderId, { canonicalMailboxId })
       : "";
     return {
       messages: parseGraphCollection(payload).map(normalizeGraphMessage),
@@ -444,8 +516,8 @@ function createMicrosoftGraphMailService({
 
   async function previewIntakeMessages({ selectMessage } = {}) {
     const token = await getAccessToken();
-    const folder = await resolveFolder(token);
-    const selection = selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage) : null;
+    const { canonicalMailboxId, ...folder } = await resolveFolder(token);
+    const selection = selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage, canonicalMailboxId) : null;
     const messages = selection
       ? await Promise.all(selection.messages.map((message) => readSelectedMessage(token, folder.id, message, selectMessage)))
       : await listMessagesInFolder(token, folder.id);
@@ -504,11 +576,11 @@ function createMicrosoftGraphMailService({
 
   async function fetchIntakeMessages({ since = "", continuationCursor = "", selectMessage } = {}) {
     const token = await getAccessToken();
-    const folder = await resolveFolder(token);
+    const { canonicalMailboxId, ...folder } = await resolveFolder(token);
     const scheduledPage = since || continuationCursor
-      ? await listScheduledMessages(token, folder.id, { since, continuationCursor })
+      ? await listScheduledMessages(token, folder.id, { since, continuationCursor, canonicalMailboxId })
       : null;
-    const selection = !scheduledPage && selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage) : null;
+    const selection = !scheduledPage && selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage, canonicalMailboxId) : null;
     const messages = scheduledPage
       ? scheduledPage.messages
       : selection ? selection.messages : await listMessagesInFolder(token, folder.id);

@@ -666,3 +666,80 @@ test("scoped reanalysis rejects an unapproved sender before downloading its body
   assert.equal(fetchImpl.calls.length, 3);
   assert.doesNotMatch(fetchImpl.calls[2].url, /body|subject|attachments/);
 });
+
+test("Graph nextLink accepts equivalent encoded and OData mailbox/folder paths for manual preview and intake", async () => {
+  const folderId = "AAMkSynthetic_9-AB==";
+  const canonicalId = "12345678-1234-1234-1234-1234567890ab";
+  const query = "?%24top=50&%24orderby=receivedDateTime%20desc&%24select=id%2CinternetMessageId%2Cfrom%2Csender%2CreceivedDateTime&%24skip=50";
+  const paths = [
+    "/v1.0/users/updates@example.test/mailfolders/" + folderId + "/messages",
+    "/v1.0/users/UPDATES%40EXAMPLE.TEST/mailFolders/" + encodeURIComponent(folderId) + "/messages",
+    "/v1.0/users('updates%40example.test')/mailFolders('" + folderId + "')/messages",
+    "/v1.0/users/" + canonicalId + "/mailFolders/" + folderId + "/messages",
+    "/v1.0/users('" + canonicalId + "')/mailfolders('" + folderId + "')/messages"
+  ];
+  for (const path of paths) {
+    for (const preview of [true, false]) {
+      const nextLink = "https://graph.test" + path + query;
+      const allowed = scopedMessage("allowed", "investor@example.test");
+      const fetchImpl = createFetchMock([
+        graphResponse({ access_token: "token" }),
+        graphResponse({
+          "@odata.context": "https://graph.test/v1.0/$metadata#users('" + canonicalId + "')/mailFolders",
+          value: [{ id: folderId, displayName: "Inbox" }]
+        }),
+        graphResponse({ value: [scopedMessage("outside", "unrelated@example.test")], "@odata.nextLink": nextLink }),
+        graphResponse({ value: [allowed] }),
+        graphResponse({ ...allowed, parentFolderId: folderId, subject: "Synthetic update", body: { content: "Synthetic body" } })
+      ]);
+      const service = scopedGraphService(fetchImpl);
+      const options = { selectMessage: m => m.sender === "investor@example.test" };
+      const result = preview ? await service.previewIntakeMessages(options) : await service.fetchIntakeMessages(options);
+      assert.equal(result.messages.length, 1, nextLink);
+      assert.equal(result.scannedMessages, 2);
+      assert.equal(fetchImpl.calls[3].url, new URL(nextLink).toString());
+      assert.equal(fetchImpl.calls[3].options.redirect, "error");
+      assert.equal(new URL(fetchImpl.calls[3].url).searchParams.get("$select"), "id,internetMessageId,from,sender,receivedDateTime");
+      assert.equal(fetchImpl.calls.length, 5);
+      assert.doesNotMatch(fetchImpl.calls[4].url, /messages\/outside/);
+      assert.equal("canonicalMailboxId" in result.folder, false);
+    }
+  }
+});
+
+test("manual nextLink rejects wrong origins, resources, unverified mailbox aliases and broader projections before fetching content", async () => {
+  const prefix = "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages";
+  const query = "?$skip=50&$select=id,internetMessageId,from,sender,receivedDateTime";
+  const invalid = [
+    prefix.replace("graph.test", "evil.test") + query,
+    prefix.replace("https:", "http:") + query,
+    prefix.replace("graph.test", "attacker@graph.test") + query,
+    prefix.replace("/v1.0/", "/beta/") + query,
+    prefix.replace("updates%40example.test", "other%40example.test") + query,
+    prefix.replace("updates%40example.test", "12345678-1234-1234-1234-1234567890ab") + query,
+    prefix.replace("folder-1", "folder-2") + query,
+    prefix.replace("folder-1", "FOLDER-1") + query,
+    prefix.replace("folder-1", "folder-1%2Fmessages") + query,
+    prefix.replace("/mailFolders/", "/../mailFolders/") + query,
+    prefix.replace("/messages", "/messages/other") + query,
+    prefix + query + "#unsafe",
+    prefix + query + ",body",
+    prefix + query + "&$expand=attachments",
+    prefix + query + "&$select=body",
+    prefix + query + "&$top=500",
+    prefix + "?$skip=50",
+    prefix + "?$select=id,internetMessageId,from,sender,receivedDateTime"
+  ];
+  for (const nextLink of invalid) {
+    const fetchImpl = createFetchMock([
+      graphResponse({ access_token: "token" }),
+      graphResponse({
+        "@odata.context": "https://untrusted.test/v1.0/$metadata#users('12345678-1234-1234-1234-1234567890ab')/mailFolders",
+        value: [{ id: "folder-1", displayName: "Inbox" }]
+      }),
+      graphResponse({ value: [scopedMessage("allowed", "investor@example.test")], "@odata.nextLink": nextLink })
+    ]);
+    await assert.rejects(scopedGraphService(fetchImpl).fetchIntakeMessages({ selectMessage: () => true }), /(?:untrusted|invalid) continuation cursor/, nextLink);
+    assert.equal(fetchImpl.calls.length, 3, nextLink);
+  }
+});

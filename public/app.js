@@ -7623,7 +7623,7 @@ function renderAiEmailIntakeResult(result) {
     <div class="update-head">
       <div>
         <p class="dashboard-label">Microsoft 365 intake</p>
-        <h3>${escapeHtml(String(result.proposalsCreated || 0))} proposal${Number(result.proposalsCreated || 0) === 1 ? "" : "s"} created</h3>
+        <h3>${result.error ? "Microsoft 365 check failed" : `${escapeHtml(String(result.proposalsCreated || 0))} proposal${Number(result.proposalsCreated || 0) === 1 ? "" : "s"} created`}</h3>
         <p class="update-meta">
           Checked ${escapeHtml(String(result.checked || 0))} • Processed ${escapeHtml(String(result.processed || 0))} • Skipped ${escapeHtml(String(result.skipped || 0))} • Failed ${escapeHtml(String(result.failed || 0))}
         </p>
@@ -7674,13 +7674,13 @@ function renderAiEmailIntakePreview(result) {
     <div class="update-head">
       <div>
         <p class="dashboard-label">Read-only Microsoft 365 preview</p>
-        <h3>${escapeHtml(String(messages.length))} message${messages.length === 1 ? "" : "s"} in the intake window</h3>
+        <h3>${result.error ? "Unable to load intake preview" : `${escapeHtml(String(messages.length))} message${messages.length === 1 ? "" : "s"} in the intake window`}</h3>
         <p class="update-meta">${escapeHtml(result.mailbox || aiEmailIntakeConfig.mailboxUser || "Configured mailbox")} • ${escapeHtml(result.folderName || aiEmailIntakeConfig.folderName || "AI Investment Updates")} • up to ${escapeHtml(String(result.maxMessagesPerRun || aiEmailIntakeConfig.maxMessagesPerRun || 0))} eligible messages</p>
       </div>
       <span class="status-chip">No state changes</span>
     </div>
     ${Number.isInteger(result.scannedMessages) ? `<p class="update-meta">Scanned routing metadata for ${escapeHtml(String(result.scannedMessages))} messages. Only eligible messages are shown.${result.scanLimitReached ? " The scan limit was reached; older messages may remain." : ""}</p>` : ""}
-    <p class="update-meta">Projected attachment budget: ${escapeHtml(formatDiagnosticBytes(limits.maxMessageBytes))} per message, ${escapeHtml(formatDiagnosticBytes(limits.maxRunBytes))} per run. Actual decoded bytes are validated only during intake.</p>
+    ${result.error ? "" : `<p class="update-meta">Projected attachment budget: ${escapeHtml(formatDiagnosticBytes(limits.maxMessageBytes))} per message, ${escapeHtml(formatDiagnosticBytes(limits.maxRunBytes))} per run. Actual decoded bytes are validated only during intake.</p>`}
     ${messages.map((message, index) => {
       const state = message.state || {};
       const allowlist = message.allowlist || {};
@@ -11444,7 +11444,7 @@ addListener(checkAiEmailIntakeButton, "click", async () => {
       await loadUpdates();
     }
     if (aiUpdateInboxMessage) {
-      aiUpdateInboxMessage.textContent = `Microsoft 365 check complete. Checked ${result.checked || 0} message${Number(result.checked || 0) === 1 ? "" : "s"} and created ${result.proposalsCreated || 0} proposal${Number(result.proposalsCreated || 0) === 1 ? "" : "s"}.`;
+      aiUpdateInboxMessage.textContent = result.error ? `Microsoft 365 check failed: ${result.error}` : `Microsoft 365 check complete. Checked ${result.checked || 0} message${Number(result.checked || 0) === 1 ? "" : "s"} and created ${result.proposalsCreated || 0} proposal${Number(result.proposalsCreated || 0) === 1 ? "" : "s"}.`;
     }
   } catch (error) {
     if (error.status === 401) {
@@ -11477,7 +11477,7 @@ addListener(previewAiEmailIntakeButton, "click", async () => {
     const result = await fetchJson("/api/ai-email-intake/preview");
     renderAiEmailIntakePreview(result);
     if (aiUpdateInboxMessage) {
-      aiUpdateInboxMessage.textContent = `Preview loaded for ${result.messages ? result.messages.length : 0} message${result.messages && result.messages.length === 1 ? "" : "s"}. No intake state was changed.`;
+      aiUpdateInboxMessage.textContent = result.error ? `Microsoft 365 preview failed: ${result.error}` : `Preview loaded for ${result.messages ? result.messages.length : 0} message${result.messages && result.messages.length === 1 ? "" : "s"}. No intake state was changed.`;
     }
   } catch (error) {
     if (error.status === 401) {
