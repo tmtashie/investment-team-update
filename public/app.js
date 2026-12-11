@@ -7630,6 +7630,7 @@ function renderAiEmailIntakeResult(result) {
       </div>
       <span class="status-chip">${escapeHtml(result.folderName || aiEmailIntakeConfig.folderName || "Microsoft 365")}</span>
     </div>
+    ${Number.isInteger(result.scannedMessages) ? `<p class="update-meta">Scanned routing metadata for ${escapeHtml(String(result.scannedMessages))} messages.${result.scanLimitReached ? " The scan limit was reached; older messages may remain." : ""}</p>` : ""}
     ${
       rows.length
         ? `<div class="digest-preview-list">${rows
@@ -7674,10 +7675,11 @@ function renderAiEmailIntakePreview(result) {
       <div>
         <p class="dashboard-label">Read-only Microsoft 365 preview</p>
         <h3>${escapeHtml(String(messages.length))} message${messages.length === 1 ? "" : "s"} in the intake window</h3>
-        <p class="update-meta">${escapeHtml(result.mailbox || aiEmailIntakeConfig.mailboxUser || "Configured mailbox")} • ${escapeHtml(result.folderName || aiEmailIntakeConfig.folderName || "AI Investment Updates")} • newest ${escapeHtml(String(result.maxMessagesPerRun || aiEmailIntakeConfig.maxMessagesPerRun || 0))}</p>
+        <p class="update-meta">${escapeHtml(result.mailbox || aiEmailIntakeConfig.mailboxUser || "Configured mailbox")} • ${escapeHtml(result.folderName || aiEmailIntakeConfig.folderName || "AI Investment Updates")} • up to ${escapeHtml(String(result.maxMessagesPerRun || aiEmailIntakeConfig.maxMessagesPerRun || 0))} eligible messages</p>
       </div>
       <span class="status-chip">No state changes</span>
     </div>
+    ${Number.isInteger(result.scannedMessages) ? `<p class="update-meta">Scanned routing metadata for ${escapeHtml(String(result.scannedMessages))} messages. Only eligible messages are shown.${result.scanLimitReached ? " The scan limit was reached; older messages may remain." : ""}</p>` : ""}
     <p class="update-meta">Projected attachment budget: ${escapeHtml(formatDiagnosticBytes(limits.maxMessageBytes))} per message, ${escapeHtml(formatDiagnosticBytes(limits.maxRunBytes))} per run. Actual decoded bytes are validated only during intake.</p>
     ${messages.map((message, index) => {
       const state = message.state || {};
