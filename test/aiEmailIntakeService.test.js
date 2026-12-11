@@ -1029,6 +1029,7 @@ test("reanalysis resolves a tentative short-name match into the same pending inv
   }), /reviewed source opportunity cannot be overwritten/);
   assert.equal(JSON.stringify(stored), reviewed);
   assert.equal(JSON.stringify(investments), before);
+  assert.equal(decompositionCalls, 0, "direct investor email must remain intact on reanalysis");
 });
 
 test("complete BEP reanalysis reconciles five legacy pending siblings to three canonical active proposals", async () => {
@@ -1243,3 +1244,79 @@ test("intake preview explains blocked, reserved, terminal, and retryable state",
 });
 
 
+
+test("a named, domain-corroborated investor report retains parent and business-line evidence in one pending update", async () => {
+  const { enforceProposalSafetyInvariant } = require("../services/aiUpdateSafetyBoundary");
+  const body = [
+    "AcmeArc expects fiscal year revenue of $5.2M versus $4.8M last year.",
+    "The Juno product revenue grew from $240K to $960K.",
+    "Mira product ARR reached $420K.",
+    "Mira product serves 75 schools.",
+    "Juno product relaunched its mobile application.",
+    "We would appreciate introductions to regional school leaders."
+  ].join("\n");
+  const message = createMessage({
+    sender: "founder@acmearc.example",
+    subject: "AcmeArc investor update",
+    bodyContentType: "text",
+    body,
+    attachments: [], pdfAttachments: []
+  });
+  const investments = [{ id: "acme-id", company: "AcmeArc", entity: "Beaman Ventures", owningEntity: "Beaman Ventures", officialValue: 100000 }];
+  const before = JSON.stringify(investments);
+  let decompositionCalls = 0;
+  const router = createNewDealAnalysisService({ callModel: async () => {
+    decompositionCalls++;
+    throw new Error("Direct investor report must not be split");
+  } });
+  const lines = body.split("\n");
+  let analysisCalls = 0;
+  const analyzer = createAiUpdateAnalysisService({
+    normalizeEntityName: (value) => String(value || "").trim(),
+    callModel: async (prompt) => {
+      analysisCalls++;
+      for (const line of lines) assert.ok(prompt.includes(line), "complete email must reach model");
+      assert.match(prompt, /parent-company totals separately from each named subsidiary/);
+      return {
+        investmentMatch: {}, entityMatch: {},
+        extractedFacts: [
+          { field: "revenue", value: "$5.2M", unit: "USD", period: "FY 2026", factType: "projected", sourceEvidence: lines[0], confidence: 98 },
+          { field: "revenue", value: "$4.8M", unit: "USD", period: "FY 2025", factType: "prior actual", sourceEvidence: lines[0], confidence: 98 },
+          { field: "Juno product revenue", value: "$960K", unit: "USD", factType: "actual historical result", sourceEvidence: lines[1], confidence: 98 },
+          { field: "Juno product revenue", value: "$240K", unit: "USD", factType: "prior historical result", sourceEvidence: lines[1], confidence: 98 },
+          { field: "Mira product ARR", value: "$420K", unit: "USD", sourceEvidence: lines[2], confidence: 98 },
+          { field: "Mira product school count", value: "75", sourceEvidence: lines[3], confidence: 98 }
+        ],
+        materialDevelopments: [
+          { category: "product launch", summary: lines[4], sourceEvidence: lines[4], confidence: 98 },
+          { category: "investor request", summary: lines[5], sourceEvidence: lines[5], confidence: 98 }
+        ],
+        proposedChanges: []
+      };
+    }
+  });
+  const harness = createHarness({
+    messages: [message], investments,
+    analyzePotentialNewDeals: router.analyzePotentialNewDeals,
+    analysisFactory: async ({ source, investments, entities }) => (await analyzer.analyzeInvestmentUpdate({
+      source, investments, entities: entities.map((entity) => entity.name)
+    })).analysis
+  });
+  const result = await harness.service.checkForNewEmails({ user: { email: "reviewer@example.test" } });
+  assert.equal(decompositionCalls, 0);
+  assert.equal(analysisCalls, 1);
+  assert.equal(result.proposalsCreated, 1);
+  const proposal = enforceProposalSafetyInvariant(harness.savedProposals[0], investments[0]);
+  assert.equal(proposal.investmentId, "acme-id");
+  assert.equal(proposal.proposalType, "investment-update");
+  assert.equal(proposal.status, "pending");
+  assert.equal(proposal.extractedData.source.originalTextIsExcerpt, false);
+  assert.equal(proposal.extractedData.facts.length, 6);
+  assert.equal(proposal.extractedData.materialDevelopments.length, 2);
+  assert.deepEqual(proposal.proposedChanges, []);
+  assert.match(proposal.summary, /Revenue \(FY 2026\) \[forecast\/estimate\]: \$5\.2M/);
+  assert.match(proposal.summary, /Juno product revenue: \$960K.*\+300%/);
+  assert.match(proposal.summary, /Mira product ARR: \$420K/);
+  assert.match(proposal.summary, /regional school leaders/);
+  assert.equal(JSON.stringify(investments), before);
+});
