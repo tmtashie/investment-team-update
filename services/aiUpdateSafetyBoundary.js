@@ -301,6 +301,31 @@ function enforceProposalSafetyInvariant(proposal, investment) {
     sanitizedAnalysis.extractedFacts
   );
   const summaryLines = rebuildWhatChanged(protectedProposedChanges, sanitizedAnalysis.materialDevelopments);
+  // A verified operating report may contain no proposed changes to portfolio records.
+  // Summarize verified, source-scoped facts separately from financial record mutations.
+  const metricLines = buildInvestorReportMetrics({
+    sourceDate: proposal?.sourceDate,
+    extractedData: { facts: sanitizedAnalysis.extractedFacts },
+    proposedChanges: []
+  }, investment || {}, reportCalendarDate(proposal?.sourceDate))
+    .filter((metric) => metric.role !== "prior")
+    .map((metric) => {
+      const period = metric.period ? ` (${metric.period})` : "";
+      const kind = metric.role === "estimate" ? " [forecast/estimate]" : "";
+      const unit = metric.unit && !metric.value.includes(metric.unit) ? ` ${metric.unit}` : "";
+      // Use quoted evidence rather than inferred comparisons for ambiguous metrics.
+      const comparison = metric.previousValue && metric.previousEvidence === metric.sourceEvidence
+        ? `; source comparison: ${metric.previousValue}${metric.previousUnit ? ` ${metric.previousUnit}` : ""}`
+        : "";
+      const change = comparison && Number.isFinite(metric.changePercent) ? ` (${metric.changePercent > 0 ? "+" : ""}${metric.changePercent}%)` : "";
+      return `${metric.label}${period}${kind}: ${metric.value}${unit}${comparison}${change}.`;
+    });
+  if (metricLines.length) {
+    if (summaryLines.length === 1 && summaryLines[0] === "No verified portfolio changes identified from this document.") {
+      summaryLines[0] = "No proposed financial record changes; verified report information follows.";
+    }
+    summaryLines.push(...new Set(metricLines));
+  }
 
   return {
     ...proposal,
