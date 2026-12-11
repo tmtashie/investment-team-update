@@ -551,3 +551,27 @@ test("corroborated short punctuation variant routes investor reporting to existi
   assert.equal(results[0].result.matchResult.best.investmentId, "xloop");
   assert.equal(results[0].result.analysis, null);
 });
+
+test("portfolio-update shortcut does not bypass independent deal or ambiguous holding analysis", async () => {
+  const body = "AcmeArc investor update. Juno product revenue grew, and a new opportunity has been introduced.";
+  const report = {
+    sourceType: "Email", subject: "AcmeArc investor update",
+    sender: "founder@acmearc.example", emailBodyText: body, sourceText: body,
+    attachments: []
+  };
+  const parent = { id: "parent", company: "AcmeArc", entity: "Entity One" };
+  const cases = [
+    { source: { ...report, subject: "AcmeArc and others investment opportunities" }, investments: [parent] },
+    { source: { ...report, sender: "intermediary@broker.example" }, investments: [parent] },
+    { source: { ...report, hasAttachments: true }, investments: [parent] },
+    { source: { ...report, filename: "Opportunity.pdf" }, investments: [parent] },
+    { source: report, investments: [parent, { ...parent, id: "other", entity: "Entity Two" }] },
+    { source: report, investments: [parent, { id: "product", company: "Juno product", entity: "Entity One" }] }
+  ];
+  for (const input of cases) {
+    const service = createNewDealAnalysisService({ callModel: async () => {
+      throw new Error("normal decomposition path");
+    } });
+    await assert.rejects(service.analyzePotentialNewDeals(input), /normal decomposition path/);
+  }
+});

@@ -351,6 +351,7 @@ function createAiEmailIntakeService({
         sourceIdentifier: ["Microsoft 365", message.sender, message.subject, message.receivedDateTime]
           .map((item) => cleanString(item, 500)).filter(Boolean).join(" | "),
         filename: (message.attachments || []).map((attachment) => attachment.name).filter(Boolean).join(" | "),
+        hasAttachments: Boolean(message.hasAttachments || (message.attachments || []).length || (message.unresolvedAttachments || []).length),
         sourceText: textParts.join("\n\n").slice(0, 60000),
         emailBodyText: bodyText,
         attachments: (message.pdfAttachments || []).map((attachment) => {

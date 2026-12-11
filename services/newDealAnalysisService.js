@@ -806,6 +806,44 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
 
   async function analyzePotentialNewDeals({ source, investments = [] }) {
     const attachments = Array.isArray(source && source.attachments) ? source.attachments : [];
+    // An unequivocal, direct portfolio-company update must remain one report.
+    // Subsidiaries and product lines in its body are not separate deal opportunities.
+    // Keep attachment-driven, ambiguous and multi-investment sources on the normal path.
+    const subject = cleanString(source && source.subject, 240)
+      .replace(/^(?:(?:re|fw|fwd):\s*)+/i, "");
+    const namedUpdate = subject.match(/^(.+?)\s+(?:(?:quarterly|monthly|annual)\s+)?(?:investor|shareholder|portfolio)\s+(?:update|report|letter)(?:\s*[-–—:]\s*(?:Q[1-4]\s+)?20\d{2})?$/i);
+    if (namedUpdate && !attachments.length && !source.filename && !source.hasAttachments && source.emailBodyText) {
+      const subjectMatch = generateInvestmentMatchCandidates({
+        source: { subject: namedUpdate[1], sender: source.sender },
+        investments, houseDomains
+      });
+      const fullMatch = generateInvestmentMatchCandidates({ source, investments, houseDomains });
+      if (subjectMatch.status === "existing-confident" &&
+          subjectMatch.best.hasDomainEvidence &&
+          fullMatch.status === "existing-confident" &&
+          fullMatch.best.investmentId === subjectMatch.best.investmentId) {
+        const name = subjectMatch.best.investmentName;
+        const opportunity = {
+          name,
+          opportunityId: opportunityIdentity(name),
+          opportunityIdentityKeys: opportunityIdentityKeys(name, []),
+          attachmentIds: [],
+          emailEvidence: [],
+          includeFullEmailBody: true
+        };
+        return [{
+          opportunity,
+          source: {
+            ...source,
+            opportunityName: name,
+            opportunityId: opportunity.opportunityId,
+            opportunityIdentityKeys: opportunity.opportunityIdentityKeys,
+            sourceText: cleanString(source.sourceText || source.emailBodyText, MAX_SOURCE_TEXT_LENGTH)
+          },
+          result: { route: "existing-investment", matchResult: fullMatch, analysis: null }
+        }];
+      }
+    }
     const raw = await callModel(buildOpportunityDecompositionPrompt(source));
     const opportunities = normalizeOpportunityDecomposition(raw, source);
     if (!opportunities.length) {
