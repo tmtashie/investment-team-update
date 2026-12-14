@@ -5191,10 +5191,11 @@ const server = http.createServer(async (request, response) => {
           ...run.progress,
           error: run.error || "",
           folderName: microsoftGraphMailService.getSafeConfigStatus().folderName,
-          results: canUseAdminFeature(user) ? (run.result.results || []).map((entry) => ({
-            status: entry.status, kind: entry.kind, subject: entry.subject, sender: entry.sender, reason: entry.reason,
+          results: (run.result.results || []).map((entry) => ({
+            status: entry.status, kind: entry.kind,
+            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, reason: entry.reason } : {}),
             proposalIds: (entry.proposalIds || []).filter(id => visibleIds.has(id))
-          })) : []
+          }))
         };
       }
       sendJson(response, request.method === "POST" ? 202 : 200, { run }, { "Cache-Control": "no-store" });
