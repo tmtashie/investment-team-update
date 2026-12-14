@@ -108,7 +108,8 @@ function createMicrosoftGraphMailService({
   maxMessagesPerRun = 10,
   fetchImpl = global.fetch,
   graphBaseUrl = GRAPH_BASE_URL,
-  tokenBaseUrl = TOKEN_BASE_URL
+  tokenBaseUrl = TOKEN_BASE_URL,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 } = {}) {
   const config = {
     tenantId: cleanString(tenantId, 200),
@@ -140,7 +141,19 @@ function createMicrosoftGraphMailService({
   }
 
   async function requestJson(url, options = {}) {
-    const response = await fetchImpl(url, options);
+    let response = await fetchImpl(url, options);
+    // Retry only idempotent Graph reads, never the token POST. Keep retries bounded
+    // and do not shorten a server-specified delay to fit our request budget.
+    for (let attempt = 0; response.status === 429 && options.method === "GET" && attempt < 2; attempt++) {
+      const retryAfter = response.headers && response.headers.get ? response.headers.get("retry-after") : "";
+      const raw = String(retryAfter || "").trim();
+      const delayMs = raw ? (/^\d+$/.test(raw) ? Number(raw) * 1000 : NaN) : 1000 * (2 ** attempt);
+      if (!Number.isFinite(delayMs) || delayMs > 10000) break;
+      // Drain the failed response before making another request.
+      await response.text();
+      await sleep(Math.max(1000, delayMs));
+      response = await fetchImpl(url, options);
+    }
     const text = await response.text();
     let payload = null;
     if (text) {
@@ -518,9 +531,16 @@ function createMicrosoftGraphMailService({
     const token = await getAccessToken();
     const { canonicalMailboxId, ...folder } = await resolveFolder(token);
     const selection = selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage, canonicalMailboxId) : null;
-    const messages = selection
-      ? await Promise.all(selection.messages.map((message) => readSelectedMessage(token, folder.id, message, selectMessage)))
-      : await listMessagesInFolder(token, folder.id);
+    // Resolve eligible message details serially so one preview cannot burst Graph
+    // with up to maxMessagesPerRun concurrent requests.
+    const messages = [];
+    if (selection) {
+      for (const candidate of selection.messages) {
+        messages.push(await readSelectedMessage(token, folder.id, candidate, selectMessage));
+      }
+    } else {
+      messages.push(...await listMessagesInFolder(token, folder.id));
+    }
     const previews = [];
     let projectedRunBytes = 0;
     for (const message of messages) {

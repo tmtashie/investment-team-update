@@ -743,3 +743,68 @@ test("manual nextLink rejects wrong origins, resources, unverified mailbox alias
     assert.equal(fetchImpl.calls.length, 3, nextLink);
   }
 });
+
+test("manual preview honors Retry-After and retries the same scoped Graph read", async () => {
+  const delays = [];
+  const allowed = scopedMessage("allowed", "investor@example.test");
+  const fetchImpl = createFetchMock([
+    graphResponse({ access_token: "token" }),
+    graphResponse({ value: [{ id: "folder-1", displayName: "Inbox" }] }),
+    graphResponse({ error: { message: "Too many requests" } }, 429, { "retry-after": "6" }),
+    graphResponse({ value: [allowed] }),
+    graphResponse({ ...allowed, parentFolderId: "folder-1", subject: "Synthetic update" })
+  ]);
+  const service = createMicrosoftGraphMailService({
+    tenantId: "tenant", clientId: "client", clientSecret: "secret",
+    mailboxUser: "updates@example.test", folderName: "Inbox",
+    fetchImpl, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test",
+    sleep: async (ms) => { delays.push(ms); }
+  });
+  const result = await service.previewIntakeMessages({ selectMessage: m => m.sender === "investor@example.test" });
+  assert.deepEqual(delays, [6000]);
+  assert.equal(result.messages.length, 1);
+  assert.equal(fetchImpl.calls[2].url, fetchImpl.calls[3].url);
+  assert.deepEqual(fetchImpl.calls[2].options, fetchImpl.calls[3].options);
+  assert.doesNotMatch(fetchImpl.calls[4].url, /body|attachments/);
+});
+
+test("Graph read retries are bounded and never shorten a long Retry-After", async () => {
+  for (const retryAfter of ["", "30"]) {
+    const delays = [];
+    const throttle = () => graphResponse({ error: { message: "Too many requests" } }, 429, retryAfter ? { "retry-after": retryAfter } : {});
+    const responseCount = retryAfter ? 1 : 3;
+    const fetchImpl = createFetchMock([graphResponse({ access_token: "token" }), ...Array.from({ length: responseCount }, throttle)]);
+    const service = createMicrosoftGraphMailService({
+      tenantId: "tenant", clientId: "client", clientSecret: "secret",
+      mailboxUser: "updates@example.test", folderName: "Inbox",
+      fetchImpl, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test",
+      sleep: async (ms) => { delays.push(ms); }
+    });
+    await assert.rejects(service.previewIntakeMessages({ selectMessage: () => true }), /Too many requests|throttled/);
+    assert.deepEqual(delays, retryAfter ? [] : [1000, 2000]);
+    assert.equal(fetchImpl.calls.length, responseCount + 1);
+  }
+});
+
+test("manual preview fetches selected message details one at a time", async () => {
+  const first = scopedMessage("first", "investor@example.test");
+  const second = scopedMessage("second", "investor@example.test");
+  let active = 0;
+  let peak = 0;
+  const detail = (message) => async () => {
+    active++;
+    peak = Math.max(peak, active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    return graphResponse({ ...message, parentFolderId: "folder-1", subject: "Synthetic update" });
+  };
+  const fetchImpl = createFetchMock([
+    graphResponse({ access_token: "token" }),
+    graphResponse({ value: [{ id: "folder-1", displayName: "Inbox" }] }),
+    graphResponse({ value: [first, second] }),
+    detail(first), detail(second)
+  ]);
+  const result = await scopedGraphService(fetchImpl).previewIntakeMessages({ selectMessage: m => m.sender === "investor@example.test" });
+  assert.equal(result.messages.length, 2);
+  assert.equal(peak, 1);
+});
