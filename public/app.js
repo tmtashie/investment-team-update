@@ -307,6 +307,8 @@ const workspaceViews = Array.from(document.querySelectorAll(".workspace-view"));
 const workspaceMenuLinks = Array.from(document.querySelectorAll(".menu-link[data-view]"));
 
 let currentUser = null;
+let manualIntakePolling = false;
+let manualIntakeRunning = false;
 let allInvestments = [];
 let allCompanies = [];
 let selectedCompany = "";
@@ -737,7 +739,13 @@ async function fetchJson(url, options = {}) {
     credentials: "include",
     ...options
   });
-  const data = await response.json();
+  let data;
+  try { data = await response.json(); }
+  catch (cause) {
+    const error = new Error("The server returned an unexpected response. Check the operation status before retrying.");
+    error.status = response.status;
+    throw error;
+  }
 
   if (!response.ok) {
     const error = new Error(data.error || "Request failed");
@@ -7723,7 +7731,7 @@ function syncAiEmailIntakeControls() {
     return;
   }
   const available = canEditWorkspace() && aiEmailIntakeConfig.enabled && aiEmailIntakeConfig.configured;
-  checkAiEmailIntakeButton.disabled = !available;
+  checkAiEmailIntakeButton.disabled = !available || manualIntakeRunning;
   checkAiEmailIntakeButton.title = available
     ? `Check ${aiEmailIntakeConfig.mailboxUser || "configured mailbox"} / ${aiEmailIntakeConfig.folderName || "AI Investment Updates"}`
     : aiEmailIntakeConfig.enabled
@@ -7732,7 +7740,7 @@ function syncAiEmailIntakeControls() {
   if (previewAiEmailIntakeButton) {
     const previewAvailable = isMasterEditor() && aiEmailIntakeConfig.enabled && aiEmailIntakeConfig.configured;
     previewAiEmailIntakeButton.classList.toggle("hidden", !isMasterEditor());
-    previewAiEmailIntakeButton.disabled = !previewAvailable;
+    previewAiEmailIntakeButton.disabled = !previewAvailable || manualIntakeRunning;
     previewAiEmailIntakeButton.title = previewAvailable
       ? `Preview ${aiEmailIntakeConfig.mailboxUser || "configured mailbox"} / ${aiEmailIntakeConfig.folderName || "AI Investment Updates"}`
       : "Master Editor access and Microsoft 365 intake configuration are required.";
@@ -9133,6 +9141,7 @@ async function loadAiUpdateProposals() {
       selectedAiUpdateProposalId = "";
     }
     renderAiUpdateInbox();
+    void monitorManualIntake();
   } catch (error) {
     if (error.status === 401) {
       setSignedInState(null);
@@ -11421,52 +11430,88 @@ addListener(openAiUpdateAnalyzerButton, "click", () => {
   openAiUpdateAnalyzer();
 });
 
-addListener(checkAiEmailIntakeButton, "click", async () => {
-  if (!checkAiEmailIntakeButton) {
-    return;
+function showManualIntakeRun(run) {
+  manualIntakeRunning = run?.status === "running";
+  if (!run) { syncAiEmailIntakeControls(); return; }
+  const progress = run.progress || {};
+  if (manualIntakeRunning) {
+    renderAiEmailIntakeResult(null);
+    if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = run.phase === "scanning"
+      ? "Checking Microsoft 365 routing metadata. You can leave this page; processing will continue."
+      : `Processing ${progress.completedMessages || 0} of ${progress.totalMessages || 0} eligible emails · ${progress.proposalsCreated || 0} proposals staged. You can leave this page.`;
+  } else {
+    renderAiEmailIntakeResult({ ...progress, ...(run.result || {}),
+      ...(run.status !== "completed" ? { error: run.error || "Intake did not complete." } : {}) });
+    if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = run.status === "completed"
+      ? `Microsoft 365 check complete. ${progress.completedMessages ?? progress.checked ?? 0} eligible emails checked; ${progress.proposalsCreated || 0} proposals staged. ${progress.failed || 0} failed.`
+      : run.error || "Intake did not complete. Review staged proposals before retrying.";
   }
-  checkAiEmailIntakeButton.disabled = true;
-  if (aiUpdateInboxMessage) {
-    aiUpdateInboxMessage.textContent = "Checking Microsoft 365 for investment emails...";
-  }
-  renderAiEmailIntakeResult(null);
+  syncAiEmailIntakeControls();
+}
 
+async function monitorManualIntake({ start = false } = {}) {
+  if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
+  const email = currentUser.email;
+  manualIntakePolling = true;
+  if (start) {
+    manualIntakeRunning = true;
+    syncAiEmailIntakeControls();
+    if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Starting Microsoft 365 intake...";
+  }
+  let knownRun = null;
+  let startUnconfirmed = false;
   try {
-    const result = await fetchJson("/api/ai-email-intake/check", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json"
+    let data;
+    if (start) {
+      try {
+        data = await fetchJson("/api/ai-email-intake/check", { method: "POST", headers: {"Content-Type":"application/json"} });
+      } catch (error) {
+        if (error.status === 401 || error.status === 403 || error.status === 409) throw error;
+        startUnconfirmed = true;
+        if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Start response was interrupted. Checking server status without resubmitting...";
       }
-    });
-    renderAiEmailIntakeResult(result);
-    await loadAiUpdateProposals();
-    if (Number(result.proposalsCreated || 0) > 0) {
-      await loadUpdates();
     }
-    if (aiUpdateInboxMessage) {
-      aiUpdateInboxMessage.textContent = result.error ? `Microsoft 365 check failed: ${result.error}` : `Microsoft 365 check complete. Checked ${result.checked || 0} message${Number(result.checked || 0) === 1 ? "" : "s"} and created ${result.proposalsCreated || 0} proposal${Number(result.proposalsCreated || 0) === 1 ? "" : "s"}.`;
+    let failures = 0;
+    while (currentUser && currentUser.email === email) {
+      try {
+        if (!data) data = await fetchJson("/api/ai-email-intake/check");
+        failures = 0;
+        if (!currentUser || currentUser.email !== email) return;
+        knownRun = data.run;
+        showManualIntakeRun(knownRun);
+        if (startUnconfirmed && (!knownRun || knownRun.status !== "running") && aiUpdateInboxMessage) {
+          aiUpdateInboxMessage.textContent = "Start response was interrupted. The latest recorded status is shown; no second check was submitted.";
+        }
+        data = null;
+        if (!knownRun || knownRun.status !== "running") {
+          if (knownRun && (start || knownRun.status === "interrupted")) {
+            await loadAiUpdateProposals();
+            if (Number(knownRun.progress?.proposalsCreated || 0) > 0) await loadUpdates();
+          }
+          break;
+        }
+      } catch (error) {
+        if (error.status === 401 || error.status === 403 || ++failures >= 3) throw error;
+        if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Status connection interrupted; checking again without restarting intake.";
+      }
+      await new Promise(resolve => setTimeout(resolve, 3000));
     }
   } catch (error) {
-    if (error.status === 401) {
-      setSignedInState(null);
-      return;
-    }
-    renderAiEmailIntakeResult({
-      checked: 0,
-      processed: 0,
-      skipped: 0,
-      failed: 1,
-      proposalsCreated: 0,
-      error: error.message,
-      results: []
-    });
-    if (aiUpdateInboxMessage) {
-      aiUpdateInboxMessage.textContent = error.message;
+    if (error.status === 401) { setSignedInState(null); return; }
+    if (error.status === 409 || error.status === 403) manualIntakeRunning = false;
+    if (currentUser && currentUser.email === email && aiUpdateInboxMessage) {
+      aiUpdateInboxMessage.textContent = error.status === 409
+        ? error.message : "Unable to confirm intake status. Refresh the inbox to reconnect; do not start another check until status is known.";
     }
   } finally {
+    manualIntakePolling = false;
+    // Keep the button disabled for a run whose status could not be confirmed.
+    manualIntakeRunning = Boolean(currentUser && currentUser.email === email && (manualIntakeRunning || knownRun?.status === "running"));
     syncAiEmailIntakeControls();
   }
-});
+}
+
+addListener(checkAiEmailIntakeButton, "click", () => monitorManualIntake({ start: true }));
 
 addListener(previewAiEmailIntakeButton, "click", async () => {
   if (!previewAiEmailIntakeButton) return;
