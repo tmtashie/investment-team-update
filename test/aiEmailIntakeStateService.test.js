@@ -227,3 +227,14 @@ test("preserved attachment metadata is reusable by content hash", () => {
   assert.equal(service.findAttachmentByHash("hash-1").storedName, "deck.pdf");
 });
 
+
+ test("terminal disposition reason is preserved for later routing-only audit", () => {
+  const { service } = createMemoryStateService();
+  const message = { id: "audit-id", subject: "Administrative note" };
+  service.claimMessage(message);
+  service.upsertEntry({ graphMessageId: message.id, subject: message.subject, status: "skipped", dispositionReason: "No investment content." });
+  const prior = service.findByMessage(message);
+  assert.equal(prior.subject, message.subject);
+  assert.equal(prior.dispositionReason, "No investment content.");
+  assert.equal(service.claimMessage(message).claimed, false);
+});
