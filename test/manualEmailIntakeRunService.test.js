@@ -51,3 +51,30 @@ test("failed run preserves progress and does not fabricate completion", async ()
   assert.equal(run.progress.proposalsCreated,1);
   assert.doesNotMatch(run.error,/internal detail/);
 });
+
+test("browser reconnect polls without POST and refreshes proposals after completion", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const app = fs.readFileSync(path.join(__dirname, "../public/app.js"), "utf8");
+  const block = app.slice(app.indexOf("function showManualIntakeRun("), app.indexOf('addListener(checkAiEmailIntakeButton, "click"'));
+  const calls = [];
+  let refreshes = 0;
+  const context = {
+    currentUser: user, manualIntakePolling:false, manualIntakeRunning:false,
+    aiEmailIntakeConfig:{enabled:true,configured:true}, canEditWorkspace:()=>true,
+    aiUpdateInboxMessage:{textContent:""}, renderAiEmailIntakeResult:()=>{}, syncAiEmailIntakeControls:()=>{},
+    loadAiUpdateProposals:async()=>{refreshes++;}, loadUpdates:async()=>{},
+    fetchJson:async(url,options)=>{
+      calls.push(options?.method || "GET");
+      return {run:{status:calls.length===1?"running":"completed",phase:"processing",progress:{totalMessages:2,completedMessages:calls.length,proposalsCreated:1}}};
+    },
+    setTimeout: callback=>callback()
+  };
+  vm.createContext(context); vm.runInContext(block,context);
+  await context.monitorManualIntake();
+  assert.deepEqual(calls,["GET","GET"]);
+  assert.equal(refreshes,1);
+  assert.equal(context.manualIntakeRunning,false);
+  assert.match(context.aiUpdateInboxMessage.textContent,/check complete/);
+});
