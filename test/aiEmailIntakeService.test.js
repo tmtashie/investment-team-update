@@ -1325,20 +1325,24 @@ test("a named, domain-corroborated investor report retains parent and business-l
 
 test("manual preview and intake supply a scope predicate that excludes unrelated and previously processed sources", async () => {
   const eligible = createMessage({ sender: "trusted@example.test" });
-  const processed = createMessage({ id: "processed-id", internetMessageId: "<processed@example.test>" });
+  const processed = createMessage({ id: "processed-id", internetMessageId: "<processed@example.test>", subject: "" });
+  const skipped = createMessage({ id: "skipped-id", internetMessageId: "<skipped@example.test>", subject: "" });
   const outsider = createMessage({ id: "outside-id", internetMessageId: "<outside@example.test>", sender: "outside@example.test" });
   let selectionTests = 0;
   const validateSelector = (selectMessage) => {
     assert.equal(typeof selectMessage, "function");
     assert.equal(selectMessage(eligible), true);
     assert.equal(selectMessage(processed), false);
+    assert.equal(selectMessage(skipped), false);
     assert.equal(selectMessage(outsider), false);
     selectionTests++;
   };
   const { service: stateService } = createMemoryStateService([{
-    graphMessageId: processed.id, internetMessageId: processed.internetMessageId, status: "processed"
+    graphMessageId: processed.id, internetMessageId: processed.internetMessageId, status: "processed", subject: "Prior portfolio report", proposalIds: ["prior-proposal"]
+  }, {
+    graphMessageId: skipped.id, internetMessageId: skipped.internetMessageId, status: "skipped", subject: "Prior administrative note", dispositionReason: "Not an investment update."
   }]);
-  const response = { mailbox: "updates@example.test", folder: { displayName: "Inbox" }, scannedMessages: 3, scanLimitReached: false, messages: [] };
+  const response = { mailbox: "updates@example.test", folder: { displayName: "Inbox" }, scannedMessages: 4, scanLimitReached: false, messages: [] };
   const service = createAiEmailIntakeService({
     graphMailService: {
       isConfigured: () => true,
@@ -1355,7 +1359,14 @@ test("manual preview and intake supply a scope predicate that excludes unrelated
   const preview = await service.previewEmails();
   const run = await service.checkForNewEmails({ user: {} });
   assert.equal(selectionTests, 2);
-  assert.equal(preview.scannedMessages, 3);
-  assert.equal(run.scannedMessages, 3);
+  assert.equal(preview.scannedMessages, 4);
+  assert.equal(run.scannedMessages, 4);
   assert.equal(run.proposalsCreated, 0);
+  assert.equal(run.checked, 2);
+  assert.equal(run.skipped, 2);
+  assert.equal(run.results[0].subject, "Prior portfolio report");
+  assert.deepEqual(run.results[0].proposalIds, ["prior-proposal"]);
+  assert.equal(run.results[1].subject, "Prior administrative note");
+  assert.match(run.results[1].reason, /Prior outcome: Not an investment update/);
+  assert.ok(!run.results.some(row => row.graphMessageId === outsider.id));
 });
