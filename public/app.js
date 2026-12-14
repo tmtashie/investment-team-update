@@ -11460,6 +11460,7 @@ async function monitorManualIntake({ start = false } = {}) {
   }
   let knownRun = null;
   let startUnconfirmed = false;
+  let observedRunning = false;
   try {
     let data;
     if (start) {
@@ -11478,13 +11479,14 @@ async function monitorManualIntake({ start = false } = {}) {
         failures = 0;
         if (!currentUser || currentUser.email !== email) return;
         knownRun = data.run;
+        if (knownRun?.status === "running") observedRunning = true;
         showManualIntakeRun(knownRun);
         if (startUnconfirmed && (!knownRun || knownRun.status !== "running") && aiUpdateInboxMessage) {
           aiUpdateInboxMessage.textContent = "Start response was interrupted. The latest recorded status is shown; no second check was submitted.";
         }
         data = null;
         if (!knownRun || knownRun.status !== "running") {
-          if (knownRun && (start || knownRun.status === "interrupted")) {
+          if (knownRun && (start || observedRunning || knownRun.status === "interrupted")) {
             await loadAiUpdateProposals();
             if (Number(knownRun.progress?.proposalsCreated || 0) > 0) await loadUpdates();
           }
