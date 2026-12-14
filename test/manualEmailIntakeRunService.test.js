@@ -1,0 +1,53 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createManualEmailIntakeRunService } = require("../services/manualEmailIntakeRunService");
+const user = { email: "one@example.test" };
+const other = { email: "two@example.test" };
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("manual run returns immediately, rejects overlap, reports progress and retains result", async () => {
+  let records = [], calls = 0, finish;
+  const service = createManualEmailIntakeRunService({
+    read: () => records, write: value => { records = structuredClone(value); },
+    runCheck: async ({onProgress}) => {
+      calls++;
+      onProgress({phase:"processing",totalMessages:2,completedMessages:1,checked:1,processed:1,proposalsCreated:1});
+      return new Promise(resolve => { finish = resolve; });
+    }
+  });
+  const started = service.start(user);
+  assert.equal(started.status,"running");
+  assert.equal(service.start(user).id,started.id);
+  assert.throws(() => service.start(other), {statusCode:409});
+  assert.equal(service.get(other),null);
+  await tick();
+  assert.equal(calls,1);
+  assert.equal(service.get(user).progress.completedMessages,1);
+  finish({checked:2,processed:1,skipped:1,failed:0,proposalsCreated:1,results:[]});
+  await tick();
+  assert.equal(service.get(user).status,"completed");
+  assert.equal(service.get(user).progress.proposalsCreated,1);
+  assert.equal(records[0].result,undefined);
+  const restarted = createManualEmailIntakeRunService({read:()=>records,write:v=>{records=structuredClone(v);},runCheck:()=>{throw Error("unexpected");}});
+  assert.equal(restarted.get(user).status,"completed");
+  assert.equal(restarted.get(user).progress.proposalsCreated,1);
+});
+
+test("restart marks a running job interrupted instead of re-running it", () => {
+  let records = [{id:"old",owner:user.email,status:"running",progress:{checked:1}}];
+  const service = createManualEmailIntakeRunService({read:()=>records,write:v=>{records=structuredClone(v);},runCheck:()=>{throw Error("unexpected");}});
+  assert.equal(service.get(user).status,"interrupted");
+  assert.equal(records[0].status,"interrupted");
+  assert.equal(service.get(other),null);
+});
+test("failed run preserves progress and does not fabricate completion", async () => {
+  const service = createManualEmailIntakeRunService({read:()=>[],write:()=>{},runCheck:async({onProgress})=>{
+    onProgress({phase:"processing",checked:1,proposalsCreated:1});
+    throw new Error("internal detail");
+  }});
+  service.start(user); await tick();
+  const run = service.get(user);
+  assert.equal(run.status,"failed");
+  assert.equal(run.progress.proposalsCreated,1);
+  assert.doesNotMatch(run.error,/internal detail/);
+});
