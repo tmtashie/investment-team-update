@@ -248,9 +248,27 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
   const intake = "/api/ai-email-intake/check";
   const proposalPath = "/api/ai-update-proposals";
   const confirmUnchanged = () => assert.equal(readFileSync(holdingsFile, "utf8"), baseline);
+  async function runIntake(cookie) {
+    const { value: started } = await request(intake, { method: "POST", cookie, status: 202 });
+    assert.equal(started.run.status, "running");
+    const id = started.run.id;
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const { value } = await request(intake, { cookie });
+      assert.equal(value.run.id, id);
+      if (value.run.status !== "running") {
+        assert.equal(value.run.status, "completed", JSON.stringify(value));
+        assert.ok(value.run.result, JSON.stringify(value));
+        return value.run.result;
+      }
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.fail("Manual intake did not complete");
+  }
+  await request(intake, { status: 401 });
+  await request(intake, { cookie: viewer, status: 403 });
   async function check(messageToCheck, cookie = master) {
     source = messageToCheck;
-    const { value } = await request(intake, { method: "POST", cookie });
+    const value = await runIntake(cookie);
     assert.equal(value.checked, 1, JSON.stringify(value));
     confirmUnchanged();
     return value;
@@ -399,7 +417,7 @@ test("Microsoft 365 acceptance trial through the authenticated HTTP app", async 
     const holdingsBefore = readFileSync(holdingsFile, "utf8");
     source = summit;
     async function submitSummit() {
-      const { value: intakeResult } = await request(intake, { method: "POST", cookie: master });
+      const intakeResult = await runIntake(master);
       assert.equal(intakeResult.proposalsCreated, 1, JSON.stringify(intakeResult));
       const proposal = await readProposal(intakeResult.results[0].proposalIds[0]);
       assert.equal(proposal.investmentId, "summit");
