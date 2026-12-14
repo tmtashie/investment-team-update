@@ -575,3 +575,27 @@ test("portfolio-update shortcut does not bypass independent deal or ambiguous ho
     await assert.rejects(service.analyzePotentialNewDeals(input), /normal decomposition path/);
   }
 });
+test("domain-corroborated dated quarterly report with confidential suffix stays one existing holding", async () => {
+  const body = "Cedar Robotics quarterly report. The company launched a product, signed a hospital contract, and grew recurring revenue.";
+  const service = createNewDealAnalysisService({ callModel: async () => { throw Error("must not decompose a direct report"); } });
+  for (const subject of ["Cedar Robotics | Q3 2026 Update (Confidential)", "Cedar Robotics – 2026 Q3 Report", "Cedar Robotics Q3 2026 Investor Update"]) {
+    const [item, ...rest] = await service.analyzePotentialNewDeals({
+      source: { subject, sender:"founder@cedarrobotics.example", emailBodyText:body, sourceText:body, attachments:[] },
+      investments:[{id:"cedar",company:"Cedar Robotics",entity:"Example Ventures"}]
+    });
+    assert.equal(rest.length,0);
+    assert.equal(item.result.route,"existing-investment");
+    assert.equal(item.result.matchResult.best.investmentId,"cedar");
+    assert.equal(item.source.sourceText,body);
+  }
+  for (const source of [
+    {subject:"Cedar Robotics | Q3 2026 Bridge Loan",sender:"founder@cedarrobotics.example"},
+    {subject:"Cedar Robotics | Q3 2026 Update (Confidential)",sender:"broker@example.test"},
+    {subject:"Cedar Robotics | Q3 2026 Update (Confidential)",sender:"founder@cedarrobotics.example",hasAttachments:true}
+  ]) {
+    await assert.rejects(service.analyzePotentialNewDeals({
+      source:{...source,emailBodyText:body,sourceText:body,attachments:[]},
+      investments:[{id:"cedar",company:"Cedar Robotics"}]
+    }),/must not decompose/);
+  }
+});
