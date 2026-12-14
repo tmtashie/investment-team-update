@@ -79,6 +79,7 @@ function normalizeStateEntry(entry) {
       : [],
     status: cleanString(entry && entry.status, 80) || "processed",
     error: cleanString(entry && entry.error, 1000),
+    dispositionReason: cleanString(entry && entry.dispositionReason, 1000),
     analysisAudits: Array.isArray(entry && entry.analysisAudits)
       ? entry.analysisAudits.map(normalizeAnalysisAudit)
       : []

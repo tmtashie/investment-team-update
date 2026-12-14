@@ -7625,7 +7625,8 @@ function renderAiEmailIntakeResult(result) {
     return;
   }
 
-  const rows = Array.isArray(result.results) ? result.results.slice(0, 8) : [];
+  const allRows = Array.isArray(result.results) ? result.results : [];
+  const rows = allRows.slice(0, 50);
   aiEmailIntakeResult.classList.remove("hidden");
   aiEmailIntakeResult.innerHTML = `
     <div class="update-head">
@@ -7645,7 +7646,7 @@ function renderAiEmailIntakeResult(result) {
             .map(
               (row) => `
                 <article class="digest-preview-item">
-                  <p class="highlight-value">${escapeHtml(row.subject || "No subject")}</p>
+                  <p class="highlight-value">${escapeHtml(row.subject || "Subject not available")}</p>
                   <p class="update-meta">${escapeHtml([row.sender, row.status, row.reason].filter(Boolean).join(" • "))}</p>
                 </article>
               `
@@ -7653,6 +7654,7 @@ function renderAiEmailIntakeResult(result) {
             .join("")}</div>`
         : ""
     }
+    ${allRows.length > rows.length ? `<p class="update-meta">Showing ${rows.length} of ${allRows.length} source outcomes.</p>` : ""}
     ${result.error ? `<p class="update-meta">${escapeHtml(result.error)}</p>` : ""}
   `;
 }
@@ -11443,7 +11445,7 @@ function showManualIntakeRun(run) {
     renderAiEmailIntakeResult({ ...progress, ...(run.result || {}),
       ...(run.status !== "completed" ? { error: run.error || "Intake did not complete." } : {}) });
     if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = run.status === "completed"
-      ? `Microsoft 365 check complete. ${progress.completedMessages ?? progress.checked ?? 0} eligible emails checked; ${progress.proposalsCreated || 0} proposals staged. ${progress.failed || 0} failed.`
+      ? `Microsoft 365 check complete. ${progress.checked || 0} allowed-source emails checked; ${progress.processed || 0} processed, ${progress.skipped || 0} skipped, ${progress.failed || 0} failed; ${progress.proposalsCreated || 0} proposals staged.`
       : run.error || "Intake did not complete. Review staged proposals before retrying.";
   }
   syncAiEmailIntakeControls();

@@ -696,9 +696,12 @@ function createAiEmailIntakeService({
         const key = message.internetMessageId || message.id;
         if (key) metadataSkips.set(key, {
           ...resultSkeleton(message),
+          // Routing metadata deliberately excludes subjects. Reuse only the scoped,
+          // identity-matched intake state; never fetch a skipped message body.
+          subject: cleanString(state && state.subject, 500),
           kind: "message",
           status: "skipped",
-          reason: eligibility.reason,
+          reason: [eligibility.reason, state && state.dispositionReason].filter(Boolean).join(" Prior outcome: "),
           proposalIds: state && state.proposalIds || []
         });
         return false;
@@ -779,7 +782,9 @@ function createAiEmailIntakeService({
             processedAt: analyzedAt,
             proposalIds,
             status,
-            error: status === "failed" ? reason : ""
+            error: status === "failed" ? reason : "",
+            dispositionReason: failedOpportunity && processedOpportunity
+              ? "Some opportunities failed; review the source before retrying." : reason
           });
           results.push({ ...base, status, reason, proposalIds, attachmentHashes, children: childResults });
           continue;
@@ -854,6 +859,8 @@ function createAiEmailIntakeService({
           proposalIds,
           status,
           error: status === "failed" ? reason : "",
+          dispositionReason: failedChildren.length && processedChildren.length
+            ? "Some source components failed; review the source before retrying." : reason,
           analysisAudits
         });
         results.push({ ...base, status, reason, proposalIds, attachmentHashes, children: childResults });
