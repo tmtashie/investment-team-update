@@ -1257,7 +1257,7 @@ test("a named, domain-corroborated investor report retains parent and business-l
   ].join("\n");
   const message = createMessage({
     sender: "founder@acmearc.example",
-    subject: "AcmeArc investor update",
+    subject: "AcmeArc | Q3 2026 Update (Confidential)",
     bodyContentType: "text",
     body,
     attachments: [], pdfAttachments: []
@@ -1302,7 +1302,9 @@ test("a named, domain-corroborated investor report retains parent and business-l
       source, investments, entities: entities.map((entity) => entity.name)
     })).analysis
   });
-  const result = await harness.service.checkForNewEmails({ user: { email: "reviewer@example.test" } });
+  const progress = [];
+  const result = await harness.service.checkForNewEmails({ user: { email: "reviewer@example.test" }, onProgress: value => progress.push(value) });
+  assert.deepEqual(progress.map(p => [p.totalMessages, p.completedMessages, p.proposalsCreated]), [[1,0,0],[1,1,1]]);
   assert.equal(decompositionCalls, 0);
   assert.equal(analysisCalls, 1);
   assert.equal(result.proposalsCreated, 1);

@@ -811,7 +811,9 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
     // Keep attachment-driven, ambiguous and multi-investment sources on the normal path.
     const subject = cleanString(source && source.subject, 240)
       .replace(/^(?:(?:re|fw|fwd):\s*)+/i, "");
-    const namedUpdate = subject.match(/^(.+?)\s+(?:(?:quarterly|monthly|annual)\s+)?(?:investor|shareholder|portfolio)\s+(?:update|report|letter)(?:\s*[-–—:]\s*(?:Q[1-4]\s+)?20\d{2})?$/i);
+    const reportSubject = subject.replace(/\s*\((?:strictly |highly )?confidential\)\s*$/i, "").trim();
+    const namedUpdate = reportSubject.match(/^(.+?)\s+(?:(?:quarterly|monthly|annual)\s+)?(?:investor|shareholder|portfolio)\s+(?:update|report|letter)(?:\s*[-–—:]\s*(?:Q[1-4]\s+)?20\d{2})?$/i)
+      || reportSubject.match(/^(.+?)\s*(?:[|:–—-]\s*|\s+)(?:Q[1-4]\s+20\d{2}|20\d{2}\s+Q[1-4])\s+(?:(?:investor|shareholder)\s+)?(?:update|report|letter)$/i);
     if (namedUpdate && !attachments.length && !source.filename && !source.hasAttachments && source.emailBodyText) {
       const subjectMatch = generateInvestmentMatchCandidates({
         source: { subject: namedUpdate[1], sender: source.sender },

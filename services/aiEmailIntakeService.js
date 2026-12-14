@@ -665,7 +665,7 @@ function createAiEmailIntakeService({
     return previewMessageEligibility(message, stateService.findByMessage(message), allowlist, now).status === "eligible";
   }
 
-  async function checkForNewEmails({ user, since = "", continuationCursor = "" }) {
+  async function checkForNewEmails({ user, since = "", continuationCursor = "", onProgress = () => {} }) {
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
         checked: 0,
@@ -720,6 +720,12 @@ function createAiEmailIntakeService({
       };
     }
     const results = [];
+    const reportProgress = () => onProgress({
+      phase: "processing", totalMessages: run.messages.length, completedMessages: results.length,
+      scannedMessages: run.scannedMessages, scanLimitReached: run.scanLimitReached,
+      ...summarizeCounts(results)
+    });
+    reportProgress();
 
     for (const message of run.messages) {
       const base = { ...resultSkeleton(message), kind: "message" };
@@ -866,6 +872,8 @@ function createAiEmailIntakeService({
           error: error.message || "Message intake failed."
         });
         results.push({ ...base, status: "failed", reason: error.message || "Message intake failed." });
+      } finally {
+        reportProgress();
       }
     }
 

@@ -13,6 +13,7 @@ const {
 } = require("./services/aiUpdateProposalApplyService");
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
+const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
   createAiEmailPollingService,
   verifySchedulerBearerToken
@@ -64,6 +65,7 @@ const DATA_FILE = path.join(DATA_DIR, "investments.json");
 const TASKS_FILE = path.join(DATA_DIR, "tasks.json");
 const AI_UPDATE_PROPOSALS_FILE = path.join(DATA_DIR, "ai-update-proposals.json");
 const AI_EMAIL_INTAKE_STATE_FILE = path.join(DATA_DIR, "ai-email-intake-state.json");
+const MANUAL_EMAIL_INTAKE_RUN_FILE = path.join(DATA_DIR, "manual-email-intake-run.json");
 const AI_EMAIL_POLLING_STATE_FILE = path.join(DATA_DIR, "ai-email-polling-state.json");
 const AI_EMAIL_POLLING_LOCK_FILE = path.join(DATA_DIR, "ai-email-polling.lock");
 const COMPANY_DOCUMENTS_FILE = path.join(DATA_DIR, "company-documents.json");
@@ -1555,6 +1557,19 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   saveUpload: saveAiEmailIntakeUpload,
   allowedSenders: process.env.AI_EMAIL_ALLOWED_SENDERS || "",
   allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || ""
+});
+
+// Render uses one application instance and a persistent data disk. Persist only
+// progress/counts and run ownership; source-level results stay in memory.
+const manualEmailIntakeRuns = createManualEmailIntakeRunService({
+  read: () => readJsonFile(MANUAL_EMAIL_INTAKE_RUN_FILE, []),
+  write: (value) => {
+    const temporary = MANUAL_EMAIL_INTAKE_RUN_FILE + ".tmp";
+    writeJsonFile(temporary, value);
+    fs.renameSync(temporary, MANUAL_EMAIL_INTAKE_RUN_FILE);
+  },
+  runCheck: (options) => aiEmailIntakeService.checkForNewEmails(options),
+  onError: () => console.error("Manual email intake job or status persistence failed.")
 });
 
 const aiEmailPollingService = createAiEmailPollingService({
@@ -5157,42 +5172,37 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.method === "POST" && url.pathname === "/api/ai-email-intake/check") {
+  if (url.pathname === "/api/ai-email-intake/check" && (request.method === "POST" || request.method === "GET")) {
     const user = requireEditor(request, response);
-    if (!user) {
-      return;
-    }
+    if (!user) return;
     if (!AI_EMAIL_INTAKE_ENABLED) {
-      sendJson(response, 400, {
-        error: "Microsoft 365 email intake is disabled. Set AI_EMAIL_INTAKE_ENABLED=true after configuring Microsoft Graph."
-      });
+      sendJson(response, 400, { error: "Microsoft 365 email intake is disabled." });
       return;
     }
-
     try {
-      const result = await aiEmailIntakeService.checkForNewEmails({ user });
-      const status = result.configured === false ? 400 : 200;
-      const visibleIds = new Set(filterAiUpdateProposalsForUser(
-        readAiUpdateProposals(), user, readInvestmentSnapshot()
-      ).map((proposal) => proposal.id));
-      const results = result.results.map((entry) => ({
-        ...entry,
-        proposalIds: (entry.proposalIds || []).filter((id) => visibleIds.has(id))
-      }));
-      sendJson(response, status, { ...result, results });
-      return;
+      const run = request.method === "POST" ? manualEmailIntakeRuns.start(user) : manualEmailIntakeRuns.get(user);
+      if (run && run.result) {
+        const visibleIds = new Set(filterAiUpdateProposalsForUser(
+          readAiUpdateProposals(), user, readInvestmentSnapshot()
+        ).map((proposal) => proposal.id));
+        // Return counts and filtered proposal references, but not cached message
+        // contents or identities whose permissions may have changed.
+        run.result = {
+          ...run.progress,
+          error: run.error || "",
+          folderName: microsoftGraphMailService.getSafeConfigStatus().folderName,
+          results: (run.result.results || []).map((entry) => ({
+            status: entry.status, kind: entry.kind,
+            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, reason: entry.reason } : {}),
+            proposalIds: (entry.proposalIds || []).filter(id => visibleIds.has(id))
+          }))
+        };
+      }
+      sendJson(response, request.method === "POST" ? 202 : 200, { run }, { "Cache-Control": "no-store" });
     } catch (error) {
-      sendJson(response, error.statusCode || 500, {
-        checked: 0,
-        processed: 0,
-        skipped: 0,
-        failed: 1,
-        proposalsCreated: 0,
-        error: error.message || "Microsoft 365 email intake failed.",
-        results: []
-      });
-      return;
+      sendJson(response, error.statusCode || 500, { error: error.statusCode === 409 ? error.message : "Manual intake status could not be loaded or started." });
     }
+    return;
   }
 
   if (request.method === "GET" && url.pathname === "/api/ai-email-intake/preview") {
