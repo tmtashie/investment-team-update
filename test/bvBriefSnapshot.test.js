@@ -1,0 +1,78 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { readSnapshotRows } = require("../services/bvBriefSnapshotService");
+
+test("strict saved-record reading rejects missing, malformed, non-array and duplicate IDs",()=>{
+  for(const raw of ["{","{}","[null]","[{}]",'[{"id":"x"},{"id":"x"}]']) {
+    assert.throws(()=>readSnapshotRows("fixture",()=>raw));
+  }
+  assert.throws(()=>readSnapshotRows("fixture",()=>{throw new Error("missing")}));
+  assert.deepEqual(readSnapshotRows("fixture",()=>"[]"),[]);
+});
+
+test("authenticated server brief uses saved records only, respects role and filters, and fails closed",async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),"bv-brief-"));
+  process.env.DATA_DIR=dir;
+  process.env.SESSION_SECRET="test-only-secret-not-production";
+  process.env.TEAM_USERS="editor@example.test:test-pass:editor,master@example.test:test-pass:master-editor,viewer@example.test:test-pass:dashboard-viewer";
+  process.env.AI_EMAIL_INTAKE_ENABLED="false";
+  process.env.AI_EMAIL_AUTO_MONITOR_ENABLED="false";
+  const createdAt=new Date().toISOString();
+  const inv=(id,company,entity,assetType="Private Investment",status="Approved")=>({id,company,entity,assetType,status,createdAt,reportUpdates:[]});
+  const investments=[inv("visible","Visible Company","Beaman Ventures"),inv("hidden","Restricted IRA","Lee Beaman IRA"),inv("public","Restricted public stock","Lee Beaman","Public Stock"),
+    {...inv("lee","Lee Company","Lee Beaman","Fund","funded"),reportUpdates:[{date:"2026-01-01",title:"Report"}]}];
+  const tasks=[{id:"task",company:"Visible Company",entity:"Beaman Ventures",title:"Request quarterly report",status:"Open",dueDate:"2000-01-01",createdAt},
+    {id:"hidden-task",company:"Visible Company",entity:"Beaman Ventures",sourceInvestmentId:"hidden",title:"Restricted task",status:"Open",dueDate:"2000-01-01",createdAt}];
+  const proposals=[{id:"visible-p",investmentId:"visible",status:"pending",subject:"Visible proposal",summary:"Review proposed update",createdAt,sourceDate:"2026-01-01"},
+    {id:"hidden-p",investmentId:"hidden",status:"pending",subject:"Restricted IRA proposal",summary:"Hidden details",createdAt},
+    {id:"public-p",investmentId:"public",status:"pending",subject:"Restricted public proposal",createdAt},
+    {id:"undated",investmentId:"visible",status:"pending",subject:"Undated legacy proposal"}];
+  const files={"investments.json":investments,"tasks.json":tasks,"ai-update-proposals.json":proposals};
+  for(const [name,value] of Object.entries(files)) fs.writeFileSync(path.join(dir,name),JSON.stringify(value));
+  const {server}=require("../server");
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
+  t.after(async()=>{await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true})});
+  const base="http://127.0.0.1:"+server.address().port;
+  const endpoint=base+"/api/bv-intelligence/brief";
+  async function login(email) {
+    const response=await fetch(base+"/api/session",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,password:"test-pass"})});
+    assert.equal(response.status,200);
+    return response.headers.get("set-cookie").split(";")[0];
+  }
+  const original=Object.fromEntries(Object.keys(files).map(name=>[name,fs.readFileSync(path.join(dir,name),"utf8")]));
+  const anonymous=await fetch(endpoint);
+  assert.equal(anonymous.status,401);
+  assert.match(anonymous.headers.get("cache-control"),/no-store/);
+  const viewer=await login("viewer@example.test");
+  assert.equal((await fetch(endpoint,{headers:{cookie:viewer}})).status,403);
+  const editor=await login("editor@example.test");
+  const response=await fetch(endpoint,{headers:{cookie:editor}});
+  assert.equal(response.status,200);
+  assert.match(response.headers.get("cache-control"),/private, no-store/);
+  const body=await response.json();
+  assert.equal(body.source,"saved-records");
+  assert.equal(body.brief.ready,true);
+  assert.equal(body.brief.coverageSummary.count,2);
+  assert.equal(body.brief.taskSummary.open,1);
+  assert.equal(body.brief.proposalSummary.newPending.count,1);
+  assert.equal(body.brief.proposalSummary.backlog.count,1);
+  assert.doesNotMatch(JSON.stringify(body),/Restricted IRA|Restricted public|Restricted task|Hidden details/);
+  assert.match(body.text,/no reminder synchronization, email check, or delivery was triggered/);
+  const master=await login("master@example.test");
+  const masterBody=await (await fetch(endpoint,{headers:{cookie:master}})).json();
+  assert.equal(masterBody.brief.proposalSummary.newPending.count,3);
+  // Signed but stale elevated role: reject when configured role does not match.
+  const encoded=Buffer.from(JSON.stringify({email:"editor@example.test",role:"master-editor",expiresAt:Date.now()+60000})).toString("base64url");
+  const sig=crypto.createHmac("sha256",process.env.SESSION_SECRET).update(encoded).digest("base64url");
+  assert.equal((await fetch(endpoint,{headers:{cookie:"investment_team_session="+encoded+"."+sig}})).status,403);
+  for(const [name,raw] of Object.entries(original)) assert.equal(fs.readFileSync(path.join(dir,name),"utf8"),raw);
+  fs.writeFileSync(path.join(dir,"tasks.json"),"{ invalid");
+  const failed=await fetch(endpoint,{headers:{cookie:editor}});
+  assert.equal(failed.status,503);
+  assert.equal((await failed.json()).brief,undefined);
+  assert.equal(fs.readFileSync(path.join(dir,"tasks.json"),"utf8"),"{ invalid");
+});
