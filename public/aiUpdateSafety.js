@@ -284,6 +284,96 @@
       untrackedGaps:gaps.filter(row=>!row.hasReportTask).length};
   }
 
+  // One deterministic, bounded internal briefing model. Input arrays must
+  // already be scoped to the current authorized account. Null means unavailable,
+  // not zero; no mailbox read, model call, external delivery, or state mutation.
+  function buildBvConsolidatedBrief({proposals=null,coverage=null,followUp=null,intakeConfig={},intakeRun=undefined} = {}, now = new Date()) {
+    const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
+    const clean = (value, max=220) => typeof value === "string" ? value.replace(/\s+/g," ").trim().slice(0,max) : "";
+    const brief = Array.isArray(proposals) ? buildBvDailyBrief(proposals,now) : null;
+    const proposalRow = item => ({
+      company:clean(item.investment?.company || item.dealData?.companyName?.value || item.opportunityName) || "Unmatched investment",
+      entity:clean(item.investment?.entity || item.proposedEntity || item.entityId) || "Entity not identified",
+      type:item.proposalType === "new-deal" ? (item.matchResult?.status === "ambiguous" ? "Ambiguous review" : "Potential new deal") : "Existing investment update",
+      subject:clean(item.subject) || "No subject",
+      sourceDate:reportCalendarDate(item.sourceDate),
+      summary:clean(formatAiUpdateProposalSummary(item),360) || "No summary recorded"
+    });
+    const group = (items,limit) => ({count:items.length,items:items.slice(0,limit).map(proposalRow),omitted:Math.max(0,items.length-limit)});
+    const proposalSummary = brief ? {
+      newPending:group(brief.newPending,6),backlog:group(brief.backlog,4),
+      approved:group(brief.approved,6),dismissed:brief.dismissedCount
+    } : null;
+    const coverageSummary = coverage?.day === day && Array.isArray(coverage.rows) ? {
+      count:coverage.rows.length,recent:coverage.recent,older:coverage.older,missing:coverage.missing,
+      byEntity:["Beaman Ventures","Lee Beaman"].map(entity=>{
+        const rows=coverage.rows.filter(row=>row.entity===entity);
+        return {entity,count:rows.length,recent:rows.filter(row=>row.coverage==="recent").length,
+          older:rows.filter(row=>row.coverage==="older").length,missing:rows.filter(row=>row.coverage==="missing").length};
+      })
+    } : null;
+    let taskSummary=null;
+    if (coverageSummary && followUp?.day===day && Array.isArray(followUp.actions) && Array.isArray(followUp.gaps)) {
+      const attention=followUp.actions.filter(task=>["overdue","today"].includes(task.timing)||task.status==="Blocked");
+      const gaps=followUp.gaps.filter(row=>!row.hasReportTask);
+      taskSummary={open:followUp.actions.length,overdue:followUp.overdue,today:followUp.today,blocked:followUp.blocked,
+        attentionCount:attention.length,attention:attention.slice(0,10).map(task=>({
+          company:clean(task.company),entity:clean(task.entity),title:clean(task.title),status:clean(task.status),
+          timing:task.timing,dueDate:task.dueDate,assignee:clean(task.assignee)||"Unassigned",priority:clean(task.priority)
+        })),attentionOmitted:Math.max(0,attention.length-10),gapCount:followUp.gaps.length,
+        untrackedGaps:gaps.length,gapExamples:gaps.slice(0,5).map(row=>({company:clean(row.company),entity:clean(row.entity),date:row.date,coverage:row.coverage,status:row.status}))};
+    }
+    const intake=buildBvIntelligenceStatus(intakeConfig,intakeRun);
+    return {day,proposalSummary,coverageSummary,taskSummary,intake,
+      ready:Boolean(day&&proposalSummary&&coverageSummary&&taskSummary)};
+  }
+
+  function formatBvConsolidatedBriefText(brief) {
+    const lines=["BV INTELLIGENCE — INTERNAL DAILY BRIEF", (brief.day || "Date unavailable") + " (Central time)",
+      "Internal review only. Pending claims are unapproved; approval is a recorded decision, not independent verification.",
+      "No email has been sent. Portfolio and mailbox coverage are limited to recorded sources and authorized views."];
+    const intake=brief.intake||{};
+    lines.push("", "INTAKE STATUS", [intake.mode,intake.scope,intake.kind,intake.status,intake.timestamp].filter(Boolean).join(" • "));
+    if(intake.recorded) lines.push("Checked "+(intake.counts.checked??"unknown")+"; processed "+(intake.counts.processed??"unknown")+"; skipped "+(intake.counts.skipped??"unknown")+"; failed "+(intake.counts.failed??"unknown")+"; proposals staged "+(intake.counts.proposalsCreated??"unknown")+".");
+    if(intake.scanLimitReached) lines.push("Scan limit reached; older messages may remain.");
+    if(intake.kind==="Single-source recovery") lines.push("Only one selected source was recovered, not the full inbox.");
+    const tasks=brief.taskSummary;
+    lines.push("", "TASKS REQUIRING ATTENTION");
+    if(!tasks) lines.push("Unavailable until current portfolio and task records load.");
+    else {
+      lines.push(tasks.open+" open linked tasks; "+tasks.overdue+" overdue; "+tasks.today+" due today; "+tasks.blocked+" blocked.");
+      for(const item of tasks.attention) lines.push("- "+item.title+" — "+item.company+" / "+item.entity+" | "+item.status+" | "+(item.dueDate||"No valid due date")+" | "+item.assignee);
+      if(tasks.attentionOmitted) lines.push("+"+tasks.attentionOmitted+" more attention tasks in the follow-up panel.");
+    }
+    lines.push("", "INVESTMENT REVIEW");
+    const p=brief.proposalSummary;
+    if(!p) lines.push("Proposal queue unavailable.");
+    else {
+      for(const [title,group] of [["Newly staged today (pending)",p.newPending],["Earlier pending proposals",p.backlog],["Approved today (recorded decisions)",p.approved]]) {
+        lines.push(title+" ("+group.count+")");
+        for(const item of group.items) lines.push("- "+item.company+" / "+item.entity+" | "+item.type+" | Source "+(item.sourceDate||"date unknown")+" | "+item.subject+" — "+item.summary);
+        if(group.omitted) lines.push("+"+group.omitted+" more in the full inbox/history.");
+      }
+      lines.push(p.dismissed+" dismissed today.");
+    }
+    lines.push("", "RECORDED PRIVATE PORTFOLIO COVERAGE");
+    const c=brief.coverageSummary;
+    if(!c) lines.push("Portfolio coverage unavailable.");
+    else {
+      lines.push(c.count+" positions: "+c.recent+" within 90 days, "+c.older+" older, "+c.missing+" missing dated reports.");
+      for(const row of c.byEntity) lines.push("- "+row.entity+": "+row.count+" positions; "+row.recent+" recent; "+row.older+" older; "+row.missing+" missing.");
+      lines.push("Approved status does not confirm funding. Missing dates are not evidence of no activity; 90 days is a review aid.");
+    }
+    if(tasks) {
+      lines.push("", "REPORTING GAP REVIEW");
+      lines.push(tasks.gapCount+" recorded gaps; "+tasks.untrackedGaps+" without an open linked task with an explicitly report-related title.");
+      for(const row of tasks.gapExamples) lines.push("- "+row.company+" / "+row.entity+": "+(row.date?"Last recorded "+row.date:"No dated report recorded")+(row.status==="Approved"?" (funding not inferred)":""));
+      if(tasks.untrackedGaps>tasks.gapExamples.length) lines.push("See all gaps in the portfolio follow-up panel.");
+      lines.push("Examples are sorted by recorded report age, not investment urgency; verify before outreach.");
+    }
+    return lines.join("\n");
+  }
+
   function selectAiUpdateInboxProposals(proposals, showHistory = false) {
     const reviewed = new Set(["approved", "rejected", "superseded"]);
     return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
@@ -570,6 +660,8 @@
     buildBvDailyBrief,
     buildBvPortfolioCoverage,
     buildBvFollowUpQueue,
+    buildBvConsolidatedBrief,
+    formatBvConsolidatedBriefText,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,
