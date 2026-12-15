@@ -7827,7 +7827,7 @@ function resetBvServerBrief() {
   if (bvServerBriefPanel) bvServerBriefPanel.open = false;
   if (bvServerBriefButton) bvServerBriefButton.disabled = false;
   if (bvServerBriefMessage) bvServerBriefMessage.textContent = "";
-  if (bvServerBriefContent) bvServerBriefContent.replaceChildren();
+  if (bvServerBriefContent) bvServerBriefContent.textContent = "";
 }
 
 addListener(bvServerBriefButton, "click", async () => {
@@ -7836,7 +7836,7 @@ addListener(bvServerBriefButton, "click", async () => {
   const generation = ++bvServerBriefGeneration;
   const isCurrent = () => generation === bvServerBriefGeneration && scope === bvTaskScopeKey();
   bvServerBriefButton.disabled = true;
-  bvServerBriefContent.replaceChildren();
+  bvServerBriefContent.textContent = "";
   bvServerBriefMessage.textContent = "Generating saved-record snapshot...";
   try {
     const snapshot = await fetchJson("/api/bv-intelligence/brief");
