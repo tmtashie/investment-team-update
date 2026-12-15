@@ -78,3 +78,18 @@ test("browser reconnect polls without POST and refreshes proposals after complet
   assert.equal(context.manualIntakeRunning,false);
   assert.match(context.aiUpdateInboxMessage.textContent,/check complete/);
 });
+
+test("one recovery runs in background and overlapping distinct requests are rejected", async () => {
+  let captured, finish;
+  const service=createManualEmailIntakeRunService({read:()=>[],write:()=>{},runCheck:({recoveryGraphMessageId})=>{
+    captured=recoveryGraphMessageId; return new Promise(resolve=>{finish=resolve;});
+  }});
+  const started=service.start(user,{recoveryGraphMessageId:"preserved-source"});
+  assert.equal(started.status,"running");
+  assert.equal(service.start(user,{recoveryGraphMessageId:"preserved-source"}).id,started.id);
+  assert.throws(()=>service.start(user,{recoveryGraphMessageId:"other-source"}),{statusCode:409});
+  assert.throws(()=>service.start(user),{statusCode:409});
+  await tick(); assert.equal(captured,"preserved-source");
+  finish({checked:1,processed:1,proposalsCreated:1}); await tick();
+  assert.equal(service.get(user).status,"completed");
+});
