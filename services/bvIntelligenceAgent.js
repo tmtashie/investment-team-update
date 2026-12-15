@@ -36,7 +36,7 @@ function isFinanceReviewCandidate(source = {}) {
   const body = String(source.emailBodyText || "").trim();
   if (!body || body.length > 12000 || /\b(?:forwarded message|original message)\b|^\s*(?:from|sent):/im.test(body)) return false;
   // Never shortcut a source that might introduce another investment.
-  if (/\b(?:new (?:deal|investment|opportunit\w*|venture)|invest(?:ing|ment)? in|introduc\w*|third[- ]party|another company|co[- ]investment|pitch deck|multiple opportunities)\b/i.test(body)) return false;
+  if (/\b(?:new (?:deal|investment|opportunit\w*|venture)|invest(?:ing|ment)? in|third[- ]party|another company|co[- ]investment|pitch deck|multiple opportunities)\b/i.test(body)) return false;
   // This weaker signal is only a second-pass analysis candidate. It cannot
   // establish a fact, a change, a match, or a proposal by itself.
   return /\b(?:line of credit|credit line|credit facility|loc|loan|promissory note|convertible note|outstanding debt|note maturity|extension agreement)\b/i.test(body);
@@ -45,6 +45,7 @@ function isFinanceReviewCandidate(source = {}) {
 function isMaterialPortfolioCorrespondence(source = {}) {
   if (!isFinanceReviewCandidate(source)) return false;
   const body = String(source.emailBodyText || "").trim();
+  if (/\bintroduc\w*\b/i.test(body)) return false;
   const finance = /\b(?:line of credit|loc|credit (?:line|facility)|(?:bridge |term |senior |secured )?loan|promissory note|outstanding debt|note maturity)\b/i;
   const event = /\b(?:extend(?:ed|ing)?|extension|renew(?:ed|al|ing)?|matur(?:e[ds]?|ity|ing)|due|expir(?:e[ds]?|ation|ing)|draw(?:n|ing)?|drawdown|now outstanding|increas\w*|reduc\w*|repay\w*|repaid|payment|interest rate|paid|funded|approved|signed|executed|amend\w*|default\w*|covenant\w*)\b|\$\s*\d|\b\d+(?:\.\d+)?\s*%/i;
   const sentences = body.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
