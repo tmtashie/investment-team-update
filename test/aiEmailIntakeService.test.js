@@ -61,6 +61,8 @@ function createMessage(overrides = {}) {
 
 function createHarness({
   messages = [createMessage()],
+  initialState = [],
+  hasAnySourceProposal = () => false,
   analysisFactory,
   analyzePotentialNewDeal,
   analyzePotentialNewDeals,
@@ -80,7 +82,7 @@ function createHarness({
   const finalizeCalls = [];
   const safetyCalls = [];
   const uploads = [];
-  const { service: stateService, getStored } = createMemoryStateService();
+  const { service: stateService, getStored } = createMemoryStateService(initialState);
   const graphMailService = {
     isConfigured: () => true,
     fetchIntakeMessages: async () => ({
@@ -155,6 +157,7 @@ function createHarness({
     },
     saveAiUpdateProposal: saveProposal,
     sourceProposalSnapshot: sourceProposalSnapshot || (() => []),
+    hasAnySourceProposal,
     reconcilePendingSourceOpportunities: reconcilePendingSourceOpportunities || (({ canonicalEntries }) => ({
       proposals: canonicalEntries.map((proposal) => saveProposal(proposal)),
       supersededProposals: []
@@ -1383,4 +1386,40 @@ test("manual preview and intake supply a scope predicate that excludes unrelated
   assert.equal(result.proposalsCreated,0);
   assert.match(result.results[0].reason,/Introduction\/scheduling reply/);
   assert.equal(harness.savedProposals.length,0);
+});
+
+test("skipped source recovery stages only a new pending proposal and cannot be repeated", async () => {
+  const message = createMessage();
+  const prior = { graphMessageId:message.id, internetMessageId:message.internetMessageId, sender:message.sender, subject:message.subject, status:"skipped", processedAt:"2026-08-28T12:05:00Z" };
+  const harness = createHarness({messages:[],exactMessage:message,initialState:[prior],allowedSenders:message.sender,
+    analyzePotentialNewDeals:async ({source})=>[{opportunity:{name:"Healing Innovations",opportunityId:"healing-update",attachmentIds:[]},source,result:{route:"existing-investment"}}]});
+  const request={user:{role:"master-editor",email:"master@example.test"},graphMessageId:message.id,recoverSkipped:true};
+  const result=await harness.service.reanalyzeMessage(request);
+  assert.equal(result.proposalsCreated,1);
+  assert.equal(harness.savedProposals[0].status,"pending");
+  assert.equal(harness.getStored()[0].status,"processed");
+  await assert.rejects(harness.service.reanalyzeMessage(request),{statusCode:409});
+  assert.equal(harness.savedProposals.length,1);
+});
+
+test("skipped recovery remains terminal and records rationale if no investment evidence is found", async () => {
+  const message=createMessage({subject:"Re: Introduction – Person A & Person B",bodyContentType:"text",body:"Thanks for the intro. Great to connect. Would you have availability to connect on Tuesday?"});
+  const harness=createHarness({messages:[],exactMessage:message,initialState:[{graphMessageId:message.id,internetMessageId:message.internetMessageId,sender:message.sender,subject:message.subject,status:"skipped"}],allowedSenders:message.sender,
+    analyzePotentialNewDeals:async()=>{throw Error("Routine correspondence should not call the model");}});
+  const result=await harness.service.reanalyzeMessage({user:{role:"master-editor"},graphMessageId:message.id,recoverSkipped:true});
+  assert.equal(result.status,"skipped");
+  assert.equal(result.proposalsCreated,0);
+  assert.match(harness.getStored()[0].dispositionReason,/Introduction\/scheduling reply/);
+  assert.equal(harness.getStored()[0].status,"skipped");
+});
+test("skipped recovery refuses an unprivileged editor, an existing proposal, unknown source or mismatched identity", async () => {
+  const message=createMessage();
+  const state={graphMessageId:message.id,internetMessageId:message.internetMessageId,sender:message.sender,status:"skipped"};
+  const request={user:{role:"master-editor"},graphMessageId:message.id,recoverSkipped:true};
+  const create=(overrides={})=>createHarness({messages:[],exactMessage:message,initialState:[state],allowedSenders:message.sender, ...overrides});
+  await assert.rejects(create().service.reanalyzeMessage({...request,user:{role:"editor"}}),{statusCode:403});
+  await assert.rejects(create({hasAnySourceProposal:()=>true}).service.reanalyzeMessage(request),{statusCode:409});
+  await assert.rejects(create({initialState:[]}).service.reanalyzeMessage(request),{statusCode:409});
+  await assert.rejects(create({exactMessage:{...message,internetMessageId:"different"}}).service.reanalyzeMessage(request),{statusCode:409});
+  await assert.rejects(create({initialState:[{...state,proposalIds:["old-proposal"]}]}).service.reanalyzeMessage(request),{statusCode:409});
 });
