@@ -219,6 +219,35 @@
     return {day, newPending:sortNewest(newPending,"createdAt"), backlog:sortNewest(backlog,"createdAt"), approved:sortNewest(approved,"reviewedAt"), dismissedCount};
   }
 
+  // Coverage is about recorded dated reports, not real-time mailbox coverage.
+  // Only explicitly funded/active private positions in the two target entities.
+  function buildBvPortfolioCoverage(records, now = new Date()) {
+    const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
+    const entities = new Set(["Beaman Ventures","Lee Beaman"]);
+    const types = new Set(["Private Investment","Private Stock","Fund"]);
+    const statuses = new Set(["Funded","Active","Partially Realized"]);
+    const grouped = new Map();
+    for (const record of Array.isArray(records) ? records : []) {
+      const latest = record?.latest;
+      if (!latest || !entities.has(latest.entity) || !types.has(latest.assetType) ||
+          !statuses.has(latest.status) || latest.isWatchlistOnly || !String(latest.company || "").trim()) continue;
+      const company = String(latest.company).trim();
+      const key = latest.entity + "|" + company.toLowerCase();
+      const dates = (Array.isArray(record.reportUpdates) ? record.reportUpdates : [])
+        .filter(report => report && (!report.entity || report.entity === latest.entity))
+        .map(report => reportCalendarDate(report.date))
+        .filter(date => day && date && date <= day).sort();
+      const date = dates[dates.length - 1] || "";
+      const existing = grouped.get(key);
+      if (!existing || date > existing.date) grouped.set(key,{company,entity:latest.entity,date});
+    }
+    const rows = [...grouped.values()].map(row => {
+      const ageDays = row.date ? Math.round((Date.parse(day+"T00:00:00Z") - Date.parse(row.date+"T00:00:00Z"))/86400000) : null;
+      return {...row,ageDays,coverage:ageDays === null ? "missing" : ageDays > 90 ? "older" : "recent"};
+    }).sort((a,b) => (a.date || "").localeCompare(b.date || "") || a.company.localeCompare(b.company) || a.entity.localeCompare(b.entity));
+    return {day,rows,recent:rows.filter(row=>row.coverage==="recent").length,older:rows.filter(row=>row.coverage==="older").length,missing:rows.filter(row=>row.coverage==="missing").length};
+  }
+
   function selectAiUpdateInboxProposals(proposals, showHistory = false) {
     const reviewed = new Set(["approved", "rejected", "superseded"]);
     return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
@@ -503,6 +532,7 @@
     selectAiUpdateInboxProposals,
     buildBvIntelligenceStatus,
     buildBvDailyBrief,
+    buildBvPortfolioCoverage,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,
