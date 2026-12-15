@@ -248,6 +248,42 @@
     return {day,rows,recent:rows.filter(row=>row.coverage==="recent").length,older:rows.filter(row=>row.coverage==="older").length,missing:rows.filter(row=>row.coverage==="missing").length};
   }
 
+  function buildBvFollowUpQueue(coverage, tasks, now = new Date()) {
+    const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
+    const key = (company, entity) => String(entity || "").trim().toLowerCase() + "|" +
+      String(company || "").trim().toLowerCase().replace(/\s+/g, " ");
+    const positions = new Map((Array.isArray(coverage?.rows) ? coverage.rows : []).map(row => [key(row.company,row.entity),row]));
+    const openStatuses = new Set(["Open","In progress","Blocked"]);
+    const seen = new Set();
+    const tracked = new Set();
+    const actions = [];
+    for (const task of Array.isArray(tasks) ? tasks : []) {
+      if (!task || !task.id || seen.has(task.id) || !openStatuses.has(task.status)) continue;
+      const positionKey = key(task.company,task.entity);
+      const position = positions.get(positionKey);
+      if (!position) continue;
+      seen.add(task.id);
+      const dueDate = reportCalendarDate(task.dueDate);
+      const timing = !day || !dueDate ? "undated" : dueDate < day ? "overdue" : dueDate === day ? "today" : "upcoming";
+      const title = String(task.title || "").trim();
+      if (/\b(?:report(?:s|ing)?|investor update|quarterly update|financial statements)\b/i.test(title)) tracked.add(positionKey);
+      actions.push({id:String(task.id),company:position.company,entity:position.entity,title:title || "(Untitled task)",
+        status:task.status,priority:String(task.priority || ""),assignee:String(task.assignee || ""),dueDate,timing});
+    }
+    const rank = {overdue:0,today:1,upcoming:2,undated:3};
+    const priorityRank = {High:0,Medium:1,Low:2};
+    actions.sort((a,b)=>rank[a.timing]-rank[b.timing] || (a.dueDate || "").localeCompare(b.dueDate || "") ||
+      (priorityRank[a.priority] ?? 3)-(priorityRank[b.priority] ?? 3) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+    const gaps = [...positions.values()].filter(row=>["missing","older"].includes(row.coverage)).map(row=>({
+      company:row.company,entity:row.entity,status:row.status,date:row.date,coverage:row.coverage,
+      hasReportTask:tracked.has(key(row.company,row.entity))
+    }));
+    return {day,actions,gaps,overdue:actions.filter(row=>row.timing==="overdue").length,
+      today:actions.filter(row=>row.timing==="today").length,
+      blocked:actions.filter(row=>row.status==="Blocked").length,
+      untrackedGaps:gaps.filter(row=>!row.hasReportTask).length};
+  }
+
   function selectAiUpdateInboxProposals(proposals, showHistory = false) {
     const reviewed = new Set(["approved", "rejected", "superseded"]);
     return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
@@ -533,6 +569,7 @@
     buildBvIntelligenceStatus,
     buildBvDailyBrief,
     buildBvPortfolioCoverage,
+    buildBvFollowUpQueue,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,
