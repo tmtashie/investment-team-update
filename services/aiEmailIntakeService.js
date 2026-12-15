@@ -1023,6 +1023,7 @@ function createAiEmailIntakeService({
       }
       return entry;
     }
+    if (!senderAllowlist.length && !domainAllowlist.length) throw reject("An explicit intake allowlist is required.", 403);
     const entry = eligible();
     if (!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById !== "function") {
       throw reject("Microsoft 365 source inspection is not configured.", 400);
