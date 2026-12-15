@@ -1,6 +1,6 @@
 const { generateInvestmentMatchCandidates } = require("./investmentMatchService");
 const crypto = require("crypto");
-const { evaluateEmailRelevance } = require("./bvIntelligenceAgent");
+const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -41,6 +41,30 @@ function normalizeEmailBody(message) {
     ? htmlToText(rawBody)
     : rawBody;
   return stripQuotedEmailText(text || cleanString(message && message.bodyPreview, 2000));
+}
+
+// A fixed-vocabulary diagnostic, not model output or a source excerpt. It is
+// returned only to the existing master-editor exact-source recovery flow.
+function describeSkippedSourceRouting({ message = {}, bodyText = "", investments = [], houseDomains = [] } = {}) {
+  const source = {
+    subject: message.subject, sender: message.sender, sourceText: bodyText,
+    emailBodyText: bodyText,
+    hasAttachments: Boolean(message.hasAttachments ||
+      ["attachments", "pdfAttachments", "unresolvedAttachments", "skippedAttachments"].some(key => Array.isArray(message[key]) && message[key].length))
+  };
+  const match = generateInvestmentMatchCandidates({ source, investments, houseDomains });
+  const raw = cleanString(message.body, 60000);
+  const plain = message.bodyContentType === "html" || /<\/?[a-z][\s\S]*>/i.test(raw) ? htmlToText(raw) : raw;
+  const finance = /\b(?:line of credit|credit line|credit facility|loc|loan|note|debt|extension|maturity|amendment|repay\w*)\b/i;
+  return [
+    "Routing diagnostic:",
+    "current body " + (bodyText ? (bodyText.length < 80 ? "short" : "present") : "empty"),
+    "quoted text removed " + (plain && stripQuotedEmailText(plain) !== plain ? "yes" : "no"),
+    "finance terms in current body " + (finance.test(bodyText) ? "yes" : "no"),
+    "attachments " + (source.hasAttachments ? "present" : "none"),
+    "holding match " + (["existing-confident","existing-possible","ambiguous","no-match"].includes(match.status) ? match.status : "unknown"),
+    "narrow finance route " + (isMaterialPortfolioCorrespondence(source) ? "eligible for matching" : "not eligible")
+  ].join(" • ");
 }
 
 function isMeaningfulBody(text) {
@@ -1023,7 +1047,8 @@ function createAiEmailIntakeService({
         throw Object.assign(new Error("Source state changed during recovery."), { statusCode: 409 });
       }
       if (!processed.proposals.length) {
-        const reason = processed.children.map(child => child.reason).filter(Boolean).join("; ") || "No safely actionable investment information found on recovery.";
+        const outcome = processed.children.map(child => child.reason).filter(Boolean).join("; ") || "No safely actionable investment information found on recovery.";
+        const reason = outcome + " " + describeSkippedSourceRouting({ message, bodyText, investments, houseDomains });
         stateService.upsertEntry({ ...current, processedAt: analyzedAt, dispositionReason: reason, attachmentHashes: processed.attachmentHashes, attachments: processed.documents, analysisAudits: processed.children.map(child => child.audit).filter(Boolean) });
         return { ...resultSkeleton(message), status: "skipped", reason, proposalsCreated: 0, proposalIds: [], children: processed.children };
       }
@@ -1091,6 +1116,7 @@ function createAiEmailIntakeService({
 module.exports = {
   attachmentHash,
   buildSkippedAnalysisAudit,
+  describeSkippedSourceRouting,
   createAiEmailIntakeService,
   getDeterministicEvidenceTypes,
   hasAutomatedExplicitInvestmentMatch,
