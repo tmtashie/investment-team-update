@@ -49,3 +49,26 @@ test("empty, missing or unrelated input never fabricates tasks or gaps",()=>{
   assert.equal(result.actions.length,0);
   assert.equal(result.gaps.length,2);
 });
+
+test("drafting from a gap populates existing form only; does not submit or replace another draft",()=>{
+  const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+  const app=fs.readFileSync(path.join(__dirname,"../public/app.js"),"utf8");
+  const block=app.slice(app.indexOf("function openBvTaskDraft("),app.indexOf('addListener(bvFollowUpContent,"click"'));
+  const elements=Object.fromEntries(["title","company","entity","description","assignee","dueDate","category"].map(name=>[name,{value:""}]));
+  const context={currentUser:{email:"editor@example.test"},canEditWorkspace:()=>true,
+    taskForm:{elements},editingTaskId:{value:""},taskMessage:{textContent:""},
+    bvTaskDraftScope:"",bvTaskScopeKey:()=>"current-editor",cancelTaskEditButton:{textContent:"",classList:{remove:()=>{}}},
+    showWorkspaceView:(view)=>assert.equal(view,"tasks"),resetTaskForm:()=>{},window:{scrollTo:()=>{}},
+    fetchJson:()=>assert.fail("draft must not call a write API")};
+  vm.createContext(context);vm.runInContext(block,context);
+  context.openBvTaskDraft({title:"Review report coverage",company:"Example",entity:"Lee Beaman",description:"Verify latest update"});
+  assert.equal(elements.title.value,"Review report coverage");
+  assert.equal(elements.entity.value,"Lee Beaman");
+  assert.equal(elements.dueDate.value,"");
+  assert.equal(elements.assignee.value,"");
+  assert.equal(context.cancelTaskEditButton.textContent,"Discard draft");
+  assert.match(context.taskMessage.textContent,/Draft only/);
+  context.openBvTaskDraft({title:"Another draft"});
+  assert.equal(elements.title.value,"Review report coverage");
+  assert.match(context.taskMessage.textContent,/Finish or clear/);
+});
