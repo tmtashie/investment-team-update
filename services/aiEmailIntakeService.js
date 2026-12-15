@@ -1006,6 +1006,70 @@ function createAiEmailIntakeService({
     };
   }
 
+  // Explicit master-editor inspection of a preserved skipped source. Read only:
+  // no analysis call, proposal creation, state reservation, or attachment writes.
+  async function inspectSkippedSource({ user, graphMessageId } = {}) {
+    const reject = (message, statusCode) => Object.assign(new Error(message), { statusCode });
+    if (user?.role !== "master-editor") throw reject("Master Editor access is required.", 403);
+    if (typeof graphMessageId !== "string" || !graphMessageId.trim() || graphMessageId.length > 500) {
+      throw reject("A valid preserved source ID is required.", 400);
+    }
+    function eligible() {
+      const entry = stateService.findByMessage({ id: graphMessageId });
+      if (!entry || entry.graphMessageId !== graphMessageId || !entry.internetMessageId ||
+          entry.status !== "skipped" || (entry.proposalIds || []).length ||
+          !senderAllowed(entry.sender, senderAllowlist, domainAllowlist) || hasAnySourceProposal(entry)) {
+        throw reject("Only a preserved, allowed, skipped source without prior proposals may be inspected.", 409);
+      }
+      return entry;
+    }
+    const entry = eligible();
+    if (!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById !== "function") {
+      throw reject("Microsoft 365 source inspection is not configured.", 400);
+    }
+    const message = await graphMailService.fetchIntakeMessageById(graphMessageId, {
+      expectedInternetMessageId: entry.internetMessageId,
+      selectMessage: candidate => senderAllowed(candidate.sender, senderAllowlist, domainAllowlist) &&
+        candidate.sender.toLowerCase() === entry.sender.toLowerCase()
+    });
+    if (message.id !== graphMessageId || message.internetMessageId !== entry.internetMessageId ||
+        !senderAllowed(message.sender, senderAllowlist, domainAllowlist) ||
+        message.sender.toLowerCase() !== entry.sender.toLowerCase()) {
+      throw reject("Fetched source does not match the preserved skipped message.", 409);
+    }
+    const bodyText = normalizeEmailBody(message);
+    const prepared = await prepareNewDealSource(message, bodyText);
+    const current = eligible();
+    if (current.internetMessageId !== entry.internetMessageId || current.processedAt !== entry.processedAt) {
+      throw reject("Source state changed during inspection.", 409);
+    }
+    const excerpt = (value, limit) => {
+      const text = typeof value === "string" ? value : "";
+      return { text: text.slice(0, limit), characters: text.length, truncated: text.length > limit };
+    };
+    let budget = 24000;
+    const attachments = (message.pdfAttachments || []).map(attachment => {
+      const extraction = prepared.pdfExtractions.get(attachment.id || attachment.name);
+      const preview = excerpt(extraction?.error ? "" : extraction?.combinedText, Math.min(12000, budget));
+      budget -= preview.text.length;
+      return { name: cleanString(attachment.name, 500), status: extraction?.error || !preview.characters ? "No extracted text" : "Extracted", ...preview };
+    });
+    const unresolved = (message.unresolvedAttachments || []).map(attachment => ({
+      name: cleanString(attachment.name, 500), status: "Not parsed"
+    }));
+    const notParsed = (message.attachments || []).filter(attachment => !attachment.isPdf).map(attachment => ({
+      name: cleanString(attachment.name, 500), status: "Not parsed"
+    }));
+    const audits = (current.analysisAudits || []).slice(-4).map(audit => ({
+      warnings: (audit.warnings || []).slice(0,8).map(warning => cleanString(warning,500)),
+      skipReason: cleanString(audit.skipReason,1000),
+      matchReason: cleanString(audit.matchReason,1000),
+      analyzedAt: cleanString(audit.analyzedAt,80)
+    }));
+    return { subject: cleanString(message.subject,500), receivedDateTime: cleanString(message.receivedDateTime,80),
+      body: excerpt(bodyText,12000), attachments: [...attachments,...notParsed,...unresolved], audits };
+  }
+
   async function reanalyzeMessage({ user, graphMessageId, expectedInternetMessageId = "", recoverSkipped = false }) {
     let recoveryState = null;
     function ensureRecoveryEligible() {
@@ -1128,6 +1192,7 @@ function createAiEmailIntakeService({
     isMeaningfulBody,
     normalizeEmailBody,
     previewEmails,
+    inspectSkippedSource,
     reanalyzeMessage
   };
 }
