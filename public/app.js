@@ -11621,8 +11621,6 @@ async function inspectSkippedSourceClick(event) {
   }
 }
 
-addListener(aiEmailIntakeResult, "click", inspectSkippedSourceClick);
-addListener(aiEmailIntakePreviewResult, "click", inspectSkippedSourceClick);
 
 async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
   if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
@@ -11690,6 +11688,9 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
 }
 
 addListener(checkAiEmailIntakeButton, "click", () => monitorManualIntake({ start: true }));
+addListener(aiEmailIntakeResult, "click", inspectSkippedSourceClick);
+addListener(aiEmailIntakePreviewResult, "click", inspectSkippedSourceClick);
+
 addListener(aiEmailIntakeResult, "click", event => {
   const button = event.target.closest("[data-recover-skipped-id]");
   if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling) return;
