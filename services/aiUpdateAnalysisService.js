@@ -696,6 +696,58 @@ function materialEvidenceDirectlySupportsClaim(segment, item) {
   return materialEvidenceHasClaimContext(segment, item) && materialEvidenceHasClaimTokens(segment, item);
 }
 
+// A narrow, source-backed contractual deadline detector. This is a report of
+// what the document says, not a determination of execution or enforceability.
+// Require an operative extension and a locally tied, complete calendar date;
+// do not infer a deadline from unrelated dates or proposed/draft wording.
+function inferRepurchaseDeadlineDevelopments(sourceText, pages = []) {
+  const corpus = Array.isArray(pages) && pages.length
+    ? pages : [{ pageNumber: "", text: sourceText }];
+  const normalized = corpus.map(page => ({
+    pageNumber: page.pageNumber || "",
+    text: asString(page.text, MAX_SOURCE_TEXT_LENGTH).replace(/\s+/g, " ")
+  }));
+  const disqualifying = /\b(?:draft|proposed|for discussion only|subject to (?:execution|approval|signature|agreement)|not (?:yet )?(?:executed|binding|effective|approved)|would extend|may extend|if executed|if approved)\b/i;
+  if (normalized.some(page => disqualifying.test(page.text))) return [];
+  const dates = "(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2})\\s*,\\s*(20\\d{2})";
+  const patterns = [
+    new RegExp("\\b(?:the\\s+)?(?:company|issuer)\\s+hereby\\s+extends\\s+the\\s+period\\s+during\\s+which\\s+(?:the\\s+)?(?:investor|holder|shareholder)\\s+may\\s+exercise\\s+(?:the\\s+)?repurchase\\s+rights?[^.!?]{0,85}\\.\\s*(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+exercise\\s+period\\s+is\\s+extended\\s+(?:through|until|to)\\s+" + dates + "(?!\\d)", "gi"),
+    new RegExp("\\b(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+(?:repurchase\\s+rights?\\s+exercise\\s+period|exercise\\s+period\\s+for\\s+(?:the\\s+)?repurchase\\s+rights?)\\s+is\\s+hereby\\s+extended\\s+(?:through|until|to)\\s+" + dates + "(?!\\d)", "gi")
+  ];
+  const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+  const matches = [];
+  for (const page of normalized) {
+    for (const pattern of patterns) {
+      for (const match of page.text.matchAll(pattern)) {
+        const month = months.indexOf(match[1].toLowerCase()) + 1;
+        const day = Number(match[2]), year = Number(match[3]);
+        const iso = year + "-" + String(month).padStart(2,"0") + "-" + String(day).padStart(2,"0");
+        if (reportCalendarDate(iso) !== iso || match[0].length > 240) continue;
+        // Reject locally qualified or negated clauses even if the operative
+        // wording itself matches, e.g. a quotation in a discussion of a draft.
+        const local = page.text.slice(Math.max(0,match.index-80), match.index+match[0].length+80);
+        if (/\b(?:not|unless|conditional|contingent|hypothetical|example|if)\b/i.test(local)) continue;
+        matches.push({iso, date: match[1] + " " + day + ", " + year, evidence:match[0], pageNumber:page.pageNumber});
+      }
+    }
+  }
+  const distinct = new Set(matches.map(match => match.iso));
+  if (distinct.size !== 1) return [];
+  const best = matches.sort((a,b)=>a.evidence.length-b.evidence.length)[0];
+  return [{
+    category: "Contract deadline",
+    summary: "Source states repurchase-right exercise period extended through " + best.date + ".",
+    sourceEvidence: best.evidence,
+    sourcePage: best.pageNumber,
+    evidenceStatus: "verified",
+    evidenceUnavailable: false,
+    confidence: 95,
+    riskLevel: "medium",
+    importance: "Review deadline",
+    verification: {numericMatchFound:true,contextMatchFound:true,matchedNumericText:best.date,matchedContextText:"repurchase-right extension"}
+  }];
+}
+
 function findMaterialDevelopmentEvidence({ item, sourceText, pages, sourcePage }) {
   const sourcePages = Array.isArray(pages) && pages.length
     ? pages
@@ -1586,6 +1638,11 @@ function normalizeAnalysisResult({
     );
     return false;
   });
+  for (const development of inferRepurchaseDeadlineDevelopments(sourceText, sourcePages)) {
+    if (!materialDevelopments.some(item => item.summary === development.summary)) {
+      materialDevelopments.push(development);
+    }
+  }
   const seenEvidenceWarnings = new Set(
     extractedFacts
       .filter((fact) => fact.evidenceStatus === "unresolved")
@@ -2016,6 +2073,7 @@ module.exports = {
     findNumericMatch,
     findContextMatch,
     findMaterialDevelopmentEvidence,
+    inferRepurchaseDeadlineDevelopments,
     warningMessage
   }
 };
