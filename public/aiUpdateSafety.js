@@ -197,6 +197,28 @@
       timestamp: run?.finishedAt || run?.startedAt || "", recorded: Boolean(run) };
   }
 
+  // Report the user's visible proposal queue, not portfolio-wide or mailbox coverage.
+  // Use the review/creation timestamps rather than the source email's date.
+  function buildBvDailyBrief(proposals, now = new Date()) {
+    function centralDay(value) {
+      if (!value) return "";
+      const date = value instanceof Date ? value : new Date(value);
+      if (!Number.isFinite(date.getTime())) return "";
+      const parts = new Intl.DateTimeFormat("en-US", {timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(date);
+      const p = Object.fromEntries(parts.map(item => [item.type,item.value]));
+      return p.year + "-" + p.month + "-" + p.day;
+    }
+    const day = centralDay(now);
+    const list = (Array.isArray(proposals) ? proposals : []).filter(Boolean);
+    const pending = list.filter(item => item.status === "pending");
+    const newPending = pending.filter(item => day && centralDay(item.createdAt) === day);
+    const backlog = pending.filter(item => !newPending.includes(item));
+    const approved = list.filter(item => item.status === "approved" && day && centralDay(item.reviewedAt) === day);
+    const dismissedCount = list.filter(item => item.status === "rejected" && day && centralDay(item.reviewedAt) === day).length;
+    const sortNewest = (items, key) => items.slice().sort((a,b) => (Date.parse(b[key]) || 0) - (Date.parse(a[key]) || 0));
+    return {day, newPending:sortNewest(newPending,"createdAt"), backlog:sortNewest(backlog,"createdAt"), approved:sortNewest(approved,"reviewedAt"), dismissedCount};
+  }
+
   function selectAiUpdateInboxProposals(proposals, showHistory = false) {
     const reviewed = new Set(["approved", "rejected", "superseded"]);
     return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
@@ -480,6 +502,7 @@
     normalizeAiUpdateProposalCounts,
     selectAiUpdateInboxProposals,
     buildBvIntelligenceStatus,
+    buildBvDailyBrief,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,
