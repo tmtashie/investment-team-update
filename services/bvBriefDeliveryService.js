@@ -8,7 +8,11 @@ class DeliveryError extends Error {
 }
 
 function readRecord(file) {
-  try { return JSON.parse(fs.readFileSync(file,"utf8")); }
+  try {
+    const record=JSON.parse(fs.readFileSync(file,"utf8"));
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid delivery record.");
+    return record;
+  }
   catch (error) { if (error.code === "ENOENT") return null; throw error; }
 }
 
@@ -71,7 +75,13 @@ function createBvBriefDelivery({ directory, config, snapshot, send, now = () => 
     const files = paths(current.day);
     try {
       fs.mkdirSync(directory,{recursive:true,mode:0o700});
+      if (reportCalendarDate(now().toISOString()) !== current.day) throw new Error("Central day changed.");
       writeExclusive(files.reservation,{day:current.day,fingerprint,attemptedAt:now().toISOString()});
+      // Flush the directory entry before contacting the provider.
+      const directoryFd=fs.openSync(directory,"r");
+      try { fs.fsyncSync(directoryFd); } finally { fs.closeSync(directoryFd); }
+      const parentFd=fs.openSync(path.dirname(directory),"r");
+      try { fs.fsyncSync(parentFd); } finally { fs.closeSync(parentFd); }
     } catch (error) {
       if (error.code === "EEXIST") throw new DeliveryError(409,"Today's delivery is already reserved.");
       throw new DeliveryError(503,"Unable to reserve delivery safely. No email was requested.");
