@@ -7777,7 +7777,9 @@ function renderAiUpdateInbox() {
       ${aiUpdateInboxShowHistory ? `<p class="update-meta">${escapeHtml(String(aiUpdateProposalCounts.approved || 0))} approved • ${escapeHtml(String(aiUpdateProposalCounts.rejected || 0))} dismissed • ${escapeHtml(String(aiUpdateProposalCounts.superseded || 0))} superseded</p>` : ""}
     </article>`;
 
-  const proposals = getAiUpdateSafety().selectAiUpdateInboxProposals(allAiUpdateProposals, aiUpdateInboxShowHistory);
+  const selectProposals = getAiUpdateSafety().selectAiUpdateInboxProposals || ((items, history) =>
+    items.filter(item => item && (history ? ["approved", "rejected", "superseded"].includes(item.status) : item.status === "pending")));
+  const proposals = selectProposals(allAiUpdateProposals, aiUpdateInboxShowHistory);
   if (selectedAiUpdateProposalId && !proposals.some(proposal => proposal.id === selectedAiUpdateProposalId)) {
     selectedAiUpdateProposalId = "";
   }
@@ -11749,9 +11751,11 @@ async function dismissAiUpdateProposal(proposalId, target) {
   try {
     const result = await fetchJson(`/api/ai-update-proposals/${encodeURIComponent(proposalId)}/reject`, { method: "POST" });
     if (!currentUser || currentUser.email !== reviewerEmail) return;
-    if (result.proposal?.status !== "rejected") throw new Error("The server did not confirm dismissal.");
+    if (result.proposal?.id !== proposalId || result.proposal.status !== "rejected") throw new Error("The server did not confirm dismissal.");
     allAiUpdateProposals = allAiUpdateProposals.map(item => item.id === proposalId ? result.proposal : item);
-    aiUpdateProposalCounts = getAiUpdateSafety().normalizeAiUpdateProposalCounts({ proposals: allAiUpdateProposals });
+    const normalizeCounts = getAiUpdateSafety().normalizeAiUpdateProposalCounts || ((data) =>
+      Object.fromEntries(["pending", "approved", "rejected", "superseded"].map(status => [status, data.proposals.filter(item => item.status === status).length])));
+    aiUpdateProposalCounts = normalizeCounts({ proposals: allAiUpdateProposals });
     if (selectedAiUpdateProposalId === proposalId) selectedAiUpdateProposalId = "";
     renderAiUpdateInbox();
     if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Proposal dismissed. No investment was changed.";
