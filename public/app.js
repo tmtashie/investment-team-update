@@ -7835,8 +7835,8 @@ function renderBvPortfolioCoverage() {
   const labels = {missing:"No dated report recorded",older:"Older than 90 days",recent:"Within 90 days"};
   bvCoverageContent.innerHTML = `
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
-    <p class="update-meta">Recorded reports only, for funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
-    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
+    <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
+    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
 }
 
