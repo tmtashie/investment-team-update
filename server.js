@@ -1547,6 +1547,12 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   enforceProposalSafetyInvariant,
   saveAiUpdateProposal,
   sourceProposalSnapshot,
+  hasAnySourceProposal: (entry) => {
+    const key = aiEmailIntakeStateService.messageDedupeKey(entry);
+    return readAiUpdateProposals().some(p => p.sourceMessageKey === key || (p.sourceMessageKeys || []).includes(key) ||
+      p.extractedData?.source?.graphMessageId === entry.graphMessageId ||
+      p.extractedData?.source?.internetMessageId === entry.internetMessageId);
+  },
   reconcilePendingSourceOpportunities,
   readInvestments: readInvestmentSnapshot,
   filterInvestmentsForUser,
@@ -1571,7 +1577,9 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
     writeJsonFile(temporary, value);
     fs.renameSync(temporary, MANUAL_EMAIL_INTAKE_RUN_FILE);
   },
-  runCheck: (options) => bvIntelligenceAgent.runIntake(options),
+  runCheck: (options) => options.recoveryGraphMessageId
+    ? bvIntelligenceAgent.recoverSkippedSource({ ...options, graphMessageId: options.recoveryGraphMessageId })
+    : bvIntelligenceAgent.runIntake(options),
   onError: () => console.error("Manual email intake job or status persistence failed.")
 });
 
@@ -5183,7 +5191,17 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     try {
-      const run = request.method === "POST" ? manualEmailIntakeRuns.start(user) : manualEmailIntakeRuns.get(user);
+      const payload = request.method === "POST" ? await parseRequestBody(request) : {};
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) || (Object.hasOwn(payload, "recoveryGraphMessageId") && (typeof payload.recoveryGraphMessageId !== "string" || !payload.recoveryGraphMessageId.trim()))) {
+        sendJson(response, 400, { error: "Invalid intake request." });
+        return;
+      }
+      const recoveryGraphMessageId = typeof payload.recoveryGraphMessageId === "string" ? payload.recoveryGraphMessageId.trim() : "";
+      if (recoveryGraphMessageId && (!canUseAdminFeature(user) || recoveryGraphMessageId.length > 500)) {
+        sendJson(response, 403, { error: "Master Editor access and a valid preserved source are required." });
+        return;
+      }
+      const run = request.method === "POST" ? manualEmailIntakeRuns.start(user, { recoveryGraphMessageId }) : manualEmailIntakeRuns.get(user);
       if (run && run.result) {
         const visibleIds = new Set(filterAiUpdateProposalsForUser(
           readAiUpdateProposals(), user, readInvestmentSnapshot()
@@ -5196,7 +5214,7 @@ const server = http.createServer(async (request, response) => {
           folderName: microsoftGraphMailService.getSafeConfigStatus().folderName,
           results: (run.result.results || []).map((entry) => ({
             status: entry.status, kind: entry.kind,
-            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, reason: entry.reason } : {}),
+            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, reason: entry.reason, recoveryGraphMessageId: entry.recoveryGraphMessageId || "" } : {}),
             proposalIds: (entry.proposalIds || []).filter(id => visibleIds.has(id))
           }))
         };
