@@ -282,6 +282,9 @@ const bvIntelligenceStatus = document.getElementById("bvIntelligenceStatus");
 const bvDailyBriefContent = document.getElementById("bvDailyBriefContent");
 const bvDailyBriefPanel = document.getElementById("bvDailyBriefPanel");
 let bvBriefLoadedFor = "";
+let bvCoverageLoadedFor = "";
+const bvCoveragePanel = document.getElementById("bvCoveragePanel");
+const bvCoverageContent = document.getElementById("bvCoverageContent");
 let latestBvManualRun;
 const aiUpdateInboxMessage = document.getElementById("aiUpdateInboxMessage");
 const checkAiEmailIntakeButton = document.getElementById("checkAiEmailIntakeButton");
@@ -777,6 +780,9 @@ function setSignedInState(user) {
     selectedAiUpdateProposalId = "";
     latestBvManualRun = undefined;
     bvBriefLoadedFor = "";
+    bvCoverageLoadedFor = "";
+    if (bvCoveragePanel) bvCoveragePanel.open = false;
+    if (bvCoverageContent) bvCoverageContent.textContent = "";
     if (bvDailyBriefPanel) bvDailyBriefPanel.open = false;
     if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
   }
@@ -7811,12 +7817,33 @@ function renderBvDailyBrief() {
   `;
 }
 
+function renderBvPortfolioCoverage() {
+  if (!bvCoverageContent) return;
+  const safety = getAiUpdateSafety();
+  if (!currentUser || bvCoverageLoadedFor !== currentUser.email || typeof safety.buildBvPortfolioCoverage !== "function") {
+    bvCoverageContent.textContent = "Coverage unavailable until the current portfolio loads.";
+    return;
+  }
+  const records = getCompanyCollections(allInvestments).map(record => ({...record,
+    latest: {...record.latest, entity: normalizeEntityName(record.latest.entity), status: normalizeStatusName(record.latest.status)},
+    reportUpdates: (record.reportUpdates || []).map(report => ({...report, entity: normalizeEntityName(report.entity)}))
+  }));
+  const coverage = safety.buildBvPortfolioCoverage(records);
+  const labels = {missing:"No dated report recorded",older:"Older than 90 days",recent:"Within 90 days"};
+  bvCoverageContent.innerHTML = `
+    <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
+    <p class="update-meta">Recorded reports only, for funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
+    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
+  `;
+}
+
 function renderAiUpdateInbox() {
   if (!aiUpdateInboxSummary || !aiUpdateInboxList || !aiUpdateProposalDetail) {
     return;
   }
   syncAiEmailIntakeControls();
   renderBvDailyBrief();
+  renderBvPortfolioCoverage();
 
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
   const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
@@ -9635,16 +9662,22 @@ addListener(workspaceMenu, "click", (event) => {
 });
 
 async function loadUpdates() {
+  const requestEmail = currentUser?.email;
   try {
     const data = await fetchJson("/api/investments");
+    if (currentUser?.email !== requestEmail) return;
     allInvestments = Array.isArray(data.investments) ? data.investments : [];
     allCompanies = data.companies || [];
     setSignedInState(data.user || currentUser);
+    bvCoverageLoadedFor = Array.isArray(data.investments) && Array.isArray(data.companies) ? currentUser?.email || "" : "";
     investmentsLoaded = true;
     investmentsLoadError = "";
     renderAll();
     maybeAutoRefreshPublicStockPrices();
   } catch (error) {
+    if (currentUser?.email !== requestEmail) return;
+    bvCoverageLoadedFor = "";
+    renderBvPortfolioCoverage();
     if (error.status === 401) {
       setSignedInState(null);
       investmentsLoaded = false;
