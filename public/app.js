@@ -285,6 +285,9 @@ let bvBriefLoadedFor = "";
 let bvCoverageLoadedFor = "";
 const bvCoveragePanel = document.getElementById("bvCoveragePanel");
 const bvCoverageContent = document.getElementById("bvCoverageContent");
+let bvTasksLoadedFor = "";
+const bvFollowUpPanel = document.getElementById("bvFollowUpPanel");
+const bvFollowUpContent = document.getElementById("bvFollowUpContent");
 let latestBvManualRun;
 const aiUpdateInboxMessage = document.getElementById("aiUpdateInboxMessage");
 const checkAiEmailIntakeButton = document.getElementById("checkAiEmailIntakeButton");
@@ -781,11 +784,18 @@ function setSignedInState(user) {
     latestBvManualRun = undefined;
     bvBriefLoadedFor = "";
     bvCoverageLoadedFor = "";
+    bvTasksLoadedFor = "";
+    if (bvFollowUpPanel) bvFollowUpPanel.open = false;
+    if (bvFollowUpContent) bvFollowUpContent.textContent = "";
     clearSkippedSourceInspection();
     if (bvCoveragePanel) bvCoveragePanel.open = false;
     if (bvCoverageContent) bvCoverageContent.textContent = "";
     if (bvDailyBriefPanel) bvDailyBriefPanel.open = false;
     if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
+  }
+  if (currentUser?.role !== user?.role) {
+    bvTasksLoadedFor = "";
+    if (bvFollowUpContent) bvFollowUpContent.textContent = "";
   }
   if (user?.role !== "master-editor") clearSkippedSourceInspection();
   currentUser = user;
@@ -7820,18 +7830,22 @@ function renderBvDailyBrief() {
   `;
 }
 
-function renderBvPortfolioCoverage() {
-  if (!bvCoverageContent) return;
+function getBvVisibleCoverage() {
   const safety = getAiUpdateSafety();
-  if (!currentUser || bvCoverageLoadedFor !== currentUser.email || typeof safety.buildBvPortfolioCoverage !== "function") {
-    bvCoverageContent.textContent = "Coverage unavailable until the current portfolio loads.";
-    return;
-  }
+  if (!currentUser || bvCoverageLoadedFor !== currentUser.email || typeof safety.buildBvPortfolioCoverage !== "function") return null;
   const records = getCompanyCollections(allInvestments).map(record => ({...record,
     latest: {...record.latest, entity: normalizeEntityName(record.latest.entity), status: normalizeStatusName(record.latest.status)},
     reportUpdates: (record.reportUpdates || []).map(report => ({...report, entity: normalizeEntityName(report.entity)}))
   }));
-  const coverage = safety.buildBvPortfolioCoverage(records);
+  return safety.buildBvPortfolioCoverage(records);
+}
+
+function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
+  if (!bvCoverageContent) return;
+  if (!coverage) {
+    bvCoverageContent.textContent = "Coverage unavailable until the current portfolio loads.";
+    return;
+  }
   const labels = {missing:"No dated report recorded",older:"Older than 90 days",recent:"Within 90 days"};
   bvCoverageContent.innerHTML = `
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
@@ -7840,13 +7854,93 @@ function renderBvPortfolioCoverage() {
   `;
 }
 
+function bvTaskScopeKey(user = currentUser) {
+  return user ? JSON.stringify([user.email,user.role]) : "";
+}
+
+function getBvFollowUpQueue(coverage = getBvVisibleCoverage()) {
+  const safety = getAiUpdateSafety();
+  if (!coverage || !currentUser || bvTasksLoadedFor !== bvTaskScopeKey() || typeof safety.buildBvFollowUpQueue !== "function") return null;
+  return safety.buildBvFollowUpQueue(coverage, allTasks.map(task=>({...task,entity:normalizeEntityName(task.entity)})));
+}
+
+function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
+  if (!bvFollowUpContent) return;
+  const queue = getBvFollowUpQueue(coverage);
+  if (!queue) {
+    bvFollowUpContent.textContent = "Follow-up review unavailable until the visible portfolio and tasks load.";
+    return;
+  }
+  const labels = {overdue:"Overdue",today:"Due today",upcoming:"Upcoming",undated:"No valid due date"};
+  const edit = canEditWorkspace();
+  bvFollowUpContent.innerHTML = `
+    <p class="update-meta">${escapeHtml(queue.day)} (Central time) • ${queue.actions.length} open portfolio tasks • ${queue.overdue} overdue • ${queue.today} due today • ${queue.blocked} blocked</p>
+    <p class="update-meta">Shows existing open tasks linked to visible private positions by company and entity. General or unassigned-entity tasks are not included. No task or email is created automatically.</p>
+    ${queue.actions.length ? '<div class="digest-preview-list">' + queue.actions.map(task=>`<article class="digest-preview-item">
+      <p class="highlight-value">${escapeHtml(task.title)}</p><p class="update-meta">${escapeHtml(task.company)} • ${escapeHtml(task.entity)} • ${escapeHtml(labels[task.timing])}${task.dueDate ? " • " + escapeHtml(task.dueDate) : ""} • ${escapeHtml(task.status)} • ${escapeHtml(task.priority || "Priority not set")} • ${escapeHtml(task.assignee || "Unassigned")}</p>
+      ${edit ? `<button type="button" class="secondary-button" data-bv-edit-task="${escapeHtml(task.id)}">Open task</button>` : ""}
+    </article>`).join("") + '</div>' : '<p class="update-meta">No linked open tasks recorded.</p>'}
+    <details><summary>Reporting gaps (${queue.gaps.length})</summary>
+      <p class="update-meta">${queue.untrackedGaps} gaps have no open linked task with an explicitly report-related title. This is a review suggestion, not proof that follow-up is required or a contractual due date.</p>
+      ${queue.gaps.length ? '<div class="digest-preview-list">' + queue.gaps.map(row=>`<article class="digest-preview-item">
+        <p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p>
+        <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : "Review suggested"}</p>
+        ${edit && !row.hasReportTask ? `<button type="button" class="secondary-button" data-bv-gap-company="${escapeHtml(row.company)}" data-bv-gap-entity="${escapeHtml(row.entity)}">Draft follow-up task</button>` : ""}
+      </article>`).join("") + '</div>' : '<p class="update-meta">No gaps in this scope.</p>'}
+    </details>`;
+}
+
+function openBvTaskDraft({title,company="",entity="",description=""} = {}) {
+  if (!currentUser || !canEditWorkspace() || !taskForm) return;
+  showWorkspaceView("tasks");
+  if (editingTaskId.value || ["title","company","description","assignee","dueDate","entity"].some(name=>String(taskForm.elements[name]?.value || "").trim())) {
+    taskMessage.textContent = "Finish or clear the current task draft before opening another.";
+    window.scrollTo({top:0,behavior:"smooth"});
+    return;
+  }
+  resetTaskForm();
+  taskForm.elements.title.value = title;
+  taskForm.elements.company.value = company;
+  taskForm.elements.entity.value = entity;
+  taskForm.elements.category.value = "Follow-up";
+  taskForm.elements.description.value = description;
+  taskMessage.textContent = "Draft only. Review company, entity, assignee and due date, then Save task.";
+  window.scrollTo({top:0,behavior:"smooth"});
+}
+
+addListener(bvFollowUpContent,"click",event=>{
+  if (!currentUser || !canEditWorkspace()) return;
+  const editButton = event.target.closest("[data-bv-edit-task]");
+  const gapButton = event.target.closest("[data-bv-gap-company]");
+  const queue = getBvFollowUpQueue();
+  if (!queue) return;
+  if (editButton) {
+    const action = queue.actions.find(row=>row.id === editButton.dataset.bvEditTask);
+    if (!action) return;
+    showWorkspaceView("tasks");
+    if (editingTaskId.value || ["title","company","description","assignee","dueDate","entity"].some(name=>String(taskForm.elements[name]?.value || "").trim())) {
+      taskMessage.textContent = "Finish or clear the current task draft before opening another.";
+      return;
+    }
+    beginEditTask(action.id);
+  } else if (gapButton) {
+    const gap = queue.gaps.find(row=>row.company === gapButton.dataset.bvGapCompany && row.entity === gapButton.dataset.bvGapEntity && !row.hasReportTask);
+    if (!gap) return;
+    openBvTaskDraft({title:"Review report coverage — " + gap.company,company:gap.company,entity:gap.entity,
+      description:(gap.coverage === "missing" ? "No dated report is recorded in the app." : "Latest recorded report: " + gap.date + ".") +
+      " Check whether a newer report exists and follow up if appropriate. " + (gap.status === "Approved" ? "Confirm current funding/holding status before outreach." : "")});
+  }
+});
+
 function renderAiUpdateInbox() {
   if (!aiUpdateInboxSummary || !aiUpdateInboxList || !aiUpdateProposalDetail) {
     return;
   }
   syncAiEmailIntakeControls();
   renderBvDailyBrief();
-  renderBvPortfolioCoverage();
+  const coverage = getBvVisibleCoverage();
+  renderBvPortfolioCoverage(coverage);
+  renderBvFollowUp(coverage);
 
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
   const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
@@ -9202,27 +9296,27 @@ async function dismissDataQualityAlert(alertKey) {
 }
 
 async function loadTasks() {
+  const scope = bvTaskScopeKey();
   try {
     const data = await fetchJson("/api/tasks");
-    allTasks = data.tasks || [];
-    if (investmentsLoaded) {
-      renderAll();
-    }
+    if (!scope || bvTaskScopeKey() !== scope) return;
+    allTasks = Array.isArray(data.tasks) ? data.tasks : [];
+    bvTasksLoadedFor = Array.isArray(data.tasks) ? scope : "";
+    if (investmentsLoaded) renderAll();
   } catch (error) {
+    if (!scope || bvTaskScopeKey() !== scope) return;
+    bvTasksLoadedFor = "";
+    renderBvFollowUp();
     if (error.status === 401) {
       setSignedInState(null);
       tasksList.innerHTML = "";
       return;
     }
-
     if (error.status === 403 && isDashboardViewer()) {
       allTasks = [];
-      if (investmentsLoaded) {
-        renderAll();
-      }
+      if (investmentsLoaded) renderAll();
       return;
     }
-
     taskMessage.textContent = error.message || "Tasks could not load.";
   }
 }
@@ -9681,6 +9775,7 @@ async function loadUpdates() {
     if (currentUser?.email !== requestEmail) return;
     bvCoverageLoadedFor = "";
     renderBvPortfolioCoverage();
+    renderBvFollowUp();
     if (error.status === 401) {
       setSignedInState(null);
       investmentsLoaded = false;
@@ -11613,6 +11708,17 @@ async function inspectSkippedSourceClick(event) {
       ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
     ];
     output.textContent = lines.filter(Boolean).join("\n\n");
+    const follow = document.createElement("button");
+    follow.type = "button";
+    follow.className = "secondary-button";
+    follow.textContent = "Draft follow-up task";
+    follow.addEventListener("click", () => {
+      if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
+      openBvTaskDraft({title:"Follow up on email: " + (result.subject || "Skipped source"),
+        description:"Source received " + formatDiagnosticDateTime(result.receivedDateTime) + ". Review the correspondence and select the relevant company and entity. No investment terms inferred."});
+    });
+    panel.append(follow);
+
   } catch (error) {
     if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
     if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
