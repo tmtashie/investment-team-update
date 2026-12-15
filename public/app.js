@@ -11567,6 +11567,63 @@ function showManualIntakeRun(run) {
   syncAiEmailIntakeControls(run);
 }
 
+function clearSkippedSourceInspection() {
+  document.querySelectorAll("[data-skipped-inspection]").forEach(panel => panel.remove());
+}
+
+async function inspectSkippedSourceClick(event) {
+  const button = event.target.closest("[data-inspect-skipped-id]");
+  if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || button.disabled) return;
+  const email = currentUser.email;
+  clearSkippedSourceInspection();
+  button.disabled = true;
+  const panel = document.createElement("section");
+  panel.dataset.skippedInspection = "";
+  panel.className = "digest-preview-item";
+  button.insertAdjacentElement("afterend", panel);
+  const heading = document.createElement("h4");
+  heading.textContent = "Read-only source inspection";
+  panel.append(heading);
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "secondary-button";
+  close.textContent = "Close inspection";
+  close.addEventListener("click", () => panel.remove());
+  panel.append(close);
+  const output = document.createElement("pre");
+  output.style.whiteSpace = "pre-wrap";
+  output.style.overflowWrap = "anywhere";
+  output.style.maxHeight = "32rem";
+  output.style.overflow = "auto";
+  output.textContent = "Loading current source and existing analysis diagnostics...";
+  panel.append(output);
+  try {
+    const result = await fetchJson("/api/ai-email-intake/inspect-skipped", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ graphMessageId: button.dataset.inspectSkippedId })
+    });
+    if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
+    const describe = item => (item.text || "(No text available)") +
+      (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
+    const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
+      result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
+      "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
+      ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
+      "PREVIOUS ANALYSIS DIAGNOSTICS",
+      ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
+    ];
+    output.textContent = lines.filter(Boolean).join("\n\n");
+  } catch (error) {
+    if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
+    if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
+addListener(aiEmailIntakeResult, "click", inspectSkippedSourceClick);
+addListener(aiEmailIntakePreviewResult, "click", inspectSkippedSourceClick);
+
 async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
   if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
   const email = currentUser.email;
@@ -11631,63 +11688,6 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
     syncAiEmailIntakeControls();
   }
 }
-
-function clearSkippedSourceInspection() {
-  document.querySelectorAll("[data-skipped-inspection]").forEach(panel => panel.remove());
-}
-
-async function inspectSkippedSourceClick(event) {
-  const button = event.target.closest("[data-inspect-skipped-id]");
-  if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || button.disabled) return;
-  const email = currentUser.email;
-  clearSkippedSourceInspection();
-  button.disabled = true;
-  const panel = document.createElement("section");
-  panel.dataset.skippedInspection = "";
-  panel.className = "digest-preview-item";
-  button.insertAdjacentElement("afterend", panel);
-  const heading = document.createElement("h4");
-  heading.textContent = "Read-only source inspection";
-  panel.append(heading);
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "secondary-button";
-  close.textContent = "Close inspection";
-  close.addEventListener("click", () => panel.remove());
-  panel.append(close);
-  const output = document.createElement("pre");
-  output.style.whiteSpace = "pre-wrap";
-  output.style.overflowWrap = "anywhere";
-  output.style.maxHeight = "32rem";
-  output.style.overflow = "auto";
-  output.textContent = "Loading current source and existing analysis diagnostics...";
-  panel.append(output);
-  try {
-    const result = await fetchJson("/api/ai-email-intake/inspect-skipped", {
-      method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ graphMessageId: button.dataset.inspectSkippedId })
-    });
-    if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
-    const describe = item => (item.text || "(No text available)") +
-      (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
-    const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
-      result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
-      "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
-      ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
-      "PREVIOUS ANALYSIS DIAGNOSTICS",
-      ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
-    ];
-    output.textContent = lines.filter(Boolean).join("\n\n");
-  } catch (error) {
-    if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
-    if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
-  } finally {
-    if (button.isConnected) button.disabled = false;
-  }
-}
-
-addListener(aiEmailIntakeResult, "click", inspectSkippedSourceClick);
-addListener(aiEmailIntakePreviewResult, "click", inspectSkippedSourceClick);
 
 addListener(checkAiEmailIntakeButton, "click", () => monitorManualIntake({ start: true }));
 addListener(aiEmailIntakeResult, "click", event => {
