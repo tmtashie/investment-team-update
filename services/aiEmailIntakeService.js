@@ -1,5 +1,6 @@
 const { generateInvestmentMatchCandidates } = require("./investmentMatchService");
 const crypto = require("crypto");
+const { evaluateEmailRelevance } = require("./bvIntelligenceAgent");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -429,6 +430,10 @@ function createAiEmailIntakeService({
     replacePendingSourceOpportunities = false,
     deferProposalPersistence = false
   }) {
+    const relevance = evaluateEmailRelevance({ message, bodyText });
+    if (relevance.decision === "routine-correspondence") {
+      return { proposals: [], partitions: [], documents: [], attachmentHashes: [], children: [{ type: "message", route: relevance.decision, status: "skipped", reason: relevance.reason }] };
+    }
     const prepared = await prepareNewDealSource(message, bodyText);
     const analyzeMany = typeof analyzePotentialNewDeals === "function"
       ? analyzePotentialNewDeals
