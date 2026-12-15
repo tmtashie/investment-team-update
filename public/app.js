@@ -7648,6 +7648,7 @@ function renderAiEmailIntakeResult(result) {
                 <article class="digest-preview-item">
                   <p class="highlight-value">${escapeHtml(row.subject || "Subject not available")}</p>
                   <p class="update-meta">${escapeHtml([row.sender, row.status, row.reason].filter(Boolean).join(" • "))}</p>
+                  ${isMasterEditor() && row.recoveryGraphMessageId ? `<button type="button" class="secondary-button" data-recover-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Review skipped source</button>` : ""}
                 </article>
               `
             )
@@ -11451,7 +11452,7 @@ function showManualIntakeRun(run) {
   syncAiEmailIntakeControls();
 }
 
-async function monitorManualIntake({ start = false } = {}) {
+async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
   if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
   const email = currentUser.email;
   manualIntakePolling = true;
@@ -11467,7 +11468,7 @@ async function monitorManualIntake({ start = false } = {}) {
     let data;
     if (start) {
       try {
-        data = await fetchJson("/api/ai-email-intake/check", { method: "POST", headers: {"Content-Type":"application/json"} });
+        data = await fetchJson("/api/ai-email-intake/check", { method: "POST", headers: {"Content-Type":"application/json"}, ...(recoveryGraphMessageId ? { body: JSON.stringify({ recoveryGraphMessageId }) } : {}) });
       } catch (error) {
         if (error.status === 401 || error.status === 403 || error.status === 409) throw error;
         startUnconfirmed = true;
@@ -11516,6 +11517,11 @@ async function monitorManualIntake({ start = false } = {}) {
 }
 
 addListener(checkAiEmailIntakeButton, "click", () => monitorManualIntake({ start: true }));
+addListener(aiEmailIntakeResult, "click", event => {
+  const button = event.target.closest("[data-recover-skipped-id]");
+  if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling) return;
+  monitorManualIntake({ start: true, recoveryGraphMessageId: button.dataset.recoverSkippedId });
+});
 
 addListener(previewAiEmailIntakeButton, "click", async () => {
   if (!previewAiEmailIntakeButton) return;

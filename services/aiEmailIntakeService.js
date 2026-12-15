@@ -307,6 +307,7 @@ function createAiEmailIntakeService({
   enforceProposalSafetyInvariant,
   saveAiUpdateProposal,
   sourceProposalSnapshot,
+  hasAnySourceProposal = () => true,
   reconcilePendingSourceOpportunities,
   readInvestments,
   filterInvestmentsForUser,
@@ -707,7 +708,8 @@ function createAiEmailIntakeService({
           kind: "message",
           status: "skipped",
           reason: [eligibility.reason, state && state.dispositionReason].filter(Boolean).join(" Prior outcome: "),
-          proposalIds: state && state.proposalIds || []
+          proposalIds: state && state.proposalIds || [],
+          recoveryGraphMessageId: state && state.status === "skipped" && state.graphMessageId === message.id && state.internetMessageId && !(state.proposalIds || []).length ? state.graphMessageId : ""
         });
         return false;
       }
@@ -958,13 +960,29 @@ function createAiEmailIntakeService({
     };
   }
 
-  async function reanalyzeMessage({ user, graphMessageId, expectedInternetMessageId = "" }) {
+  async function reanalyzeMessage({ user, graphMessageId, expectedInternetMessageId = "", recoverSkipped = false }) {
+    let recoveryState = null;
+    function ensureRecoveryEligible() {
+      const entry = stateService.findByMessage({ id: graphMessageId });
+      if (!entry || entry.graphMessageId !== graphMessageId || !entry.internetMessageId || entry.status !== "skipped" || (entry.proposalIds || []).length || !senderAllowed(entry.sender, senderAllowlist, domainAllowlist) || hasAnySourceProposal(entry)) {
+        throw Object.assign(new Error("Only a preserved, allowed, skipped source without any prior proposal may be recovered."), { statusCode: 409 });
+      }
+      return entry;
+    }
+    if (recoverSkipped) {
+      if (user?.role !== "master-editor") throw Object.assign(new Error("Master Editor access is required."), { statusCode: 403 });
+      recoveryState = ensureRecoveryEligible();
+      expectedInternetMessageId = recoveryState.internetMessageId;
+    }
     if (!graphMailService || !graphMailService.isConfigured() || typeof graphMailService.fetchIntakeMessageById !== "function") {
       const error = new Error("Microsoft 365 exact-message reanalysis is not configured.");
       error.statusCode = 400;
       throw error;
     }
     const message = await graphMailService.fetchIntakeMessageById(graphMessageId, { expectedInternetMessageId, selectMessage: (message) => senderAllowed(message.sender, senderAllowlist, domainAllowlist) });
+    if (recoverSkipped && (message.id !== graphMessageId || message.sender.toLowerCase() !== recoveryState.sender.toLowerCase())) {
+      throw Object.assign(new Error("The fetched source differs from the preserved skipped message."), { statusCode: 409 });
+    }
     if (expectedInternetMessageId && message.internetMessageId !== expectedInternetMessageId) {
       const error = new Error("The fetched source message does not match the preserved Internet Message ID.");
       error.statusCode = 409;
@@ -986,6 +1004,7 @@ function createAiEmailIntakeService({
       throw error;
     }
     const expectedSnapshot = sourceProposalSnapshot(sourceMessageKey);
+    if (recoverSkipped && expectedSnapshot.length) throw Object.assign(new Error("Prior source proposals prevent recovery."), { statusCode: 409 });
     const processed = await processPotentialNewDeals({
       message,
       bodyText,
@@ -995,6 +1014,17 @@ function createAiEmailIntakeService({
       replacePendingSourceOpportunities: true,
       deferProposalPersistence: true
     });
+    if (recoverSkipped) {
+      const current = ensureRecoveryEligible();
+      if (current.internetMessageId !== recoveryState.internetMessageId || current.processedAt !== recoveryState.processedAt || sourceProposalSnapshot(sourceMessageKey).length) {
+        throw Object.assign(new Error("Source state changed during recovery."), { statusCode: 409 });
+      }
+      if (!processed.proposals.length) {
+        const reason = processed.children.map(child => child.reason).filter(Boolean).join("; ") || "No safely actionable investment information found on recovery.";
+        stateService.upsertEntry({ ...current, processedAt: analyzedAt, dispositionReason: reason, attachmentHashes: processed.attachmentHashes, attachments: processed.documents });
+        return { ...resultSkeleton(message), status: "skipped", reason, proposalsCreated: 0, proposalIds: [], children: processed.children };
+      }
+    }
     if (!processed.proposals.length) {
       const error = new Error("Reanalysis did not produce any separately reviewable proposals.");
       error.statusCode = 422;
@@ -1034,6 +1064,9 @@ function createAiEmailIntakeService({
       graphMessageId: message.id,
       internetMessageId: message.internetMessageId,
       subject: message.subject,
+      sender: message.sender,
+      status: "processed",
+      reason: recoverSkipped ? "Recovered and staged for human review." : "",
       proposalIds,
       proposalsCreated: proposalIds.length,
       proposalsRefreshed: proposalIds.length,
