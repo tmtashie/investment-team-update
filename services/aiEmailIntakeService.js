@@ -494,7 +494,8 @@ function createAiEmailIntakeService({
           route: "existing-investment",
           status: updateResult.proposal ? "processed" : "skipped",
           proposalId: updateResult.proposal && updateResult.proposal.id,
-          reason: updateResult.reason
+          reason: updateResult.reason,
+          ...(updateResult.audit ? { audit: updateResult.audit } : {})
         });
         continue;
       }
@@ -705,6 +706,7 @@ function createAiEmailIntakeService({
           // Routing metadata deliberately excludes subjects. Reuse only the scoped,
           // identity-matched intake state; never fetch a skipped message body.
           subject: cleanString(state && state.subject, 500),
+          receivedDateTime: cleanString(message.receivedDateTime || (state && state.receivedDateTime), 80),
           kind: "message",
           status: "skipped",
           reason: [eligibility.reason, state && state.dispositionReason].filter(Boolean).join(" Prior outcome: "),
@@ -790,6 +792,7 @@ function createAiEmailIntakeService({
             proposalIds,
             status,
             error: status === "failed" ? reason : "",
+            analysisAudits: childResults.map(child => child.audit).filter(Boolean),
             dispositionReason: failedOpportunity && processedOpportunity
               ? "Some opportunities failed; review the source before retrying." : reason
           });
@@ -1021,7 +1024,7 @@ function createAiEmailIntakeService({
       }
       if (!processed.proposals.length) {
         const reason = processed.children.map(child => child.reason).filter(Boolean).join("; ") || "No safely actionable investment information found on recovery.";
-        stateService.upsertEntry({ ...current, processedAt: analyzedAt, dispositionReason: reason, attachmentHashes: processed.attachmentHashes, attachments: processed.documents });
+        stateService.upsertEntry({ ...current, processedAt: analyzedAt, dispositionReason: reason, attachmentHashes: processed.attachmentHashes, attachments: processed.documents, analysisAudits: processed.children.map(child => child.audit).filter(Boolean) });
         return { ...resultSkeleton(message), status: "skipped", reason, proposalsCreated: 0, proposalIds: [], children: processed.children };
       }
     }
