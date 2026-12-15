@@ -796,6 +796,11 @@ function setSignedInState(user) {
     if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
   }
   if (currentUser?.role !== user?.role) {
+    bvBriefLoadedFor = "";
+    bvCoverageLoadedFor = "";
+    latestBvManualRun = undefined;
+    if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
+    if (bvCoverageContent) bvCoverageContent.textContent = "";
     bvTasksLoadedFor = "";
     if (bvTaskDraftScope) resetTaskForm();
     if (bvFollowUpContent) bvFollowUpContent.textContent = "";
@@ -7790,6 +7795,7 @@ function renderBvIntelligenceStatus() {
 function syncAiEmailIntakeControls(run) {
   if (arguments.length) latestBvManualRun = run;
   renderBvIntelligenceStatus();
+  if (arguments.length) renderBvDailyBrief();
   if (!checkAiEmailIntakeButton) {
     return;
   }
@@ -7810,34 +7816,69 @@ function syncAiEmailIntakeControls(run) {
   }
 }
 
-function renderBvDailyBrief() {
+function getBvConsolidatedBrief(coverage = getBvVisibleCoverage()) {
+  const safety = getAiUpdateSafety();
+  if (!currentUser || typeof safety.buildBvConsolidatedBrief !== "function") return null;
+  return safety.buildBvConsolidatedBrief({
+    proposals: bvBriefLoadedFor === bvTaskScopeKey() ? allAiUpdateProposals : null,
+    coverage, followUp: getBvFollowUpQueue(coverage),
+    intakeConfig: aiEmailIntakeConfig, intakeRun: latestBvManualRun
+  });
+}
+
+function renderBvDailyBrief(coverage = getBvVisibleCoverage()) {
   if (!bvDailyBriefContent) return;
   const safety = getAiUpdateSafety();
-  if (!currentUser || bvBriefLoadedFor !== currentUser.email || typeof safety.buildBvDailyBrief !== "function") {
-    bvDailyBriefContent.textContent = "Brief unavailable until current proposals load.";
+  const brief = getBvConsolidatedBrief(coverage);
+  if (!brief || typeof safety.formatBvConsolidatedBriefText !== "function") {
+    bvDailyBriefContent.textContent = "Brief unavailable until current records load.";
     return;
   }
-  const brief = safety.buildBvDailyBrief(allAiUpdateProposals);
-  const groups = [
-    ["Newly staged today – pending review", brief.newPending],
-    ["Previously staged – still pending", brief.backlog],
-    ["Approved today – recorded decisions", brief.approved]
-  ];
-  const renderItem = item => `<article class="digest-preview-item">
-    <p class="highlight-value">${escapeHtml(getAiProposalInvestmentName(item))} • ${escapeHtml(getAiProposalEntity(item))}</p>
-    <p class="update-meta">${escapeHtml(getAiProposalTypeLabel(item))} • ${escapeHtml(item.subject || "No subject")} • Source ${escapeHtml(formatInvestorSourceDate(item.sourceDate))}</p>
-    <p class="update-notes">${escapeHtml(summarizeText(safety.formatAiUpdateProposalSummary ? safety.formatAiUpdateProposalSummary(item) : item.summary || "", ""))}</p>
-  </article>`;
-  bvDailyBriefContent.innerHTML = `
-    <p class="update-meta">${escapeHtml(brief.day)} (Central time) • ${brief.newPending.length} new pending • ${brief.backlog.length} older pending • ${brief.approved.length} approved today • ${brief.dismissedCount} dismissed today</p>
-    <p class="update-meta">Internal preview of your visible proposal queue only. Pending summaries are unverified; approved decisions are not a new verification of the underlying claims. No email has been sent. Mailbox and portfolio coverage are incomplete.</p>
-    ${groups.map(([title, items]) => `<section class="ai-detail-section"><h4>${escapeHtml(title)} (${items.length})</h4>${items.length ? `<div class="digest-preview-list">${items.map(renderItem).join("")}</div>` : '<p class="update-meta">None recorded.</p>'}</section>`).join("")}
-  `;
+  const sections = safety.formatBvConsolidatedBriefText(brief).split("\n\n");
+  bvDailyBriefContent.replaceChildren();
+  sections.forEach((block, index) => {
+    const [heading, ...lines] = block.split("\n");
+    const section = document.createElement("section");
+    section.className = "ai-detail-section";
+    const title = document.createElement("h4");
+    title.textContent = heading;
+    section.append(title);
+    lines.forEach(line => {
+      const paragraph = document.createElement("p");
+      paragraph.className = line.startsWith("- ") ? "update-notes" : "update-meta";
+      paragraph.textContent = line;
+      section.append(paragraph);
+    });
+    bvDailyBriefContent.append(section);
+  });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary-button";
+  button.textContent = "Copy internal briefing";
+  button.disabled = !brief.ready || !navigator.clipboard?.writeText;
+  const message = document.createElement("p");
+  message.className = "update-meta";
+  message.setAttribute("aria-live", "polite");
+  message.textContent = !brief.ready ? "Copy unavailable until current proposals, portfolio and tasks load." : "Copy for internal review only; this does not send an email.";
+  button.addEventListener("click", async () => {
+    const current = getBvConsolidatedBrief();
+    if (!current?.ready || !navigator.clipboard?.writeText) {
+      message.textContent = "Current briefing is unavailable.";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(safety.formatBvConsolidatedBriefText(current));
+      message.textContent = "Internal briefing copied. No email was sent.";
+    } catch {
+      message.textContent = "Clipboard access unavailable. Select the briefing text to copy manually.";
+    }
+  });
+  bvDailyBriefContent.prepend(button, message);
 }
 
 function getBvVisibleCoverage() {
   const safety = getAiUpdateSafety();
-  if (!currentUser || bvCoverageLoadedFor !== currentUser.email || typeof safety.buildBvPortfolioCoverage !== "function") return null;
+  if (!currentUser || bvCoverageLoadedFor !== bvTaskScopeKey() || typeof safety.buildBvPortfolioCoverage !== "function") return null;
   const records = getCompanyCollections(allInvestments).map(record => ({...record,
     latest: {...record.latest, entity: normalizeEntityName(record.latest.entity), status: normalizeStatusName(record.latest.status)},
     reportUpdates: (record.reportUpdates || []).map(report => ({...report, entity: normalizeEntityName(report.entity)}))
@@ -7945,8 +7986,8 @@ function renderAiUpdateInbox() {
     return;
   }
   syncAiEmailIntakeControls();
-  renderBvDailyBrief();
   const coverage = getBvVisibleCoverage();
+  renderBvDailyBrief(coverage);
   renderBvPortfolioCoverage(coverage);
   renderBvFollowUp(coverage);
 
@@ -9315,6 +9356,7 @@ async function loadTasks() {
     if (!scope || bvTaskScopeKey() !== scope) return;
     bvTasksLoadedFor = "";
     renderBvFollowUp();
+    renderBvDailyBrief();
     if (error.status === 401) {
       setSignedInState(null);
       tasksList.innerHTML = "";
@@ -9330,10 +9372,10 @@ async function loadTasks() {
 }
 
 async function loadAiUpdateProposals() {
-  const requestEmail = currentUser?.email;
+  const requestEmail = bvTaskScopeKey();
   try {
     const data = await fetchJson("/api/ai-update-proposals");
-    if (!requestEmail || currentUser?.email !== requestEmail) return;
+    if (!requestEmail || bvTaskScopeKey() !== requestEmail) return;
     allAiUpdateProposals = Array.isArray(data.proposals) ? data.proposals : [];
     bvBriefLoadedFor = Array.isArray(data.proposals) ? requestEmail : "";
     const safety = getAiUpdateSafety();
@@ -9354,7 +9396,7 @@ async function loadAiUpdateProposals() {
     renderAiUpdateInbox();
     void monitorManualIntake();
   } catch (error) {
-    if (currentUser?.email !== requestEmail) return;
+    if (bvTaskScopeKey() !== requestEmail) return;
     bvBriefLoadedFor = "";
     renderBvDailyBrief();
     if (error.status === 401) {
@@ -9767,23 +9809,24 @@ addListener(workspaceMenu, "click", (event) => {
 });
 
 async function loadUpdates() {
-  const requestEmail = currentUser?.email;
+  const requestEmail = bvTaskScopeKey();
   try {
     const data = await fetchJson("/api/investments");
-    if (currentUser?.email !== requestEmail) return;
+    if (bvTaskScopeKey() !== requestEmail) return;
     allInvestments = Array.isArray(data.investments) ? data.investments : [];
     allCompanies = data.companies || [];
     setSignedInState(data.user || currentUser);
-    bvCoverageLoadedFor = Array.isArray(data.investments) && Array.isArray(data.companies) ? currentUser?.email || "" : "";
+    bvCoverageLoadedFor = Array.isArray(data.investments) && Array.isArray(data.companies) ? bvTaskScopeKey() : "";
     investmentsLoaded = true;
     investmentsLoadError = "";
     renderAll();
     maybeAutoRefreshPublicStockPrices();
   } catch (error) {
-    if (currentUser?.email !== requestEmail) return;
+    if (bvTaskScopeKey() !== requestEmail) return;
     bvCoverageLoadedFor = "";
     renderBvPortfolioCoverage();
     renderBvFollowUp();
+    renderBvDailyBrief();
     if (error.status === 401) {
       setSignedInState(null);
       investmentsLoaded = false;
