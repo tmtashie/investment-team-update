@@ -63,3 +63,15 @@ test("empty or unavailable records do not fabricate positions", () => {
     assert.deepEqual([result.recent,result.older,result.missing], [0,0,0]);
   }
 });
+
+test("legacy approved private position appears without claiming funding", () => {
+  const result = buildBvPortfolioCoverage([
+    row("Legacy approved", "Beaman Ventures", "Approved"),
+    row("Approved public stock", "Lee Beaman", "Approved", "Public Stock"),
+    row("Unapproved pipeline", "Lee Beaman", "Under Review")
+  ], now);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0].company, "Legacy approved");
+  assert.equal(result.rows[0].status, "Approved");
+  assert.equal(result.rows[0].coverage, "missing");
+});

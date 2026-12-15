@@ -781,11 +781,13 @@ function setSignedInState(user) {
     latestBvManualRun = undefined;
     bvBriefLoadedFor = "";
     bvCoverageLoadedFor = "";
+    clearSkippedSourceInspection();
     if (bvCoveragePanel) bvCoveragePanel.open = false;
     if (bvCoverageContent) bvCoverageContent.textContent = "";
     if (bvDailyBriefPanel) bvDailyBriefPanel.open = false;
     if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
   }
+  if (user?.role !== "master-editor") clearSkippedSourceInspection();
   currentUser = user;
   const isSignedIn = Boolean(user);
   const dashboardViewer = Boolean(user && user.role === "dashboard-viewer");
@@ -7669,7 +7671,7 @@ function renderAiEmailIntakeResult(result) {
                 <article class="digest-preview-item">
                   <p class="highlight-value">${escapeHtml(row.subject || "Subject not available")}</p>
                   <p class="update-meta">${escapeHtml([row.sender, row.receivedDateTime ? `Received ${formatDiagnosticDateTime(row.receivedDateTime)}` : "", row.status, row.reason].filter(Boolean).join(" • "))}</p>
-                  ${isMasterEditor() && row.recoveryGraphMessageId ? `<button type="button" class="secondary-button" data-recover-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Review skipped source</button>` : ""}
+                  ${isMasterEditor() && row.recoveryGraphMessageId ? `<button type="button" class="secondary-button" data-recover-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Reanalyze skipped source</button> <button type="button" class="secondary-button" data-inspect-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Inspect source (read only)</button>` : ""}
                 </article>
               `
             )
@@ -7728,6 +7730,7 @@ function renderAiEmailIntakePreview(result) {
             <span class="status-chip">${escapeHtml(message.eligibilityStatus || "unknown")}</span>
           </div>
           <p>${escapeHtml(message.eligibilityReason || "")}</p>
+          ${isMasterEditor() && allowlist.allowed && state.status === "skipped" && !(state.proposalIds || []).length && message.graphMessageId ? `<button type="button" class="secondary-button" data-inspect-skipped-id="${escapeHtml(message.graphMessageId)}">Inspect source (read only)</button>` : ""}
           <dl class="intake-preview-metadata">
             <div><dt>Graph ID</dt><dd>${escapeHtml(message.graphMessageId || "Missing")}</dd></div>
             <div><dt>Internet Message ID</dt><dd>${escapeHtml(message.internetMessageId || "Missing")}</dd></div>
@@ -7832,8 +7835,8 @@ function renderBvPortfolioCoverage() {
   const labels = {missing:"No dated report recorded",older:"Older than 90 days",recent:"Within 90 days"};
   bvCoverageContent.innerHTML = `
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
-    <p class="update-meta">Recorded reports only, for funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
-    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
+    <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
+    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
 }
 
@@ -11564,6 +11567,61 @@ function showManualIntakeRun(run) {
   syncAiEmailIntakeControls(run);
 }
 
+function clearSkippedSourceInspection() {
+  document.querySelectorAll("[data-skipped-inspection]").forEach(panel => panel.remove());
+}
+
+async function inspectSkippedSourceClick(event) {
+  const button = event.target.closest("[data-inspect-skipped-id]");
+  if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || button.disabled) return;
+  const email = currentUser.email;
+  clearSkippedSourceInspection();
+  button.disabled = true;
+  const panel = document.createElement("section");
+  panel.dataset.skippedInspection = "";
+  panel.className = "digest-preview-item";
+  button.insertAdjacentElement("afterend", panel);
+  const heading = document.createElement("h4");
+  heading.textContent = "Read-only source inspection";
+  panel.append(heading);
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "secondary-button";
+  close.textContent = "Close inspection";
+  close.addEventListener("click", () => panel.remove());
+  panel.append(close);
+  const output = document.createElement("pre");
+  output.style.whiteSpace = "pre-wrap";
+  output.style.overflowWrap = "anywhere";
+  output.style.maxHeight = "32rem";
+  output.style.overflow = "auto";
+  output.textContent = "Loading current source and existing analysis diagnostics...";
+  panel.append(output);
+  try {
+    const result = await fetchJson("/api/ai-email-intake/inspect-skipped", {
+      method: "POST", headers: {"Content-Type":"application/json"},
+      body: JSON.stringify({ graphMessageId: button.dataset.inspectSkippedId })
+    });
+    if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
+    const describe = item => (item.text || "(No text available)") +
+      (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
+    const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
+      result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
+      "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
+      ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
+      "PREVIOUS ANALYSIS DIAGNOSTICS",
+      ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
+    ];
+    output.textContent = lines.filter(Boolean).join("\n\n");
+  } catch (error) {
+    if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
+    if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+}
+
+
 async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
   if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
   const email = currentUser.email;
@@ -11630,6 +11688,9 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
 }
 
 addListener(checkAiEmailIntakeButton, "click", () => monitorManualIntake({ start: true }));
+addListener(aiEmailIntakeResult, "click", inspectSkippedSourceClick);
+addListener(aiEmailIntakePreviewResult, "click", inspectSkippedSourceClick);
+
 addListener(aiEmailIntakeResult, "click", event => {
   const button = event.target.closest("[data-recover-skipped-id]");
   if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling) return;

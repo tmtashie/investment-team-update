@@ -5253,6 +5253,25 @@ const server = http.createServer(async (request, response) => {
     }
   }
 
+  if (request.method === "POST" && url.pathname === "/api/ai-email-intake/inspect-skipped") {
+    const user = requireMasterEditor(request, response);
+    if (!user) return;
+    const headers = { "Cache-Control": "no-store" };
+    if (!AI_EMAIL_INTAKE_ENABLED) {
+      sendJson(response, 400, { error: "Microsoft 365 email intake is disabled." }, headers);
+      return;
+    }
+    try {
+      const payload = await parseRequestBody(request);
+      const result = await aiEmailIntakeService.inspectSkippedSource({ user, graphMessageId: payload?.graphMessageId });
+      sendJson(response, 200, result, headers);
+    } catch (error) {
+      const status = [400,403,409].includes(error.statusCode) ? error.statusCode : 500;
+      sendJson(response, status, { error: "Source inspection unavailable. Only an allowed preserved skipped source with no prior proposals can be inspected." }, headers);
+    }
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/ai-email-intake/reanalyze") {
     const user = requireMasterEditor(request, response);
     if (!user) return;
