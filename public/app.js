@@ -333,6 +333,8 @@ let aiEmailIntakeConfig = {
   houseDomains: []
 };
 let selectedAiUpdateProposalId = "";
+let aiUpdateInboxShowHistory = false;
+const dismissingAiUpdateProposalIds = new Set();
 let latestAiUpdateAnalysis = null;
 let activeWorkspaceView = "home";
 let selectedEntity = "";
@@ -765,6 +767,10 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
+  if (!user || currentUser?.email !== user.email) {
+    aiUpdateInboxShowHistory = false;
+    selectedAiUpdateProposalId = "";
+  }
   currentUser = user;
   const isSignedIn = Boolean(user);
   const dashboardViewer = Boolean(user && user.role === "dashboard-viewer");
@@ -7027,7 +7033,7 @@ function renderNewDealProposalDetail(proposal) {
       ${proposal.status === "pending" && canEditWorkspace() ? `<div class="card-actions">
         ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${proposal.opportunityId ? "Reanalyze source opportunities" : "Reanalyze source into opportunities"}</button>` : ""}
         ${isMasterEditor() ? `<button type="button" data-action="approve-new-deal" data-id="${escapeHtml(proposal.id)}">Approve as New Pipeline Deal</button><select id="newDealExistingInvestment"><option value="">Select existing investment</option>${allInvestments.map((investment) => `<option value="${escapeHtml(investment.id)}">${escapeHtml(investment.company)} • ${escapeHtml(investment.entity)}</option>`).join("")}</select><button class="secondary-button" type="button" data-action="match-new-deal-existing" data-id="${escapeHtml(proposal.id)}">Match to Existing Investment</button>` : ""}
-        <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Reject</button>
+        <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
       </div>` : ""}
     </section>`;
 }
@@ -7756,20 +7762,27 @@ function renderAiUpdateInbox() {
   }
   syncAiEmailIntakeControls();
 
-  aiUpdateInboxSummary.innerHTML = ["pending", "approved", "rejected", "superseded"]
-    .map(
-      (status) => `
-        <article class="dashboard-card">
-          <p class="dashboard-label">${escapeHtml(status)}</p>
-          <p class="dashboard-value">${escapeHtml(String(aiUpdateProposalCounts[status] || 0))}</p>
-        </article>
-      `
-    )
-    .join("");
+  const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
+  const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
+  aiUpdateInboxSummary.innerHTML = `
+    <article class="dashboard-card">
+      <p class="dashboard-label">Pending review</p>
+      <p class="dashboard-value">${escapeHtml(String(pendingCount))}</p>
+    </article>
+    <article class="dashboard-card">
+      <p class="dashboard-label">Review history</p>
+      <button class="secondary-button" type="button" data-action="toggle-ai-review-history" aria-pressed="${aiUpdateInboxShowHistory}">
+        ${aiUpdateInboxShowHistory ? "Back to pending inbox" : `View history (${escapeHtml(String(reviewedCount))})`}
+      </button>
+      ${aiUpdateInboxShowHistory ? `<p class="update-meta">${escapeHtml(String(aiUpdateProposalCounts.approved || 0))} approved • ${escapeHtml(String(aiUpdateProposalCounts.rejected || 0))} dismissed • ${escapeHtml(String(aiUpdateProposalCounts.superseded || 0))} superseded</p>` : ""}
+    </article>`;
 
-  const pending = allAiUpdateProposals.filter((proposal) => proposal.status === "pending");
-  const reviewed = allAiUpdateProposals.filter((proposal) => proposal.status !== "pending");
-  const proposals = pending.concat(reviewed).slice(0, 30);
+  const selectProposals = getAiUpdateSafety().selectAiUpdateInboxProposals || ((items, history) =>
+    items.filter(item => item && (history ? ["approved", "rejected", "superseded"].includes(item.status) : item.status === "pending")));
+  const proposals = selectProposals(allAiUpdateProposals, aiUpdateInboxShowHistory);
+  if (selectedAiUpdateProposalId && !proposals.some(proposal => proposal.id === selectedAiUpdateProposalId)) {
+    selectedAiUpdateProposalId = "";
+  }
 
   aiUpdateInboxList.innerHTML = proposals.length
     ? proposals
@@ -7781,7 +7794,7 @@ function renderAiUpdateInbox() {
                 <button class="link-button company-link" type="button" data-action="view-ai-proposal" data-id="${escapeHtml(proposal.id)}">
                   ${escapeHtml(getAiProposalInvestmentName(proposal))}
                 </button>
-                <span class="status-chip">${escapeHtml(proposal.status)}</span>
+                <span class="status-chip">${escapeHtml(proposal.status === "rejected" ? "Dismissed" : proposal.status)}</span>
               </div>
               <p class="update-meta">
                 ${escapeHtml(getAiProposalEntity(proposal))} • Source ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))} • ${escapeHtml(formatConfidence(proposal.confidenceScore))}
@@ -7797,11 +7810,12 @@ function renderAiUpdateInbox() {
                 ""
               ))}</p>
               <p class="update-meta">Created ${escapeHtml(formatDisplayDate(proposal.createdAt))}</p>
+              ${proposal.status === "pending" && currentUser && canEditWorkspace() ? `<div class="card-actions"><button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}" ${dismissingAiUpdateProposalIds.has(proposal.id) ? "disabled" : ""}>Dismiss</button></div>` : ""}
             </article>
           `
         )
         .join("")
-    : '<p class="update-meta">No AI-proposed updates are staged yet.</p>';
+    : `<p class="update-meta">${aiUpdateInboxShowHistory ? "No reviewed proposals yet." : "You’re all caught up. No pending proposals."}</p>`;
 
   renderAiUpdateProposalDetail();
 }
@@ -7892,7 +7906,7 @@ function renderAiUpdateProposalDetail() {
           ? `<div class="card-actions">
               ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">Reanalyze full source email</button>` : ""}
               <button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">Approve</button>
-              <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Reject</button>
+              <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
               <button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>
             </div>`
           : ""
@@ -11718,7 +11732,46 @@ addListener(aiUpdateAnalysisReview, "click", async (event) => {
   }
 });
 
+addListener(aiUpdateInboxSummary, "click", (event) => {
+  if (!event.target.closest("[data-action='toggle-ai-review-history']")) return;
+  aiUpdateInboxShowHistory = !aiUpdateInboxShowHistory;
+  selectedAiUpdateProposalId = "";
+  renderAiUpdateInbox();
+});
+
+async function dismissAiUpdateProposal(proposalId, target) {
+  if (!currentUser || !canEditWorkspace() || !proposalId || dismissingAiUpdateProposalIds.has(proposalId)) return;
+  const proposal = allAiUpdateProposals.find(item => item.id === proposalId);
+  if (!proposal || proposal.status !== "pending") return;
+  if (!window.confirm("Dismiss this proposal from your inbox? No live investment record will change. It will remain in review history.")) return;
+  const reviewerEmail = currentUser.email;
+  dismissingAiUpdateProposalIds.add(proposalId);
+  target.disabled = true;
+  if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Dismissing proposal...";
+  try {
+    const result = await fetchJson(`/api/ai-update-proposals/${encodeURIComponent(proposalId)}/reject`, { method: "POST" });
+    if (!currentUser || currentUser.email !== reviewerEmail) return;
+    if (result.proposal?.id !== proposalId || result.proposal.status !== "rejected") throw new Error("The server did not confirm dismissal.");
+    allAiUpdateProposals = allAiUpdateProposals.map(item => item.id === proposalId ? result.proposal : item);
+    const normalizeCounts = getAiUpdateSafety().normalizeAiUpdateProposalCounts || ((data) =>
+      Object.fromEntries(["pending", "approved", "rejected", "superseded"].map(status => [status, data.proposals.filter(item => item.status === status).length])));
+    aiUpdateProposalCounts = normalizeCounts({ proposals: allAiUpdateProposals });
+    if (selectedAiUpdateProposalId === proposalId) selectedAiUpdateProposalId = "";
+    renderAiUpdateInbox();
+    if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Proposal dismissed. No investment was changed.";
+  } catch (error) {
+    if (error.status === 401) setSignedInState(null);
+    else if (currentUser?.email === reviewerEmail && aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = error.message || "Could not dismiss proposal.";
+  } finally {
+    dismissingAiUpdateProposalIds.delete(proposalId);
+    target.disabled = false;
+    if (currentUser?.email === reviewerEmail) renderAiUpdateInbox();
+  }
+}
+
 addListener(aiUpdateInboxList, "click", (event) => {
+  const dismiss = event.target.closest("[data-action='reject-ai-proposal']");
+  if (dismiss) { void dismissAiUpdateProposal(dismiss.dataset.id, dismiss); return; }
   const target = event.target.closest("[data-action='view-ai-proposal']");
   if (!target) {
     return;
@@ -11873,11 +11926,15 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
     return;
   }
 
-  if (!["approve-ai-proposal", "reject-ai-proposal"].includes(action) || !proposalId) {
+  if (action === "reject-ai-proposal" && proposalId) {
+    await dismissAiUpdateProposal(proposalId, target);
+    return;
+  }
+  if (action !== "approve-ai-proposal" || !proposalId) {
     return;
   }
 
-  const endpointAction = action === "approve-ai-proposal" ? "approve" : "reject";
+  const endpointAction = "approve";
   target.disabled = true;
   if (aiUpdateInboxMessage) {
     aiUpdateInboxMessage.textContent =
@@ -11889,7 +11946,7 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
       method: "POST"
     });
     await loadAiUpdateProposals();
-    selectedAiUpdateProposalId = result.proposal ? result.proposal.id : selectedAiUpdateProposalId;
+    selectedAiUpdateProposalId = "";
     if (getAiUpdateSafety().shouldRefreshInvestmentsAfterAiProposalAction
       && getAiUpdateSafety().shouldRefreshInvestmentsAfterAiProposalAction(endpointAction, result)) {
       await loadUpdates();

@@ -175,6 +175,13 @@
       : summary;
   }
 
+  function selectAiUpdateInboxProposals(proposals, showHistory = false) {
+    const reviewed = new Set(["approved", "rejected", "superseded"]);
+    return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
+      proposal && (showHistory ? reviewed.has(proposal.status) : proposal.status === "pending")
+    );
+  }
+
   function normalizeAiUpdateProposalCounts(data) {
     const statuses = ["pending", "approved", "rejected", "superseded"];
     const proposals = data && Array.isArray(data.proposals) ? data.proposals : null;
@@ -449,6 +456,7 @@
     isHighRiskNumeric,
     isVerified,
     normalizeAiUpdateProposalCounts,
+    selectAiUpdateInboxProposals,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,
