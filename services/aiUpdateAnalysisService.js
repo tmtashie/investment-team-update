@@ -711,8 +711,8 @@ function inferRepurchaseDeadlineDevelopments(sourceText, pages = []) {
   if (normalized.some(page => disqualifying.test(page.text))) return [];
   const dates = "(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2})\\s*,\\s*(20\\d{2})";
   const patterns = [
-    new RegExp("\\b(?:the\\s+)?(?:company|issuer)\\s+hereby\\s+extends\\s+the\\s+period\\s+during\\s+which\\s+(?:the\\s+)?(?:investor|holder|shareholder)\\s+may\\s+exercise\\s+(?:the\\s+)?repurchase\\s+rights?[^.!?]{0,85}\\.\\s*(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+exercise\\s+period\\s+is\\s+extended\\s+(?:through|until|to)\\s+" + dates + "(?!\\d)", "gi"),
-    new RegExp("\\b(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+(?:repurchase\\s+rights?\\s+exercise\\s+period|exercise\\s+period\\s+for\\s+(?:the\\s+)?repurchase\\s+rights?)\\s+is\\s+hereby\\s+extended\\s+(?:through|until|to)\\s+" + dates + "(?!\\d)", "gi")
+    new RegExp("\\b(?:the\\s+)?(?:company|issuer)\\s+hereby\\s+extends\\s+the\\s+period\\s+during\\s+which\\s+(?:the\\s+)?(?:investor|holder|shareholder)\\s+may\\s+exercise\\s+(?:the\\s+)?repurchase\\s+rights?[^.!?]{0,85}\\.\\s*(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+exercise\\s+period\\s+is\\s+extended\\s+through\\s+" + dates + "(?!\\d)", "gi"),
+    new RegExp("\\b(?:the\\s+)?(?:investor|holder|shareholder)[’']s\\s+(?:repurchase\\s+rights?\\s+exercise\\s+period|exercise\\s+period\\s+for\\s+(?:the\\s+)?repurchase\\s+rights?)\\s+is\\s+hereby\\s+extended\\s+through\\s+" + dates + "(?!\\d)", "gi")
   ];
   const months = ["january","february","march","april","may","june","july","august","september","october","november","december"];
   const matches = [];
