@@ -7653,7 +7653,7 @@ function renderAiEmailIntakeResult(result) {
               (row) => `
                 <article class="digest-preview-item">
                   <p class="highlight-value">${escapeHtml(row.subject || "Subject not available")}</p>
-                  <p class="update-meta">${escapeHtml([row.sender, row.status, row.reason].filter(Boolean).join(" • "))}</p>
+                  <p class="update-meta">${escapeHtml([row.sender, row.receivedDateTime ? `Received ${formatDiagnosticDateTime(row.receivedDateTime)}` : "", row.status, row.reason].filter(Boolean).join(" • "))}</p>
                   ${isMasterEditor() && row.recoveryGraphMessageId ? `<button type="button" class="secondary-button" data-recover-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Review skipped source</button>` : ""}
                 </article>
               `

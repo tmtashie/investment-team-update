@@ -4,6 +4,7 @@ const {
   getRootDomain,
   normalizeMatchText
 } = require("./investmentMatchService");
+const { isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
 
 const MAX_SOURCE_TEXT_LENGTH = 60000;
 const MAX_LIST_ITEMS = 20;
@@ -845,6 +846,31 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
             sourceText: cleanString(source.sourceText || source.emailBodyText, MAX_SOURCE_TEXT_LENGTH)
           },
           result: { route: "existing-investment", matchResult: fullMatch, analysis: null }
+        }];
+      }
+    }
+    // Administrative-looking subjects can carry real debt/financing developments.
+    // Route only when the existing matcher finds a unique domain-corroborated
+    // holding. The full investment analyzer still decides proposal eligibility.
+    if (isMaterialPortfolioCorrespondence(source)) {
+      const matchResult = generateInvestmentMatchCandidates({ source, investments, houseDomains });
+      if (matchResult.best?.hasDomainEvidence && !matchResult.hasCompetingCandidate &&
+          matchResult.candidates.length === 1) {
+        const name = matchResult.best.investmentName;
+        const opportunity = {
+          name,
+          opportunityId: opportunityIdentity(name),
+          opportunityIdentityKeys: opportunityIdentityKeys(name, []),
+          attachmentIds: [],
+          emailEvidence: [],
+          includeFullEmailBody: true
+        };
+        return [{
+          opportunity,
+          source: { ...source, opportunityName: name, opportunityId: opportunity.opportunityId,
+            opportunityIdentityKeys: opportunity.opportunityIdentityKeys,
+            sourceText: cleanString(source.sourceText || source.emailBodyText, MAX_SOURCE_TEXT_LENGTH) },
+          result: { route: "existing-investment", matchResult, analysis: null }
         }];
       }
     }

@@ -19,10 +19,28 @@ function evaluateEmailRelevance({ message = {}, bodyText = "" } = {}) {
   if (materialEvidence.test(subject + "\n" + body)) return analyze;
   const introduction = /\b(?:appreciate|thanks?|thank\s+you)\b[^.!?\n]{0,70}\b(?:intro|introduction|connecting|connection)\b|\b(?:great|nice|pleased)\s+to\s+(?:connect|meet)\b/i;
   const scheduling = /\b(?:availability|available|schedule|find\s+a\s+time|set\s+up\s+a\s+(?:call|meeting)|connect\s+on|time\s+to\s+(?:connect|meet)|calendar)\b/i;
-  if (introduction.test(body) && scheduling.test(body)) {
+  if (introduction.test(body) && (scheduling.test(body) || /\b(?:great|nice|pleased|excited|looking forward)\s+to\s+(?:connect|meet|learn|speak|chat|talk)\b/i.test(body))) {
     return { decision: "routine-correspondence", reason: "Introduction/scheduling reply with no material investment evidence or attachment." };
   }
   return analyze;
+}
+
+// Narrow routing gate, not a finding or approval. A uniquely matched issuer's
+// financing correspondence still needs the existing source-evidence analyzer.
+function isMaterialPortfolioCorrespondence(source = {}) {
+  if (source.hasAttachments || source.filename ||
+      ["attachments", "pdfAttachments", "unresolvedAttachments", "skippedAttachments"].some(key => Array.isArray(source[key]) && source[key].length)) return false;
+  const subject = String(source.subject || "").trim();
+  if (/\b(?:fw|fwd|forwarded):/i.test(subject)) return false;
+  if (!/^(?:re:\s*)*(?:accountant|accounting|extension agreement|loan extension|credit facility|line of credit|loc|debt update|financing update|loan update)(?:\s*[-:–—]\s*[^\n]{1,80})?$/i.test(subject)) return false;
+  const body = String(source.emailBodyText || "").trim();
+  if (!body || body.length > 12000 || /\b(?:forwarded message|original message)\b|^\s*(?:from|sent):/im.test(body)) return false;
+  // Never shortcut a source that might introduce another investment.
+  if (/\b(?:new (?:deal|investment|opportunit\w*|venture)|invest(?:ing|ment)? in|introduc\w*|third[- ]party|another company|co[- ]investment|pitch deck|multiple opportunities)\b/i.test(body)) return false;
+  const finance = /\b(?:line of credit|loc|credit (?:line|facility)|(?:bridge |term |senior |secured )?loan|promissory note|outstanding debt|note maturity)\b/i;
+  const event = /\b(?:extend(?:ed|ing)?|extension|renew(?:ed|al|ing)?|matur(?:e[ds]?|ity|ing)|due|expir(?:e[ds]?|ation|ing)|draw(?:n|ing)?|drawdown|now outstanding|increas\w*|reduc\w*|repay\w*|repaid|payment|interest rate|paid|funded|approved|signed|executed|amend\w*|default\w*|covenant\w*)\b|\$\s*\d|\b\d+(?:\.\d+)?\s*%/i;
+  const sentences = body.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
+  return sentences.some(sentence => finance.test(sentence) && event.test(sentence));
 }
 
 function createBvIntelligenceAgent({ intakeService }) {
@@ -44,4 +62,4 @@ function createBvIntelligenceAgent({ intakeService }) {
   });
 }
 
-module.exports = { evaluateEmailRelevance, createBvIntelligenceAgent };
+module.exports = { evaluateEmailRelevance, isMaterialPortfolioCorrespondence, createBvIntelligenceAgent };
