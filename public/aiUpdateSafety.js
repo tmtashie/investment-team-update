@@ -225,7 +225,7 @@
     const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
     const entities = new Set(["Beaman Ventures","Lee Beaman"]);
     const types = new Set(["Private Investment","Private Stock","Fund"]);
-    const statuses = new Set(["Funded","Active","Partially Realized"]);
+    const statuses = new Set(["Approved","Funded","Active","Partially Realized"]);
     const grouped = new Map();
     for (const record of Array.isArray(records) ? records : []) {
       const latest = record?.latest;
@@ -239,7 +239,7 @@
         .filter(date => day && date && date <= day).sort();
       const date = dates[dates.length - 1] || "";
       const existing = grouped.get(key);
-      if (!existing || date > existing.date) grouped.set(key,{company,entity:latest.entity,date});
+      if (!existing || date > existing.date) grouped.set(key,{company,entity:latest.entity,date,status:latest.status});
     }
     const rows = [...grouped.values()].map(row => {
       const ageDays = row.date ? Math.round((Date.parse(day+"T00:00:00Z") - Date.parse(row.date+"T00:00:00Z"))/86400000) : null;
