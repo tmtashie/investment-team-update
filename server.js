@@ -12,6 +12,7 @@ const {
   applyApprovedAiUpdateProposalToInvestment
 } = require("./services/aiUpdateProposalApplyService");
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
+const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1559,6 +1560,8 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || ""
 });
 
+const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
+
 // Render uses one application instance and a persistent data disk. Persist only
 // progress/counts and run ownership; source-level results stay in memory.
 const manualEmailIntakeRuns = createManualEmailIntakeRunService({
@@ -1568,14 +1571,14 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
     writeJsonFile(temporary, value);
     fs.renameSync(temporary, MANUAL_EMAIL_INTAKE_RUN_FILE);
   },
-  runCheck: (options) => aiEmailIntakeService.checkForNewEmails(options),
+  runCheck: (options) => bvIntelligenceAgent.runIntake(options),
   onError: () => console.error("Manual email intake job or status persistence failed.")
 });
 
 const aiEmailPollingService = createAiEmailPollingService({
   stateFile: AI_EMAIL_POLLING_STATE_FILE,
   lockFile: AI_EMAIL_POLLING_LOCK_FILE,
-  checkForNewEmails: (options) => aiEmailIntakeService.checkForNewEmails(options),
+  checkForNewEmails: (options) => bvIntelligenceAgent.runIntake(options),
   readJsonFile,
   writeJsonFile,
   enabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
@@ -5218,7 +5221,7 @@ const server = http.createServer(async (request, response) => {
     }
 
     try {
-      const result = await aiEmailIntakeService.previewEmails();
+      const result = await bvIntelligenceAgent.previewIntake({ user });
       const status = result.configured === false ? 400 : 200;
       sendJson(response, status, result);
       return;
@@ -5259,7 +5262,7 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 409, { error: "The preserved intake state does not contain a Graph source-message ID." });
         return;
       }
-      const result = await aiEmailIntakeService.reanalyzeMessage({
+      const result = await bvIntelligenceAgent.reanalyzeSource({
         user,
         graphMessageId: sourceState.graphMessageId,
         expectedInternetMessageId: sourceState.internetMessageId
