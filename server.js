@@ -13,6 +13,7 @@ const {
 } = require("./services/aiUpdateProposalApplyService");
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
+const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1596,6 +1597,21 @@ const aiEmailPollingService = createAiEmailPollingService({
   maxRetries: process.env.AI_EMAIL_POLL_MAX_RETRIES,
   retryBaseMs: process.env.AI_EMAIL_POLL_RETRY_BASE_MS,
   lockTtlMinutes: process.env.AI_EMAIL_POLL_LOCK_TTL_MINUTES
+});
+
+const bvBriefSnapshot = createBvBriefSnapshot({
+  files: {investments:DATA_FILE,tasks:TASKS_FILE,proposals:AI_UPDATE_PROPOSALS_FILE},
+  normalizeInvestment,normalizeTask,normalizeProposal:normalizeAiUpdateProposal,
+  filterInvestments:filterInvestmentsForUser,filterTasks:filterTasksForUser,filterProposals:filterAiUpdateProposalsForUser,
+  serializeProposal:serializeAiUpdateProposal,positionKey:getInvestmentPositionKey,normalizeEntity:normalizeEntityName,
+  intakeConfig:()=>({
+    enabled:AI_EMAIL_INTAKE_ENABLED,configured:AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured(),
+    allowedSendersConfigured:Boolean(process.env.AI_EMAIL_ALLOWED_SENDERS),
+    allowedDomainsConfigured:Boolean(process.env.AI_EMAIL_ALLOWED_DOMAINS),
+    automaticMonitoring:{enabled:AI_EMAIL_AUTO_MONITOR_ENABLED,configured:Boolean(AI_EMAIL_AUTO_MONITOR_ENABLED &&
+      AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured() && String(AI_EMAIL_SCHEDULER_TOKEN).trim().length>=32 && getConfiguredAiEmailMonitorUser())}
+  }),
+  getManualRun:user=>AI_EMAIL_INTAKE_ENABLED ? manualEmailIntakeRuns.get(user) : undefined
 });
 
 function serializeAiUpdateProposal(proposal, investments) {
@@ -5122,6 +5138,32 @@ const server = http.createServer(async (request, response) => {
       companies: buildCompanyRecords(visibleInvestments, tasks, companyDocuments),
       user
     });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/bv-intelligence/brief") {
+    const headers = { "Cache-Control": "private, no-store" };
+    const user = getSessionUser(request);
+    if (!user) {
+      sendJson(response, 401, { error: "Please sign in first." }, headers);
+      return;
+    }
+    // Check current configured access as well as the signed session; a stale role
+    // must not grant access to a new confidential briefing.
+    const configured = TEAM_USERS[user.email];
+    const individual = Object.keys(TEAM_USERS).length > 0;
+    const sharedAllowed = Boolean(process.env.TEAM_PASSWORD) && (!ALLOWED_EMAILS.length || ALLOWED_EMAILS.includes(user.email));
+    const role = individual ? configured?.role : sharedAllowed ? normalizeUserRole(process.env.TEAM_SHARED_ROLE || "master-editor") : null;
+    if (!role || role !== user.role || !canEdit(user)) {
+      sendJson(response, 403, { error: "Current operating editor access is required. Sign in again if your role changed." }, headers);
+      return;
+    }
+    try {
+      sendJson(response, 200, bvBriefSnapshot(user), headers);
+    } catch {
+      console.error("BV Intelligence saved-record briefing unavailable.");
+      sendJson(response, 503, { error: "Saved-record briefing unavailable. No email was sent and no records were changed." }, headers);
+    }
     return;
   }
 
