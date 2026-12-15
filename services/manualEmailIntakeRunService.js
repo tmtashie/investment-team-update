@@ -44,7 +44,7 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
       throw Object.assign(new Error("Another manual email intake is already running."), { statusCode: 409 });
     }
     const prior = records.get(owner);
-    const record = { id: makeId(), owner, status: "running", phase: "scanning", startedAt: now(), updatedAt: now(), progress: summary() };
+    const record = { id: makeId(), owner, kind: recoveryGraphMessageId ? "recovery" : "inbox-check", status: "running", phase: "scanning", startedAt: now(), updatedAt: now(), progress: summary() };
     records.set(owner, record);
     try { persist(); } catch (error) {
       if (prior) records.set(owner, prior); else records.delete(owner);
