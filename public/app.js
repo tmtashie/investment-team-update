@@ -281,6 +281,11 @@ const aiUpdateInboxSummary = document.getElementById("aiUpdateInboxSummary");
 const bvIntelligenceStatus = document.getElementById("bvIntelligenceStatus");
 const bvDailyBriefContent = document.getElementById("bvDailyBriefContent");
 const bvDailyBriefPanel = document.getElementById("bvDailyBriefPanel");
+const bvServerBriefPanel = document.getElementById("bvServerBriefPanel");
+const bvServerBriefButton = document.getElementById("bvServerBriefButton");
+const bvServerBriefMessage = document.getElementById("bvServerBriefMessage");
+const bvServerBriefContent = document.getElementById("bvServerBriefContent");
+let bvServerBriefGeneration = 0;
 let bvBriefLoadedFor = "";
 let bvCoverageLoadedFor = "";
 const bvCoveragePanel = document.getElementById("bvCoveragePanel");
@@ -779,6 +784,7 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
+  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) resetBvServerBrief();
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
@@ -7815,6 +7821,48 @@ function syncAiEmailIntakeControls(run) {
       : "Master Editor access and Microsoft 365 intake configuration are required.";
   }
 }
+
+function resetBvServerBrief() {
+  bvServerBriefGeneration++;
+  if (bvServerBriefPanel) bvServerBriefPanel.open = false;
+  if (bvServerBriefButton) bvServerBriefButton.disabled = false;
+  if (bvServerBriefMessage) bvServerBriefMessage.textContent = "";
+  if (bvServerBriefContent) bvServerBriefContent.textContent = "";
+}
+
+addListener(bvServerBriefButton, "click", async () => {
+  const scope = bvTaskScopeKey();
+  if (!scope || !canEditWorkspace()) return;
+  const generation = ++bvServerBriefGeneration;
+  const isCurrent = () => generation === bvServerBriefGeneration && scope === bvTaskScopeKey();
+  bvServerBriefButton.disabled = true;
+  bvServerBriefContent.textContent = "";
+  bvServerBriefMessage.textContent = "Generating saved-record snapshot...";
+  try {
+    const snapshot = await fetchJson("/api/bv-intelligence/brief");
+    if (!isCurrent()) return;
+    if (snapshot.source !== "saved-records" || !snapshot.brief?.ready || typeof snapshot.text !== "string" || !Number.isFinite(Date.parse(snapshot.generatedAt))) {
+      throw new Error("The server could not return a complete briefing.");
+    }
+    bvServerBriefMessage.textContent = "Generated " + new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",dateStyle:"medium",timeStyle:"short"}).format(new Date(snapshot.generatedAt)) + " Central time. Saved records only; no email sent.";
+    for (const block of snapshot.text.split("\n\n")) {
+      const section = document.createElement("section");
+      section.className = "ai-detail-section";
+      for (const line of block.split("\n")) {
+        const paragraph = document.createElement("p");
+        paragraph.className = "update-meta";
+        paragraph.textContent = line;
+        section.append(paragraph);
+      }
+      bvServerBriefContent.append(section);
+    }
+  } catch (error) {
+    if (!isCurrent()) return;
+    bvServerBriefMessage.textContent = error.status === 401 || error.status === 403 ? "Sign in with a current operating editor account to generate this briefing." : "Saved-record briefing unavailable. No email was sent and no records were changed.";
+  } finally {
+    if (isCurrent()) bvServerBriefButton.disabled = false;
+  }
+});
 
 function getBvConsolidatedBrief(coverage = getBvVisibleCoverage()) {
   const safety = getAiUpdateSafety();
