@@ -14,6 +14,7 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
   const records = new Map();
   const details = new Map();
   let active = null;
+  let activeRequest = "";
   const saved = read();
   for (const entry of (Array.isArray(saved) ? saved : [])) {
     if (!entry || typeof entry.owner !== "string" || !entry.id) continue;
@@ -35,11 +36,11 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
     const { owner, ...run } = record;
     return { ...run, ...(details.has(owner) ? { result: details.get(owner) } : {}) };
   }
-  function start(user) {
+  function start(user, { recoveryGraphMessageId = "" } = {}) {
     const owner = ownerKey(user);
     if (!owner) throw Object.assign(new Error("Authenticated editor required."), { statusCode: 403 });
     if (active) {
-      if (active.owner === owner) return get(user);
+      if (active.owner === owner && activeRequest === recoveryGraphMessageId) return get(user);
       throw Object.assign(new Error("Another manual email intake is already running."), { statusCode: 409 });
     }
     const prior = records.get(owner);
@@ -51,10 +52,11 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
     }
     details.delete(owner);
     active = record;
+    activeRequest = recoveryGraphMessageId;
     // No HTTP request remains open while Graph and AI analysis run.
     Promise.resolve().then(async () => {
       try {
-        const result = await runCheck({ user, onProgress: (progress) => {
+        const result = await runCheck({ user, recoveryGraphMessageId, onProgress: (progress) => {
           record.phase = progress.phase === "processing" ? "processing" : "scanning";
           record.progress = summary(progress);
           record.updatedAt = now();
@@ -72,6 +74,7 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
         record.phase = "finished";
         record.finishedAt = record.updatedAt = now();
         active = null;
+        activeRequest = "";
         safePersist();
       }
     });
