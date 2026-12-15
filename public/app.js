@@ -279,6 +279,9 @@ const tasksList = document.getElementById("tasksList");
 const companyTasks = document.getElementById("companyTasks");
 const aiUpdateInboxSummary = document.getElementById("aiUpdateInboxSummary");
 const bvIntelligenceStatus = document.getElementById("bvIntelligenceStatus");
+const bvDailyBriefContent = document.getElementById("bvDailyBriefContent");
+const bvDailyBriefPanel = document.getElementById("bvDailyBriefPanel");
+let bvBriefLoadedFor = "";
 let latestBvManualRun;
 const aiUpdateInboxMessage = document.getElementById("aiUpdateInboxMessage");
 const checkAiEmailIntakeButton = document.getElementById("checkAiEmailIntakeButton");
@@ -773,6 +776,9 @@ function setSignedInState(user) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
     latestBvManualRun = undefined;
+    bvBriefLoadedFor = "";
+    if (bvDailyBriefPanel) bvDailyBriefPanel.open = false;
+    if (bvDailyBriefContent) bvDailyBriefContent.textContent = "";
   }
   currentUser = user;
   const isSignedIn = Boolean(user);
@@ -7780,11 +7786,37 @@ function syncAiEmailIntakeControls(run) {
   }
 }
 
+function renderBvDailyBrief() {
+  if (!bvDailyBriefContent) return;
+  const safety = getAiUpdateSafety();
+  if (!currentUser || bvBriefLoadedFor !== currentUser.email || typeof safety.buildBvDailyBrief !== "function") {
+    bvDailyBriefContent.textContent = "Brief unavailable until current proposals load.";
+    return;
+  }
+  const brief = safety.buildBvDailyBrief(allAiUpdateProposals);
+  const groups = [
+    ["Newly staged today – pending review", brief.newPending],
+    ["Previously staged – still pending", brief.backlog],
+    ["Approved today – recorded decisions", brief.approved]
+  ];
+  const renderItem = item => `<article class="digest-preview-item">
+    <p class="highlight-value">${escapeHtml(getAiProposalInvestmentName(item))} • ${escapeHtml(getAiProposalEntity(item))}</p>
+    <p class="update-meta">${escapeHtml(getAiProposalTypeLabel(item))} • ${escapeHtml(item.subject || "No subject")} • Source ${escapeHtml(formatInvestorSourceDate(item.sourceDate))}</p>
+    <p class="update-notes">${escapeHtml(summarizeText(safety.formatAiUpdateProposalSummary ? safety.formatAiUpdateProposalSummary(item) : item.summary || "", ""))}</p>
+  </article>`;
+  bvDailyBriefContent.innerHTML = `
+    <p class="update-meta">${escapeHtml(brief.day)} (Central time) • ${brief.newPending.length} new pending • ${brief.backlog.length} older pending • ${brief.approved.length} approved today • ${brief.dismissedCount} dismissed today</p>
+    <p class="update-meta">Internal preview of your visible proposal queue only. Pending summaries are unverified; approved decisions are not a new verification of the underlying claims. No email has been sent. Mailbox and portfolio coverage are incomplete.</p>
+    ${groups.map(([title, items]) => `<section class="ai-detail-section"><h4>${escapeHtml(title)} (${items.length})</h4>${items.length ? `<div class="digest-preview-list">${items.map(renderItem).join("")}</div>` : '<p class="update-meta">None recorded.</p>'}</section>`).join("")}
+  `;
+}
+
 function renderAiUpdateInbox() {
   if (!aiUpdateInboxSummary || !aiUpdateInboxList || !aiUpdateProposalDetail) {
     return;
   }
   syncAiEmailIntakeControls();
+  renderBvDailyBrief();
 
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
   const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
@@ -9166,9 +9198,12 @@ async function loadTasks() {
 }
 
 async function loadAiUpdateProposals() {
+  const requestEmail = currentUser?.email;
   try {
     const data = await fetchJson("/api/ai-update-proposals");
+    if (!requestEmail || currentUser?.email !== requestEmail) return;
     allAiUpdateProposals = Array.isArray(data.proposals) ? data.proposals : [];
+    bvBriefLoadedFor = Array.isArray(data.proposals) ? requestEmail : "";
     const safety = getAiUpdateSafety();
     aiUpdateProposalCounts = safety.normalizeAiUpdateProposalCounts
       ? safety.normalizeAiUpdateProposalCounts(data)
@@ -9187,6 +9222,9 @@ async function loadAiUpdateProposals() {
     renderAiUpdateInbox();
     void monitorManualIntake();
   } catch (error) {
+    if (currentUser?.email !== requestEmail) return;
+    bvBriefLoadedFor = "";
+    renderBvDailyBrief();
     if (error.status === 401) {
       setSignedInState(null);
       allAiUpdateProposals = [];
