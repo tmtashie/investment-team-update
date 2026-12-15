@@ -38,7 +38,7 @@ function isMaterialPortfolioCorrespondence(source = {}) {
   // Never shortcut a source that might introduce another investment.
   if (/\b(?:new (?:deal|investment|opportunit\w*|venture)|invest(?:ing|ment)? in|introduc\w*|third[- ]party|another company|co[- ]investment|pitch deck|multiple opportunities)\b/i.test(body)) return false;
   const finance = /\b(?:line of credit|loc|credit (?:line|facility)|(?:bridge |term |senior |secured )?loan|promissory note|outstanding debt|note maturity)\b/i;
-  const event = /\b(?:extend(?:ed|ing)?|extension|renew(?:ed|al|ing)?|matur(?:e[ds]?|ity|ing)|due|expir(?:e[ds]?|ation|ing)|draw(?:n|ing)?|drawdown|outstanding|balance|increas\w*|reduc\w*|repay\w*|payment|interest rate|paid|funded|approved|signed|executed|amend\w*|default\w*|covenant\w*)\b|\$\s*\d|\b\d+(?:\.\d+)?\s*%/i;
+  const event = /\b(?:extend(?:ed|ing)?|extension|renew(?:ed|al|ing)?|matur(?:e[ds]?|ity|ing)|due|expir(?:e[ds]?|ation|ing)|draw(?:n|ing)?|drawdown|now outstanding|increas\w*|reduc\w*|repay\w*|repaid|payment|interest rate|paid|funded|approved|signed|executed|amend\w*|default\w*|covenant\w*)\b|\$\s*\d|\b\d+(?:\.\d+)?\s*%/i;
   const sentences = body.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
   return sentences.some(sentence => finance.test(sentence) && event.test(sentence));
 }
