@@ -34,7 +34,13 @@ function createBvIntelligenceAgent({ intakeService }) {
   return Object.freeze({
     runIntake: options => intakeService.checkForNewEmails(options),
     previewIntake: options => intakeService.previewEmails(options),
-    reanalyzeSource: options => intakeService.reanalyzeMessage(options)
+    reanalyzeSource: options => intakeService.reanalyzeMessage(options),
+    recoverSkippedSource: async ({ user, graphMessageId, onProgress = () => {} }) => {
+      onProgress({ phase: "processing", totalMessages: 1, completedMessages: 0 });
+      const result = await intakeService.reanalyzeMessage({ user, graphMessageId, recoverSkipped: true });
+      const processed = result.status === "processed" ? 1 : 0;
+      return { checked: 1, processed, skipped: processed ? 0 : 1, failed: 0, proposalsCreated: result.proposalsCreated || 0, results: [{ ...result, kind: "message" }] };
+    }
   });
 }
 
