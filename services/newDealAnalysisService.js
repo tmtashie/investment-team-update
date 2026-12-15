@@ -4,7 +4,7 @@ const {
   getRootDomain,
   normalizeMatchText
 } = require("./investmentMatchService");
-const { isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
+const { isMaterialPortfolioCorrespondence, isFinanceReviewCandidate } = require("./bvIntelligenceAgent");
 
 const MAX_SOURCE_TEXT_LENGTH = 60000;
 const MAX_LIST_ITEMS = 20;
@@ -914,6 +914,27 @@ function createNewDealAnalysisService({ callModel, houseDomains = [] }) {
         ].filter(Boolean).join("\n\n").slice(0, MAX_SOURCE_TEXT_LENGTH)
       };
       results.push({ opportunity, source: partitionSource, result: await analyzePotentialNewDeal({ source: partitionSource, investments }) });
+    }
+    // A new-deal classifier may decline genuine financing correspondence that
+    // does not seek new capital. Retry only one rejected, direct body-only
+    // partition with a unique sender-domain corroborated existing holding.
+    // The full update analyzer still enforces source evidence and proposal gates.
+    if (results.length === 1 && results[0].result.route === "not-a-deal" &&
+        isFinanceReviewCandidate(source)) {
+      const matchResult = generateInvestmentMatchCandidates({ source, investments, houseDomains });
+      if (matchResult.candidates.length === 1 && matchResult.best?.hasDomainEvidence &&
+          !matchResult.hasCompetingCandidate) {
+        const name = matchResult.best.investmentName;
+        const opportunity = {
+          name, opportunityId: opportunityIdentity(name),
+          opportunityIdentityKeys: opportunityIdentityKeys(name, []),
+          attachmentIds: [], emailEvidence: [], includeFullEmailBody: true
+        };
+        return [{opportunity, source: { ...source, opportunityName: name,
+          opportunityId: opportunity.opportunityId, opportunityIdentityKeys: opportunity.opportunityIdentityKeys,
+          sourceText: cleanString(source.emailBodyText, MAX_SOURCE_TEXT_LENGTH) },
+          result: {route: "existing-investment", matchResult, analysis: null}}];
+      }
     }
     return results;
   }

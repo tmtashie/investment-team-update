@@ -67,6 +67,25 @@ function describeSkippedSourceRouting({ message = {}, bodyText = "", investments
   ].join(" • ");
 }
 
+// Report counts only; never expose extracted text, document names, IDs, or
+// model warnings in the master-editor recovery summary.
+function describeSkippedAnalysisCoverage(processed = {}) {
+  const documents = Array.isArray(processed.documents) ? processed.documents : [];
+  const audits = (Array.isArray(processed.children) ? processed.children : []).map(child => child.audit).filter(Boolean);
+  const total = key => audits.reduce((sum, audit) => sum + Math.max(0, Number(audit.counts?.[key]) || 0), 0);
+  return [
+    "Analysis coverage:",
+    "documents " + documents.length,
+    "parsed " + documents.filter(doc => doc.extractionStatus === "parsed").length,
+    "not parsed or unresolved " + documents.filter(doc => doc.extractionStatus !== "parsed").length,
+    "update analyses " + audits.length,
+    "facts " + total("extractedFacts"),
+    "developments " + total("materialDevelopments"),
+    "proposed changes " + total("proposedChanges"),
+    "warnings " + total("warnings")
+  ].join(" • ");
+}
+
 function isMeaningfulBody(text) {
   const compact = cleanString(text, 60000)
     .replace(/\s+/g, " ")
@@ -1048,7 +1067,7 @@ function createAiEmailIntakeService({
       }
       if (!processed.proposals.length) {
         const outcome = processed.children.map(child => child.reason).filter(Boolean).join("; ") || "No safely actionable investment information found on recovery.";
-        const reason = outcome + " " + describeSkippedSourceRouting({ message, bodyText, investments, houseDomains });
+        const reason = outcome + " " + describeSkippedSourceRouting({ message, bodyText, investments, houseDomains }) + " " + describeSkippedAnalysisCoverage(processed);
         stateService.upsertEntry({ ...current, processedAt: analyzedAt, dispositionReason: reason, attachmentHashes: processed.attachmentHashes, attachments: processed.documents, analysisAudits: processed.children.map(child => child.audit).filter(Boolean) });
         return { ...resultSkeleton(message), status: "skipped", reason, proposalsCreated: 0, proposalIds: [], children: processed.children };
       }
@@ -1117,6 +1136,7 @@ module.exports = {
   attachmentHash,
   buildSkippedAnalysisAudit,
   describeSkippedSourceRouting,
+  describeSkippedAnalysisCoverage,
   createAiEmailIntakeService,
   getDeterministicEvidenceTypes,
   hasAutomatedExplicitInvestmentMatch,
