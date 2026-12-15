@@ -21,6 +21,8 @@ test("authenticated server brief uses saved records only, respects role and filt
   process.env.TEAM_USERS="editor@example.test:test-pass:editor,master@example.test:test-pass:master-editor,viewer@example.test:test-pass:dashboard-viewer";
   process.env.AI_EMAIL_INTAKE_ENABLED="false";
   process.env.AI_EMAIL_AUTO_MONITOR_ENABLED="false";
+  process.env.BV_BRIEF_DELIVERY_ENABLED="false";
+  process.env.BV_BRIEF_DELIVERY_RECIPIENT="master@example.test";
   const createdAt=new Date().toISOString();
   const inv=(id,company,entity,assetType="Private Investment",status="Approved")=>({id,company,entity,assetType,status,createdAt,reportUpdates:[]});
   const investments=[inv("visible","Visible Company","Beaman Ventures"),inv("hidden","Restricted IRA","Lee Beaman IRA"),inv("public","Restricted public stock","Lee Beaman","Public Stock"),
@@ -63,6 +65,18 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.doesNotMatch(JSON.stringify(body),/Restricted IRA|Restricted public|Restricted task|Hidden details/);
   assert.match(body.text,/no reminder synchronization, email check, or delivery was triggered/);
   const master=await login("master@example.test");
+  const delivery=base+"/api/bv-intelligence/delivery";
+  assert.equal((await fetch(delivery)).status,401);
+  assert.equal((await fetch(delivery,{headers:{cookie:editor}})).status,403);
+  assert.equal((await fetch(delivery,{headers:{cookie:viewer}})).status,403);
+  const disabled=await fetch(delivery,{headers:{cookie:master}});
+  assert.equal(disabled.status,200);
+  assert.match(disabled.headers.get("cache-control"),/no-store/);
+  assert.equal((await disabled.json()).available,false);
+  const post=(payload)=>fetch(delivery,{method:"POST",headers:{cookie:master,"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  assert.equal((await post({fingerprint:"a".repeat(64),recipient:"other@example.test"})).status,400);
+  assert.equal((await post({fingerprint:"a".repeat(64)})).status,403);
+  assert.equal(fs.existsSync(path.join(dir,"bv-brief-delivery")),false);
   const masterBody=await (await fetch(endpoint,{headers:{cookie:master}})).json();
   assert.equal(masterBody.brief.proposalSummary.newPending.count,3);
   // Signed but stale elevated role: reject when configured role does not match.
