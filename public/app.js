@@ -11669,17 +11669,17 @@ async function inspectSkippedSourceClick(event) {
     });
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
     const describe = item => (item.text || "(No text available)") +
-      (item.truncated ? "\\n[Excerpt limited; " + item.characters + " total characters]" : "");
+      (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
     const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
       result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
-      "CURRENT EMAIL BODY (quoted history excluded by the existing normalizer)", describe(result.body || {}),
+      "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
       ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
       "PREVIOUS ANALYSIS DIAGNOSTICS",
       ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
     ];
-    output.textContent = lines.filter(Boolean).join("\\n\\n");
+    output.textContent = lines.filter(Boolean).join("\n\n");
   } catch (error) {
-    if (error.status === 401) { setSignedInState(null); return; }
+    if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
     if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
   } finally {
     if (button.isConnected) button.disabled = false;
