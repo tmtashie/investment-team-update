@@ -1370,3 +1370,17 @@ test("manual preview and intake supply a scope predicate that excludes unrelated
   assert.match(run.results[1].reason, /Prior outcome: Not an investment update/);
   assert.ok(!run.results.some(row => row.graphMessageId === outsider.id));
 });
+
+ test("BV Intelligence skips an attachmentless routine introduction before calling the model and preserves its reason", async () => {
+  const body = "Hi Tyler, appreciate the intro. Great to connect. Would you have availability to connect on January 6th? I run a robotics company and a nonprofit.";
+  const harness = createHarness({
+    messages: [createMessage({subject:"Re: Introduction – Person A & Person B", bodyContentType:"text", body})],
+    analyzePotentialNewDeals: async () => { throw new Error("Routine message must not call the model."); }
+  });
+  const result=await harness.service.checkForNewEmails({user:{}});
+  assert.equal(result.skipped,1);
+  assert.equal(result.failed,0);
+  assert.equal(result.proposalsCreated,0);
+  assert.match(result.results[0].reason,/Introduction\/scheduling reply/);
+  assert.equal(harness.savedProposals.length,0);
+});
