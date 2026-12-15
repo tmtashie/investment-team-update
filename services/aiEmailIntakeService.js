@@ -1068,6 +1068,7 @@ function createAiEmailIntakeService({
       internetMessageId: message.internetMessageId,
       subject: message.subject,
       sender: message.sender,
+      receivedDateTime: message.receivedDateTime,
       status: "processed",
       reason: recoverSkipped ? "Recovered and staged for human review." : "",
       proposalIds,
