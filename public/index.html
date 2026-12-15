@@ -471,6 +471,13 @@
           <details id="bvDailyBriefPanel" class="subsection-card">
             <summary>Daily intelligence brief preview</summary>
             <div id="bvDailyBriefContent" aria-live="polite"></div>
+            <details class="subsection-card" id="bvServerBriefPanel">
+              <summary>Server-generated briefing snapshot</summary>
+              <p class="update-meta">Generate a fresh preview from saved records. No email is sent.</p>
+              <button class="secondary-button" type="button" id="bvServerBriefButton">Generate server briefing</button>
+              <p class="update-meta" aria-live="polite" id="bvServerBriefMessage"></p>
+              <div id="bvServerBriefContent"></div>
+            </details>
           </details>
           <details id="bvCoveragePanel" class="subsection-card">
             <summary>Private portfolio report coverage</summary>
