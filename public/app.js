@@ -286,6 +286,7 @@ let bvCoverageLoadedFor = "";
 const bvCoveragePanel = document.getElementById("bvCoveragePanel");
 const bvCoverageContent = document.getElementById("bvCoverageContent");
 let bvTasksLoadedFor = "";
+let bvTaskDraftScope = "";
 const bvFollowUpPanel = document.getElementById("bvFollowUpPanel");
 const bvFollowUpContent = document.getElementById("bvFollowUpContent");
 let latestBvManualRun;
@@ -785,6 +786,7 @@ function setSignedInState(user) {
     bvBriefLoadedFor = "";
     bvCoverageLoadedFor = "";
     bvTasksLoadedFor = "";
+    if (bvTaskDraftScope) resetTaskForm();
     if (bvFollowUpPanel) bvFollowUpPanel.open = false;
     if (bvFollowUpContent) bvFollowUpContent.textContent = "";
     clearSkippedSourceInspection();
@@ -795,6 +797,7 @@ function setSignedInState(user) {
   }
   if (currentUser?.role !== user?.role) {
     bvTasksLoadedFor = "";
+    if (bvTaskDraftScope) resetTaskForm();
     if (bvFollowUpContent) bvFollowUpContent.textContent = "";
   }
   if (user?.role !== "master-editor") clearSkippedSourceInspection();
@@ -5741,12 +5744,14 @@ function beginEditTask(taskId) {
   taskForm.elements.status.value = task.status || "Open";
   taskForm.elements.description.value = task.description || "";
   saveTaskButton.textContent = "Save task changes";
+  cancelTaskEditButton.textContent = "Cancel task edit";
   cancelTaskEditButton.classList.remove("hidden");
   taskMessage.textContent = `Editing task: ${task.title}`;
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function resetTaskForm() {
+  bvTaskDraftScope = "";
   taskForm.reset();
   editingTaskId.value = "";
   saveTaskButton.textContent = "Save task";
@@ -7904,6 +7909,9 @@ function openBvTaskDraft({title,company="",entity="",description=""} = {}) {
   taskForm.elements.entity.value = entity;
   taskForm.elements.category.value = "Follow-up";
   taskForm.elements.description.value = description;
+  bvTaskDraftScope = bvTaskScopeKey();
+  cancelTaskEditButton.textContent = "Discard draft";
+  cancelTaskEditButton.classList.remove("hidden");
   taskMessage.textContent = "Draft only. Review company, entity, assignee and due date, then Save task.";
   window.scrollTo({top:0,behavior:"smooth"});
 }
