@@ -175,6 +175,28 @@
       : summary;
   }
 
+  function buildBvIntelligenceStatus(config = {}, run = undefined) {
+    const monitoring = config.automaticMonitoring;
+    let mode = "Status unavailable";
+    if (monitoring && typeof monitoring.enabled === "boolean") {
+      mode = monitoring.enabled
+        ? (monitoring.configured ? "Automatic monitoring configured" : "Automatic monitoring needs attention")
+        : (config.enabled && config.configured ? "Manual intake only" : "Email intake unavailable");
+    }
+    const scope = config.allowedSendersConfigured || config.allowedDomainsConfigured
+      ? "Restricted sender scope" : "Sender restriction not confirmed";
+    const status = run === undefined ? "Status not loaded" : !run ? "No recorded intake"
+      : ({ running: "In progress", completed: "Completed", failed: "Failed", interrupted: "Interrupted" }[run.status] || "Unknown status");
+    const kind = run?.kind === "recovery" ? "Single-source recovery" : run?.kind === "inbox-check" ? "Inbox check" : "Previous intake";
+    const counts = {};
+    for (const key of ["checked", "processed", "skipped", "failed", "proposalsCreated", "scannedMessages"]) {
+      const value = run?.progress?.[key];
+      counts[key] = Number.isSafeInteger(value) && value >= 0 ? value : null;
+    }
+    return { mode, scope, status, kind, counts, scanLimitReached: run?.progress?.scanLimitReached === true,
+      timestamp: run?.finishedAt || run?.startedAt || "", recorded: Boolean(run) };
+  }
+
   function selectAiUpdateInboxProposals(proposals, showHistory = false) {
     const reviewed = new Set(["approved", "rejected", "superseded"]);
     return (Array.isArray(proposals) ? proposals : []).filter(proposal =>
@@ -457,6 +479,7 @@
     isVerified,
     normalizeAiUpdateProposalCounts,
     selectAiUpdateInboxProposals,
+    buildBvIntelligenceStatus,
     normalizeClosedFundraisingNarrative,
     sanitizeForActionableView,
     shouldRefreshInvestmentsAfterAiProposalAction,

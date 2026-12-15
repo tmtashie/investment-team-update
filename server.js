@@ -5214,7 +5214,7 @@ const server = http.createServer(async (request, response) => {
           folderName: microsoftGraphMailService.getSafeConfigStatus().folderName,
           results: (run.result.results || []).map((entry) => ({
             status: entry.status, kind: entry.kind,
-            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, reason: entry.reason, recoveryGraphMessageId: entry.recoveryGraphMessageId || "" } : {}),
+            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, receivedDateTime: entry.receivedDateTime || "", reason: entry.reason, recoveryGraphMessageId: entry.recoveryGraphMessageId || "" } : {}),
             proposalIds: (entry.proposalIds || []).filter(id => visibleIds.has(id))
           }))
         };

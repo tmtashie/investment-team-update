@@ -278,6 +278,8 @@ const editingTaskId = document.getElementById("editingTaskId");
 const tasksList = document.getElementById("tasksList");
 const companyTasks = document.getElementById("companyTasks");
 const aiUpdateInboxSummary = document.getElementById("aiUpdateInboxSummary");
+const bvIntelligenceStatus = document.getElementById("bvIntelligenceStatus");
+let latestBvManualRun;
 const aiUpdateInboxMessage = document.getElementById("aiUpdateInboxMessage");
 const checkAiEmailIntakeButton = document.getElementById("checkAiEmailIntakeButton");
 const previewAiEmailIntakeButton = document.getElementById("previewAiEmailIntakeButton");
@@ -770,6 +772,7 @@ function setSignedInState(user) {
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
+    latestBvManualRun = undefined;
   }
   currentUser = user;
   const isSignedIn = Boolean(user);
@@ -7735,7 +7738,28 @@ function renderAiEmailIntakePreview(result) {
   `;
 }
 
-function syncAiEmailIntakeControls() {
+function renderBvIntelligenceStatus() {
+  if (!bvIntelligenceStatus) return;
+  const build = getAiUpdateSafety().buildBvIntelligenceStatus;
+  if (typeof build !== "function") { bvIntelligenceStatus.textContent = "Intelligence status unavailable. Refresh the app."; return; }
+  const status = build(aiEmailIntakeConfig, latestBvManualRun);
+  const metric = key => status.counts[key] === null ? "—" : String(status.counts[key]);
+  bvIntelligenceStatus.innerHTML = `
+    <div class="update-head">
+      <div><h3>BV Intelligence</h3><p class="update-meta">${escapeHtml(status.scope)} • Human approval required</p></div>
+      <span class="status-chip">${escapeHtml(status.mode)}</span>
+    </div>
+    <p class="update-meta">${escapeHtml(status.recorded ? status.kind + " • " + status.status : status.status)}${status.timestamp ? " • " + escapeHtml(formatDiagnosticDateTime(status.timestamp)) : ""}</p>
+    ${status.recorded ? `<p class="update-meta">Checked ${metric("checked")} • Processed ${metric("processed")} • Skipped ${metric("skipped")} • Failed ${metric("failed")} • Proposals ${metric("proposalsCreated")}</p>` : ""}
+    ${status.scanLimitReached ? '<p class="update-meta">Scan limit reached; older messages may remain. This is not full portfolio coverage.</p>' : ""}
+    ${status.recorded && status.kind === "Single-source recovery" ? '<p class="update-meta">This recovery covers one selected source, not the entire inbox.</p>' : ""}
+    ${status.status === "Failed" || status.status === "Interrupted" ? '<p class="update-meta">Review the previous run before starting another check.</p>' : ""}
+  `;
+}
+
+function syncAiEmailIntakeControls(run) {
+  if (arguments.length) latestBvManualRun = run;
+  renderBvIntelligenceStatus();
   if (!checkAiEmailIntakeButton) {
     return;
   }
@@ -9043,6 +9067,9 @@ async function loadConfig() {
         mailboxUser: String(config.aiEmailIntake.mailboxUser || "").trim(),
         folderName: String(config.aiEmailIntake.folderName || "").trim(),
         maxMessagesPerRun: Number(config.aiEmailIntake.maxMessagesPerRun) || 0,
+        automaticMonitoring: config.aiEmailIntake.automaticMonitoring,
+        allowedSendersConfigured: Boolean(config.aiEmailIntake.allowedSendersConfigured),
+        allowedDomainsConfigured: Boolean(config.aiEmailIntake.allowedDomainsConfigured),
         houseDomains: Array.isArray(config.aiEmailIntake.houseDomains) ? config.aiEmailIntake.houseDomains : []
       }
     : {
@@ -11449,7 +11476,7 @@ addListener(openAiUpdateAnalyzerButton, "click", () => {
 
 function showManualIntakeRun(run) {
   manualIntakeRunning = run?.status === "running";
-  if (!run) { syncAiEmailIntakeControls(); return; }
+  if (!run) { syncAiEmailIntakeControls(run); return; }
   const progress = run.progress || {};
   if (manualIntakeRunning) {
     renderAiEmailIntakeResult(null);
@@ -11463,7 +11490,7 @@ function showManualIntakeRun(run) {
       ? `Microsoft 365 check complete. ${progress.checked || 0} allowed-source emails checked; ${progress.processed || 0} processed, ${progress.skipped || 0} skipped, ${progress.failed || 0} failed; ${progress.proposalsCreated || 0} proposals staged.`
       : run.error || "Intake did not complete. Review staged proposals before retrying.";
   }
-  syncAiEmailIntakeControls();
+  syncAiEmailIntakeControls(run);
 }
 
 async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
@@ -11518,6 +11545,7 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
   } catch (error) {
     if (error.status === 401) { setSignedInState(null); return; }
     if (error.status === 409 || error.status === 403) manualIntakeRunning = false;
+    syncAiEmailIntakeControls(undefined);
     if (currentUser && currentUser.email === email && aiUpdateInboxMessage) {
       aiUpdateInboxMessage.textContent = error.status === 409
         ? error.message : "Unable to confirm intake status. Refresh the inbox to reconnect; do not start another check until status is known.";
