@@ -91,3 +91,46 @@ test("internal domains and subdomains are held out of the review without changin
   assert.equal(result.rows.find(x=>x.company==="A").internalContact,true);
   assert.equal(result.rows.find(x=>x.company==="D").internalContact,false);
 });
+
+test("consumer email providers are held for separate review but current inbound approval remains unchanged",()=>{
+  const records=group([record("A","Beaman Ventures","person@gmail.com"),record("B","Lee Beaman","person@icloud.com"),record("C","Lee Beaman","approved@yahoo.com"),record("D","Lee Beaman","reports@fund.example")]);
+  const result=buildBvSenderCoverage(records,{allowedSenders:"approved@yahoo.com"},now);
+  assert.equal(result.expansionReview.consumerHeldCount,2);
+  assert.deepEqual(result.expansionReview.candidates.map(x=>x.email),["reports@fund.example"]);
+  assert.equal(result.counts["approved-contact"],1);
+  assert.equal(result.counts["not-approved"],3);
+});
+const {buildBvSenderExpansionPacket}=require("../public/aiUpdateSafety");
+test("pilot packet uses actual eligible unique contacts and projects saved contact matches without approval",()=>{
+  const rows=group([record("A","Beaman Ventures","approved@fund.example"),record("B","Lee Beaman","shared@fund.example"),record("C","Beaman Ventures","shared@fund.example",{reportUpdates:[{date:"2026-01-01"}]}),record("D","Beaman Ventures","person@gmail.com"),record("E","Lee Beaman","")]);
+  const result=buildBvSenderCoverage(rows,{allowedSenders:"approved@fund.example,unlinked@fund.example"},now);
+  const packet=buildBvSenderExpansionPacket(result,["SHARED@fund.example","shared@fund.example"]);
+  assert.equal(packet.ready,true);
+  assert.deepEqual(packet.emails,["shared@fund.example"]);
+  assert.equal(packet.currentSenders,2);
+  assert.equal(packet.projectedSenders,3);
+  assert.equal(packet.currentMatches,1);
+  assert.equal(packet.projectedMatches,3);
+  assert.equal(packet.linkedCount,2);
+  assert.equal(packet.sharedCount,1);
+  assert.equal(packet.missing,1);
+  assert.equal(packet.older,1);
+  assert.match(packet.text,/review only/);
+  assert.match(packet.text,/verify all linked positions/);
+  assert.doesNotMatch(packet.text,/unlinked@|person@gmail|approved@fund/);
+  assert.equal(result.counts["approved-contact"],1);
+  assert.equal(buildBvSenderExpansionPacket(result,["person@gmail.com"]).ready,false);
+  assert.equal(buildBvSenderExpansionPacket(result,["approved@fund.example"]).ready,false);
+  assert.equal(buildBvSenderExpansionPacket(result,["unknown@fund.example"]).ready,false);
+  assert.equal(buildBvSenderExpansionPacket(result,[]).ready,false);
+});
+test("pilot packet fails closed on unrestricted or stale scopes and batches larger than ten",()=>{
+  const records=group(Array.from({length:11},(_,i)=>record("Company "+i,"Beaman Ventures","sender"+i+"@fund.example")));
+  const audit=buildBvSenderCoverage(records,{allowedSenders:"existing@fund.example"},now);
+  const emails=audit.expansionReview.candidates.map(x=>x.email);
+  assert.equal(buildBvSenderExpansionPacket(audit,emails).ready,false);
+  assert.equal(buildBvSenderExpansionPacket({...audit,approvedSenderCount:0},emails.slice(0,1)).ready,false);
+  const changed={...audit,rows:audit.rows.map(row=>row.contactEmail===emails[0]?{...row,domainPermitted:false}:row)};
+  assert.equal(buildBvSenderExpansionPacket(changed,emails.slice(0,1)).ready,false);
+  assert.equal(buildBvSenderExpansionPacket(audit,emails.slice(0,10)).ready,true);
+});
