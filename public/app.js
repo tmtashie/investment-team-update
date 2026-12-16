@@ -12712,9 +12712,9 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
   if (action === "reanalyze-source-message" && proposalId) {
     const pending = allAiUpdateProposals.find(item => item.id === proposalId);
     if (!isMasterEditor() || !pending || pending.status !== "pending") return;
-    const confirmed = window.confirm(isExplicitForwardedReport(pending)
-      ? "Refresh only this pending forwarded investment report? The exact source and existing investment match will be revalidated. No duplicate, investment approval, or external email is authorized."
-      : "Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
+    const confirmed = isExplicitForwardedReport(pending)
+      ? window.confirm("Refresh only this pending forwarded investment report? The exact source and existing investment match will be revalidated. No duplicate, investment approval, or external email is authorized.")
+      : window.confirm("Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
     if (!confirmed) return;
     target.disabled = true;
     try {
