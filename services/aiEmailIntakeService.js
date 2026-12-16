@@ -1047,39 +1047,41 @@ function createAiEmailIntakeService({
   }
 
 
+  function historicalExactSenders() {
+    return new Set(senderAllowlist.filter(sender=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(sender)));
+  }
+  function classifyHistoricalMessage(message,now,window=null) {
+    const id=cleanString(message.id||message.graphMessageId,500);
+    const internetMessageId=cleanString(message.internetMessageId,500);
+    const sender=cleanString(message.sender,320).toLowerCase();
+    const stamp=Date.parse(message.receivedDateTime);
+    if (!id || !internetMessageId || !historicalExactSenders().has(sender) || !senderAllowed(sender,senderAllowlist,domainAllowlist) ||
+        !Number.isFinite(stamp) || stamp>now.getTime() || (window && (stamp<Date.parse(window.since)||stamp>=Date.parse(window.until)))) return null;
+    const identity={id,graphMessageId:id,internetMessageId};
+    const prior=stateService.findByMessage(identity);
+    if ((prior?.proposalIds||[]).length || hasAnySourceProposal(prior||identity)) return null;
+    if (!prior) return {status:"not-yet-ingested",reason:"No prior intake state or source proposal was found.",prior:null};
+    if (prior.graphMessageId!==id || prior.internetMessageId!==internetMessageId ||
+        cleanString(prior.sender,320).toLowerCase()!==sender) return null;
+    if (prior.status==="skipped") return {status:"previously-skipped",reason:"Preserved skipped source without a previous proposal; review before recovery.",prior};
+    if (["failed","reserved"].includes(prior.status) && previewMessageEligibility(identity,prior,{allowed:true},now).status==="eligible") {
+      return {status:"retry-eligible",reason:"An earlier failed or stale attempt may be reviewed before retry.",prior};
+    }
+    return null;
+  }
+
   // Discover candidate metadata only. No AI, body/attachment fetch, state
   // reservation, checkpoint, proposal, upload, email or live record write.
   async function previewHistoricalEmails({user,fromDate,throughDate,now=new Date()}={}) {
     const reject=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
     if (user?.role!=="master-editor") throw reject("Master Editor access is required.",403);
     const window=historicalPreviewWindow(fromDate,throughDate,now);
-    const exact=new Set(senderAllowlist.filter(sender=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(sender)));
+    const exact=historicalExactSenders();
     if (!exact.size) throw reject("Historical preview requires explicit approved sender addresses.",403);
     if (!graphMailService?.isConfigured() || typeof graphMailService.previewHistoricalIntakeMessages!=="function") {
       throw reject("Historical Microsoft 365 preview is not configured.",400);
     }
-    const inWindow=message=>{
-      const stamp=Date.parse(message.receivedDateTime);
-      return Number.isFinite(stamp) && stamp>=Date.parse(window.since) && stamp<Date.parse(window.until);
-    };
-    function classify(message) {
-      const id=cleanString(message.id||message.graphMessageId,500);
-      const internetMessageId=cleanString(message.internetMessageId,500);
-      const sender=cleanString(message.sender,320).toLowerCase();
-      if (!id || !internetMessageId || !exact.has(sender) || !senderAllowed(sender,senderAllowlist,domainAllowlist) || !inWindow(message)) return null;
-      const identity={id,graphMessageId:id,internetMessageId};
-      const prior=stateService.findByMessage(identity);
-      // Never rediscover a source with any existing/previous staged proposal.
-      if ((prior?.proposalIds||[]).length || hasAnySourceProposal(prior||identity)) return null;
-      if (!prior) return {status:"not-yet-ingested",reason:"No prior intake state or source proposal was found."};
-      if (prior.graphMessageId!==id || prior.internetMessageId!==internetMessageId ||
-          cleanString(prior.sender,320).toLowerCase()!==sender) return null;
-      if (prior.status==="skipped") return {status:"previously-skipped",reason:"Preserved skipped source without a previous proposal; review before recovery."};
-      if (["failed","reserved"].includes(prior.status) && previewMessageEligibility(identity,prior,{allowed:true},now).status==="eligible") {
-        return {status:"retry-eligible",reason:"An earlier failed or stale attempt may be reviewed before retry."};
-      }
-      return null;
-    }
+    const classify=message=>classifyHistoricalMessage(message,now,window);
     const run=await graphMailService.previewHistoricalIntakeMessages({since:window.since,until:window.until,selectMessage:message=>Boolean(classify(message))});
     const seen=new Set();
     const messages=[];
@@ -1093,7 +1095,62 @@ function createAiEmailIntakeService({
     }
     return {configured:true,source:"historical-metadata-only",window,folderName:run.folderName,configuredSenderCount:exact.size,
       scannedMessages:run.scannedMessages,pagesScanned:run.pagesScanned,scanLimitReached:run.scanLimitReached===true,
-      maxPages:run.maxPages,maxCandidates:run.maxCandidates,messages};
+      maxPages:run.maxPages,maxCandidates:run.maxCandidates,routingPageSize:run.routingPageSize,messages};
+  }
+
+  // Called only with a server-issued, authenticated preview selection. Revalidate
+  // exact sender, both stable IDs, time, and absence of ANY source proposal
+  // before retrieving content and again immediately before staging.
+  async function recoverHistoricalSource({user,candidate,now=new Date()}={}) {
+    const reject=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode});
+    if (user?.role!=="master-editor") throw reject("Master Editor access is required.",403);
+    if (!candidate || typeof candidate.graphMessageId!=="string" || typeof candidate.internetMessageId!=="string" ||
+        !candidate.graphMessageId || !candidate.internetMessageId || !candidate.sender || !Number.isFinite(Date.parse(candidate.receivedDateTime)) ||
+        !["not-yet-ingested","previously-skipped","retry-eligible"].includes(candidate.eligibilityStatus)) throw reject("A valid historical preview selection is required.",400);
+    if (!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById!=="function" ||
+        typeof sourceProposalSnapshot!=="function" || typeof reconcilePendingSourceOpportunities!=="function") throw reject("Historical recovery is not configured.",400);
+    const classification=message=>classifyHistoricalMessage(message,now);
+    const initial=classification(candidate);
+    if (!initial || initial.status!==candidate.eligibilityStatus) throw reject("The selected source is no longer eligible. Run a new historical preview.");
+    const stateFingerprint=JSON.stringify(initial.prior);
+    const id=candidate.graphMessageId;
+    const selectionMatches=message=>{
+      if ((message.id||message.graphMessageId)!==id || message.internetMessageId!==candidate.internetMessageId ||
+        cleanString(message.sender,320).toLowerCase()!==cleanString(candidate.sender,320).toLowerCase() ||
+        Date.parse(message.receivedDateTime)!==Date.parse(candidate.receivedDateTime)) return false;
+      const current=classification(message);
+      return current?.status===candidate.eligibilityStatus && JSON.stringify(current.prior)===stateFingerprint;
+    };
+    const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
+    if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
+    const sourceMessageKey=stateService.messageDedupeKey(message);
+    const expectedSnapshot=sourceProposalSnapshot(sourceMessageKey);
+    if (expectedSnapshot.length) throw reject("Prior source proposals prevent recovery.");
+    const allInvestments=readInvestments();
+    const visible=filterInvestmentsForUser(allInvestments,user);
+    const visibleIds=new Set(visible.map(investment=>investment.id));
+    const investments=groupIntakePositions(visible);
+    const restrictedInvestments=groupIntakePositions(allInvestments.filter(investment=>!visibleIds.has(investment.id)));
+    const entitiesForUser=entities.filter(entity=>canViewEntity(user,entity));
+    const analyzedAt=new Date().toISOString();
+    const bodyText=normalizeEmailBody(message);
+    const processed=await processPotentialNewDeals({message,bodyText,investments,restrictedInvestments,entitiesForUser,analyzedAt,deferProposalPersistence:true});
+    // No prior proposal may be replaced, resurrected, or modified by recovery.
+    if (!selectionMatches(message) || sourceProposalSnapshot(sourceMessageKey).length) throw reject("Source state changed during historical recovery.");
+    if (processed.children.some(child=>child.status==="failed")) throw reject("Historical analysis did not complete; review before retrying.",502);
+    if (processed.proposals.some(proposal=>proposal.status!=="pending")) throw reject("Recovery must produce pending proposals only.",502);
+    let proposalIds=[];
+    if (processed.proposals.length) {
+      const reconciled=reconcilePendingSourceOpportunities({sourceMessageKey,canonicalEntries:processed.proposals,expectedSnapshot,reviewer:user.email,reconciledAt:analyzedAt});
+      proposalIds=reconciled.proposals.map(proposal=>proposal.id);
+    }
+    const status=proposalIds.length?"processed":"skipped";
+    const reason=status==="processed"?"Recovered and staged for human review.":(processed.children.map(child=>child.reason).filter(Boolean).join("; ")||"No safely actionable investment information found.");
+    stateService.upsertEntry({graphMessageId:message.id,internetMessageId:message.internetMessageId,conversationId:message.conversationId,
+      mailbox:message.mailbox,folderId:message.folderId,subject:message.subject,sender:message.sender,receivedDateTime:message.receivedDateTime,
+      attachmentHashes:processed.attachmentHashes,attachments:processed.documents,processedAt:analyzedAt,proposalIds,status,error:"",
+      analysisAudits:processed.children.map(child=>child.audit).filter(Boolean),dispositionReason:reason});
+    return {...resultSkeleton(message),status,reason,proposalIds,proposalsCreated:proposalIds.length,children:processed.children};
   }
 
   // Explicit master-editor inspection of a preserved skipped source. Read only:
@@ -1284,6 +1341,7 @@ function createAiEmailIntakeService({
     normalizeEmailBody,
     previewEmails,
     previewHistoricalEmails,
+    recoverHistoricalSource,
     inspectSkippedSource,
     reanalyzeMessage
   };

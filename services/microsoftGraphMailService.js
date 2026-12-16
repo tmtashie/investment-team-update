@@ -437,7 +437,8 @@ function createMicrosoftGraphMailService({
 
   // Scheduled intake observes the same metadata-only selection boundary as
   // manual intake, while preserving the chronological checkpoint and cursor.
-  async function listScheduledMessages(token, folderId, { since, continuationCursor, canonicalMailboxId, selectMessage } = {}) {
+  async function listScheduledMessages(token, folderId, { since, continuationCursor, canonicalMailboxId, selectMessage, routingPageSize = config.maxMessagesPerRun } = {}) {
+    if (!Number.isSafeInteger(routingPageSize) || routingPageSize < 1 || routingPageSize > 50) throw graphError("Invalid routing page size.",400);
     const sinceDate = new Date(since || "");
     if (!Number.isFinite(sinceDate.getTime())) {
       throw graphError("Scheduled intake requires a valid checkpoint timestamp.", 400);
@@ -449,7 +450,7 @@ function createMicrosoftGraphMailService({
       payload = await graphGetContinuation(continuationCursor, token, folderId, cursorOptions);
     } else {
       const query = new URLSearchParams();
-      query.set("$top", String(config.maxMessagesPerRun));
+      query.set("$top", String(routingPageSize));
       query.set("$orderby", "receivedDateTime asc");
       query.set("$filter", `receivedDateTime ge ${scheduledSince}`);
       query.set("$select", routingFields);
@@ -469,7 +470,7 @@ function createMicrosoftGraphMailService({
     }
     // Never truncate a page: advancing a cursor past eligible messages would
     // lose coverage. A malformed oversized response fails closed.
-    if (messages.length > config.maxMessagesPerRun) throw graphError("Scheduled routing page exceeded the configured intake limit.", 502);
+    if (messages.length > routingPageSize) throw graphError("Scheduled routing page exceeded the configured intake limit.", 502);
     const nextLink = payload && payload["@odata.nextLink"]
       ? validateContinuationUrl(payload["@odata.nextLink"], folderId, cursorOptions)
       : "";
@@ -610,7 +611,7 @@ function createMicrosoftGraphMailService({
     const token=await getAccessToken();
     const {canonicalMailboxId,...folder}=await resolveFolder(token);
     const selected=[],seen=new Set(),seenCursors=new Set();
-    const maxPages=12,maxCandidates=20;
+    const maxPages=12,maxCandidates=20,routingPageSize=50;
     let continuationCursor="",scannedMessages=0,pagesScanned=0,scanLimitReached=false,reachedEnd=false;
     const inWindow=message=>{
       const stamp=Date.parse(message.receivedDateTime);
@@ -619,13 +620,13 @@ function createMicrosoftGraphMailService({
     };
     const eligible=message=>inWindow(message) && selectMessage(message);
     for (let index=0;index<maxPages;index++) {
-      const page=await listScheduledMessages(token,folder.id,{since:new Date(start).toISOString(),continuationCursor,canonicalMailboxId,
+      const page=await listScheduledMessages(token,folder.id,{since:new Date(start).toISOString(),continuationCursor,canonicalMailboxId,routingPageSize,
         selectMessage:message=>{
           const stamp=Date.parse(message.receivedDateTime);
           if (Number.isFinite(stamp) && stamp>=end) reachedEnd=true;
           return eligible(message);
         }});
-      if (page.scannedMessages>config.maxMessagesPerRun) throw graphError("Historical routing page exceeded its configured limit.",502);
+      if (page.scannedMessages>routingPageSize) throw graphError("Historical routing page exceeded its configured limit.",502);
       pagesScanned++;
       scannedMessages+=page.scannedMessages;
       for (const candidate of page.messages) {
@@ -649,7 +650,7 @@ function createMicrosoftGraphMailService({
       messages.push({graphMessageId:message.id,internetMessageId:message.internetMessageId,sender:message.sender,
         subject:message.subject,receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments});
     }
-    return {folderName:folder.displayName,scannedMessages,pagesScanned,scanLimitReached,maxPages,maxCandidates,messages};
+    return {folderName:folder.displayName,scannedMessages,pagesScanned,scanLimitReached,maxPages,maxCandidates,routingPageSize,messages};
   }
 
   async function fetchIntakeMessages({ since = "", continuationCursor = "", selectMessage } = {}) {

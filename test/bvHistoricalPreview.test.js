@@ -80,12 +80,15 @@ test("Historical preview fails closed on an untrusted cursor or changed sender",
 test("Page cap warns about partial coverage without following the next page",async()=>{
   const responses=prefix();
   for(let i=1;i<=12;i++){
-    const params=new URLSearchParams({"$top":"10","$orderby":"receivedDateTime asc","$filter":"receivedDateTime ge "+window.since,"$select":"id,internetMessageId,from,sender,receivedDateTime","$skip":String(i)});
-    responses.push(response({value:[raw("unapproved-"+i,"else@example.test")],"@odata.nextLink":"https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?"+params}));
+    const params=new URLSearchParams({"$top":"50","$orderby":"receivedDateTime asc","$filter":"receivedDateTime ge "+window.since,"$select":"id,internetMessageId,from,sender,receivedDateTime","$skip":String(i)});
+    responses.push(response({value:Array.from({length:50},(_,j)=>raw("unapproved-"+i+"-"+j,"else@example.test")),"@odata.nextLink":"https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?"+params}));
   }
   const {service,calls}=setup(responses);
   const result=await service.previewHistoricalIntakeMessages({since:window.since,until:window.until,selectMessage:m=>m.sender===sender});
   assert.equal(result.pagesScanned,12);
+  assert.equal(result.scannedMessages,600);
+  assert.equal(result.routingPageSize,50);
+  assert.equal(new URL(calls[2].url).searchParams.get("$top"),"50");
   assert.equal(result.scanLimitReached,true);
   assert.equal(result.messages.length,0);
   assert.equal(calls.length,14);

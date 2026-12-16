@@ -19,6 +19,7 @@ const { createBvBriefSchedule } = require("./services/bvBriefScheduleService");
 const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS, summarizeMonitorHealth } = require("./services/internalEmailMonitorService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
+const { createHistoricalSelectionStore } = require("./services/historicalSelectionStore");
 const {
   createAiEmailPollingService,
   verifySchedulerBearerToken
@@ -1572,6 +1573,7 @@ const aiEmailIntakeService = createAiEmailIntakeService({
 
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
 const intakeCoordinator = createIntakeCoordinator();
+const historicalSelections=createHistoricalSelectionStore();
 
 // Render uses one application instance and a persistent data disk. Persist only
 // progress/counts and run ownership; source-level results stay in memory.
@@ -1582,9 +1584,11 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
     writeJsonFile(temporary, value);
     fs.renameSync(temporary, MANUAL_EMAIL_INTAKE_RUN_FILE);
   },
-  runCheck: (options) => options.recoveryGraphMessageId
-    ? bvIntelligenceAgent.recoverSkippedSource({ ...options, graphMessageId: options.recoveryGraphMessageId })
-    : bvIntelligenceAgent.runIntake(options),
+  runCheck: (options) => options.historicalCandidate
+    ? bvIntelligenceAgent.recoverHistorical({...options,candidate:options.historicalCandidate})
+    : options.recoveryGraphMessageId
+      ? bvIntelligenceAgent.recoverSkippedSource({ ...options, graphMessageId: options.recoveryGraphMessageId })
+      : bvIntelligenceAgent.runIntake(options),
   acquireIntake: intakeCoordinator.acquire,
   onError: () => console.error("Manual email intake job or status persistence failed.")
 });
@@ -5361,7 +5365,10 @@ const server = http.createServer(async (request, response) => {
     }
     try {
       const payload = request.method === "POST" ? await parseRequestBody(request) : {};
-      if (!payload || typeof payload !== "object" || Array.isArray(payload) || (Object.hasOwn(payload, "recoveryGraphMessageId") && (typeof payload.recoveryGraphMessageId !== "string" || !payload.recoveryGraphMessageId.trim()))) {
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+          Object.keys(payload).some(key=>!["recoveryGraphMessageId","historicalRecoveryToken"].includes(key)) ||
+          (Object.hasOwn(payload,"historicalRecoveryToken") && (Object.hasOwn(payload,"recoveryGraphMessageId") || typeof payload.historicalRecoveryToken!=="string" || !/^[a-f0-9]{64}$/.test(payload.historicalRecoveryToken))) ||
+          (Object.hasOwn(payload, "recoveryGraphMessageId") && (typeof payload.recoveryGraphMessageId !== "string" || !payload.recoveryGraphMessageId.trim()))) {
         sendJson(response, 400, { error: "Invalid intake request." });
         return;
       }
@@ -5370,7 +5377,19 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 403, { error: "Master Editor access and a valid preserved source are required." });
         return;
       }
-      const run = request.method === "POST" ? manualEmailIntakeRuns.start(user, { recoveryGraphMessageId }) : manualEmailIntakeRuns.get(user);
+      let run;
+      if (request.method==="POST" && payload.historicalRecoveryToken) {
+        if (user.role!=="master-editor" || TEAM_USERS[user.email]?.role!=="master-editor") {
+          sendJson(response,403,{error:"Current individual Master Editor access is required."},{"Cache-Control":"no-store"});return;
+        }
+        const token=payload.historicalRecoveryToken;
+        const candidate=historicalSelections.resolve(user,token);
+        run=manualEmailIntakeRuns.start(user,{historicalCandidate:candidate,historicalRequestKey:token});
+        // Only accepted starts consume the selection; busy conflicts may be retried.
+        historicalSelections.consume(user,token);
+      } else {
+        run=request.method==="POST"?manualEmailIntakeRuns.start(user,{recoveryGraphMessageId}):manualEmailIntakeRuns.get(user);
+      }
       if (run && run.result) {
         const visibleIds = new Set(filterAiUpdateProposalsForUser(
           readAiUpdateProposals(), user, readInvestmentSnapshot()
@@ -5412,7 +5431,7 @@ const server = http.createServer(async (request, response) => {
       const result=await intakeCoordinator.run(()=>bvIntelligenceAgent.previewHistorical({
         user,fromDate:url.searchParams.get("from"),throughDate:url.searchParams.get("through")
       }));
-      sendJson(response,200,result,headers);
+      sendJson(response,200,{...result,messages:historicalSelections.issue(user,result.messages)},headers);
     } catch(error) {
       const code=[400,403,409].includes(error.statusCode)?error.statusCode:502;
       const message=code===400?"Select a valid Central date range of up to 30 days in the past year; confirm intake configuration.":

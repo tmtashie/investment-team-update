@@ -7875,7 +7875,10 @@ function syncBvHistoricalPreviewControls() {
   }
   const enabled=Boolean(aiEmailIntakeConfig.enabled && aiEmailIntakeConfig.configured);
   bvHistoricalFrom.disabled=bvHistoricalThrough.disabled=bvHistoricalPreviewPending;
-  bvHistoricalPreviewButton.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning;
+  bvHistoricalPreviewButton.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling;
+  for (const button of bvHistoricalPreviewOutput?.querySelectorAll("[data-historical-recovery]")||[]) {
+    button.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling;
+  }
 }
 function renderBvHistoricalPreview(result) {
   if (!bvHistoricalPreviewOutput) return;
@@ -7889,13 +7892,25 @@ function renderBvHistoricalPreview(result) {
   append(bvHistoricalPreviewOutput,result.scanLimitReached
     ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
     : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
-  append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed.");
+  append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Select one source for analysis only if desired; selections expire after 20 minutes.");
   const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
   for (const message of messages) {
     const row=document.createElement("article");row.className="digest-preview-item";
     append(row,message.subject||"No subject","highlight-value");
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
+    if (typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
+      const button=document.createElement("button");
+      button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
+      button.textContent="Analyze this source for review";
+      button.addEventListener("click",()=>{
+        if (!row.isConnected || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || bvHistoricalPreviewPending || button.disabled) return;
+        if (!window.confirm("Analyze only this selected email and supported attachments? Any investment proposals will be pending your review. No portfolio records will be updated and no email sent.")) return;
+        bvHistoricalPreviewOutput.textContent="Selected one source for analysis. Follow its status in the AI Update Inbox. Run a new preview before selecting another source.";
+        monitorManualIntake({start:true,historicalRecoveryToken:message.recoveryToken});
+      });
+      row.append(button);
+    }
     bvHistoricalPreviewOutput.append(row);
   }
 }
@@ -12160,7 +12175,7 @@ async function inspectSkippedSourceClick(event) {
 }
 
 
-async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" } = {}) {
+async function monitorManualIntake({ start = false, recoveryGraphMessageId = "", historicalRecoveryToken = "" } = {}) {
   if (manualIntakePolling || !currentUser || !canEditWorkspace() || !aiEmailIntakeConfig.enabled || !aiEmailIntakeConfig.configured) return;
   const email = currentUser.email;
   manualIntakePolling = true;
@@ -12176,9 +12191,9 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
     let data;
     if (start) {
       try {
-        data = await fetchJson("/api/ai-email-intake/check", { method: "POST", headers: {"Content-Type":"application/json"}, ...(recoveryGraphMessageId ? { body: JSON.stringify({ recoveryGraphMessageId }) } : {}) });
+        data = await fetchJson("/api/ai-email-intake/check", { method: "POST", headers: {"Content-Type":"application/json"}, ...(historicalRecoveryToken ? {body:JSON.stringify({historicalRecoveryToken})} : recoveryGraphMessageId ? { body: JSON.stringify({ recoveryGraphMessageId }) } : {}) });
       } catch (error) {
-        if (error.status === 401 || error.status === 403 || error.status === 409) throw error;
+        if (error.status === 401 || error.status === 403 || error.status === 409 || error.status === 400) throw error;
         startUnconfirmed = true;
         if (aiUpdateInboxMessage) aiUpdateInboxMessage.textContent = "Start response was interrupted. Checking server status without resubmitting...";
       }
@@ -12211,7 +12226,7 @@ async function monitorManualIntake({ start = false, recoveryGraphMessageId = "" 
     }
   } catch (error) {
     if (error.status === 401) { setSignedInState(null); return; }
-    if (error.status === 409 || error.status === 403) manualIntakeRunning = false;
+    if (error.status === 409 || error.status === 403 || error.status === 400) manualIntakeRunning = false;
     syncAiEmailIntakeControls(undefined);
     if (currentUser && currentUser.email === email && aiUpdateInboxMessage) {
       aiUpdateInboxMessage.textContent = error.status === 409
