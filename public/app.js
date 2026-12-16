@@ -12246,6 +12246,12 @@ async function inspectSkippedSourceClick(event,historical=null) {
       result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
       ...(result.eligibilityStatus==="not-yet-ingested"?["Not yet ingested — this was inspection only."]:result.eligibilityStatus==="retry-eligible"?["Earlier failed or stale attempt — this was inspection only."]:[]),
       ...(result.attention?.kind==="funding-action"?["Funding notice — source inspection only. No proposal, payment, or transaction is authorized."]:[]),
+      ...(historical&&result.investmentIdentity?["SAVED INVESTMENT IDENTITY — READ ONLY",
+        ...(result.investmentIdentity.status==="candidate"?[
+          "Candidate: "+result.investmentIdentity.company+" • "+result.investmentIdentity.entity,
+          result.investmentIdentity.evidence
+        ]:["No safe unique candidate established."]),
+        result.investmentIdentity.reason]:[]),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
       ...(result.originalBody?["ORIGINAL MESSAGE EXCERPT (may include forwarded or quoted content; verify original sender and claims)",describe(result.originalBody)]:[]),
       ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
