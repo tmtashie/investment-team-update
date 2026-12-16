@@ -1545,3 +1545,96 @@ test("an advisor’s quoted HTML or preview text cannot select the holding", asy
   assert.equal(harness.analyzeCalls.length,0);
   assert.equal(harness.savedProposals.length,0);
 });
+
+test("direct restricted intake stages same-issuer updates only for source-identified entities", async () => {
+  const sender="operator@example.test";
+  const rows=[
+    {id:"water-bv",company:"Example Water",entity:"Beaman Ventures"},
+    {id:"water-lee",company:"Example Water",entity:"Lee Beaman"}
+  ];
+  const report="Example Water sold 57 units this quarter and improved its operating pipeline.";
+  const cases=[
+    ["bv",report+"\nInvestor entity: Beaman Ventures"],
+    ["lee",report+"\nInvestor: Lee Beaman"],
+    ["unlabeled",report+" This is for Lee Beaman."],
+    ["quoted",report+"\nOn Monday, the issuer wrote:\nInvestor: Lee Beaman"],
+    ["conflicting",report+"\nInvestor: Lee Beaman\nLimited Partner: Beaman Ventures"]
+  ];
+  const messages=cases.map(([id,body])=>createMessage({id,internetMessageId:"<"+id+"@example.test>",sender,
+    body,bodyContentType:"text",subject:"Example Water quarterly update"}));
+  const harness=createHarness({messages,investments:rows,allowedSenders:sender,
+    senderInvestmentScopes:JSON.stringify({[sender]:rows.map(row=>row.id)}),
+    analysisFactory:({investments})=>({
+      investmentMatch:{investmentId:investments[0].id,confidence:96},
+      deterministicEvidence:{investmentId:investments[0].id,types:["sourceBody"]},
+      materialDevelopments:[{summary:"Total units sold: 57.",evidenceStatus:"verified"}]
+    })
+  });
+  const result=await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.proposalsCreated,2);
+  assert.equal(result.skipped,3);
+  assert.deepEqual(harness.savedProposals.map(proposal=>proposal.investmentId),["water-bv","water-lee"]);
+  assert.ok(harness.savedProposals.every(proposal=>proposal.status==="pending"));
+  assert.equal(harness.analyzeCalls.length,2);
+  assert.equal(harness.uploads.length,0);
+});
+
+test("a directly attached report must itself name the issuer and investor if it supplies entity evidence", async()=>{
+  const sender="operator@example.test";
+  const rows=[
+    {id:"water-bv",company:"Example Water",entity:"Beaman Ventures"},
+    {id:"water-lee",company:"Example Water",entity:"Lee Beaman"}
+  ];
+  const pdfMessage=(id,name)=>{const pdf={id,name,contentBytes:PDF_BYTES,isPdf:true};return createMessage({
+    id,internetMessageId:"<"+id+"@example.test>",sender,subject:"Example Water results",body:"Please see attached.",
+    hasAttachments:true,attachments:[pdf],pdfAttachments:[pdf]
+  });};
+  const report="Example Water sold 57 units this quarter; investor operating update.\nInvestor entity: Lee Beaman";
+  const harness=createHarness({
+    messages:[pdfMessage("good-report","Results.pdf"),pdfMessage("no-issuer","Other.pdf")],
+    investments:rows,allowedSenders:sender,senderInvestmentScopes:JSON.stringify({[sender]:rows.map(row=>row.id)}),
+    extractPdfTextFromUpload:async({filename,fileData})=>({
+      filename,buffer:Buffer.from(fileData,"base64"),pageCount:1,pages:[],
+      combinedText:filename==="Results.pdf" ? report : "Quarterly operating update.\nInvestor entity: Lee Beaman",
+      diagnostics:{extractionMethod:"mock"}
+    }),
+    analysisFactory:({investments})=>({
+      investmentMatch:{investmentId:investments[0].id,confidence:96},
+      deterministicEvidence:{investmentId:investments[0].id,types:["sourceBody"]},
+      materialDevelopments:[{summary:"Total units sold: 57.",evidenceStatus:"verified"}]
+    })
+  });
+  const result=await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.proposalsCreated,1);
+  assert.equal(result.skipped,1);
+  assert.equal(harness.savedProposals[0].investmentId,"water-lee");
+  assert.equal(harness.savedProposals[0].status,"pending");
+  assert.equal(harness.analyzeCalls.length,1);
+  assert.equal(harness.uploads.length,0);
+});
+
+test("same-issuer routing rechecks the entity and exact holding before saving a pending proposal", async()=>{
+  const sender="operator@example.test";
+  const rows=[
+    {id:"water-bv",company:"Example Water",entity:"Beaman Ventures"},
+    {id:"water-lee",company:"Example Water",entity:"Lee Beaman"}
+  ];
+  const harness=createHarness({
+    messages:[createMessage({sender,subject:"Example Water operating report",bodyContentType:"text",
+      body:"Example Water sold 57 units this quarter.\nInvestor: Lee Beaman"})],
+    investments:rows,allowedSenders:sender,senderInvestmentScopes:JSON.stringify({[sender]:rows.map(row=>row.id)}),
+    analysisFactory:({investments})=>{
+      rows[1]={...rows[1],entity:"Another Entity"};
+      return {
+        investmentMatch:{investmentId:investments[0].id,confidence:96},
+        deterministicEvidence:{investmentId:investments[0].id,types:["sourceBody"]},
+        materialDevelopments:[{summary:"Total units sold: 57.",evidenceStatus:"verified"}]
+      };
+    }
+  });
+  const result=await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(harness.analyzeCalls.length,1);
+  assert.equal(result.proposalsCreated,0);
+  assert.equal(harness.savedProposals.length,0);
+  assert.equal(harness.uploads.length,0);
+});
