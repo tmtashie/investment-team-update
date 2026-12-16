@@ -311,7 +311,10 @@ const bvHistoricalFrom=document.getElementById("bvHistoricalFrom");
 const bvHistoricalThrough=document.getElementById("bvHistoricalThrough");
 const bvHistoricalPreviewButton=document.getElementById("bvHistoricalPreviewButton");
 const bvHistoricalPreviewOutput=document.getElementById("bvHistoricalPreviewOutput");
+const bvHistoricalAttentionButton=document.getElementById("bvHistoricalAttentionButton");
+const bvHistoricalAttentionOutput=document.getElementById("bvHistoricalAttentionOutput");
 let bvHistoricalPreviewGeneration=0, bvHistoricalPreviewPending=false;
+let bvHistoricalAttentionGeneration=0, bvHistoricalAttentionPending=false;
 const aiEmailIntakeResult = document.getElementById("aiEmailIntakeResult");
 const aiEmailIntakePreviewResult = document.getElementById("aiEmailIntakePreviewResult");
 const aiUpdateInboxList = document.getElementById("aiUpdateInboxList");
@@ -7712,6 +7715,7 @@ function renderAiEmailIntakeResult(result) {
                 <article class="digest-preview-item">
                   <p class="highlight-value">${escapeHtml(row.subject || "Subject not available")}</p>
                   <p class="update-meta">${escapeHtml([row.sender, row.receivedDateTime ? `Received ${formatDiagnosticDateTime(row.receivedDateTime)}` : "", row.status, row.reason].filter(Boolean).join(" • "))}</p>
+                  ${row.attention?.label ? `<p class="highlight-value">${escapeHtml(row.attention.label)}. No proposal was staged; see preserved source review.</p>` : ""}
                   ${isMasterEditor() && row.recoveryGraphMessageId ? `<button type="button" class="secondary-button" data-recover-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Reanalyze skipped source</button> <button type="button" class="secondary-button" data-inspect-skipped-id="${escapeHtml(row.recoveryGraphMessageId)}">Inspect source (read only)</button>` : ""}
                 </article>
               `
@@ -7856,6 +7860,10 @@ function renderBvIntelligenceStatus() {
 function resetBvHistoricalPreview() {
   bvHistoricalPreviewGeneration++;
   bvHistoricalPreviewPending=false;
+  bvHistoricalAttentionGeneration++;
+  bvHistoricalAttentionPending=false;
+  if(bvHistoricalAttentionOutput)bvHistoricalAttentionOutput.textContent="";
+  if(bvHistoricalAttentionButton)bvHistoricalAttentionButton.disabled=false;
   if (bvHistoricalPreviewPanel) bvHistoricalPreviewPanel.open=false;
   if (bvHistoricalPreviewOutput) bvHistoricalPreviewOutput.textContent="";
   if (bvHistoricalFrom) bvHistoricalFrom.value="";
@@ -7879,6 +7887,12 @@ function syncBvHistoricalPreviewControls() {
   for (const button of bvHistoricalPreviewOutput?.querySelectorAll("[data-historical-recovery]")||[]) {
     button.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling;
   }
+  for(const container of [bvHistoricalPreviewOutput,bvHistoricalAttentionOutput]){
+    for(const button of container?.querySelectorAll("[data-historical-inspection]")||[]){
+      if(!button.dataset.inspecting)button.disabled=!enabled||bvHistoricalPreviewPending||manualIntakeRunning||manualIntakePolling;
+    }
+  }
+  if(bvHistoricalAttentionButton)bvHistoricalAttentionButton.disabled=bvHistoricalAttentionPending;
 }
 function renderBvHistoricalPreview(result) {
   if (!bvHistoricalPreviewOutput) return;
@@ -7899,6 +7913,8 @@ function renderBvHistoricalPreview(result) {
     append(row,message.subject||"No subject","highlight-value");
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
+    if(message.attention?.label)append(row,message.attention.label,"highlight-value");
+    if(message.eligibilityStatus==="previously-skipped")addHistoricalInspectionButton(row,message.recoveryToken,"preview");
     if (typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
@@ -7914,6 +7930,41 @@ function renderBvHistoricalPreview(result) {
     bvHistoricalPreviewOutput.append(row);
   }
 }
+function addHistoricalInspectionButton(row,token,source){
+  if(typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token))return;
+  const button=document.createElement("button");
+  button.type="button";button.className="secondary-button";button.dataset.historicalInspection="";
+  button.textContent="Inspect preserved source (read only)";
+  button.addEventListener("click",event=>inspectSkippedSourceClick(event,{token,source}));
+  row.append(button);
+}
+addListener(bvHistoricalAttentionButton,"click",async()=>{
+  const scope=bvTaskScopeKey();
+  if(!scope||!isMasterEditor()||bvHistoricalAttentionPending||!bvHistoricalAttentionOutput)return;
+  const generation=++bvHistoricalAttentionGeneration;
+  const current=()=>generation===bvHistoricalAttentionGeneration&&scope===bvTaskScopeKey()&&isMasterEditor();
+  bvHistoricalAttentionPending=true;syncBvHistoricalPreviewControls();
+  bvHistoricalAttentionOutput.textContent="Loading saved skipped-source metadata…";
+  try{
+    const result=await fetchJson("/api/bv-intelligence/historical-attention");
+    if(!current())return;
+    if(result.source!=="preserved-skipped-metadata"||!Array.isArray(result.messages))throw Error("Review list unavailable.");
+    bvHistoricalAttentionOutput.replaceChildren();
+    const add=(parent,text,highlight=false)=>{const p=document.createElement("p");p.className=highlight?"highlight-value":"update-meta";p.textContent=text;parent.append(p);};
+    add(bvHistoricalAttentionOutput,result.messages.length+" potential review sources in saved intake state (last 30 days).",true);
+    add(bvHistoricalAttentionOutput,result.partial?"List limit reached. Use the historical date preview for additional sources.":"No mailbox check or investment proposal was created. Subject cues require verification.");
+    for(const message of result.messages){
+      const row=document.createElement("article");row.className="digest-preview-item";
+      add(row,message.attention?.label||"Review source",true);
+      add(row,message.subject||"No subject",true);
+      add(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime));
+      add(row,"Preserved skipped source; no prior proposal.");
+      addHistoricalInspectionButton(row,message.inspectionToken,"attention");
+      bvHistoricalAttentionOutput.append(row);
+    }
+  }catch(error){if(current())bvHistoricalAttentionOutput.textContent=error.message||"Review list unavailable.";}
+  finally{if(current()){bvHistoricalAttentionPending=false;syncBvHistoricalPreviewControls();}}
+});
 addListener(bvHistoricalPreviewButton,"click",async()=>{
   const scope=bvTaskScopeKey();
   if (!scope || !isMasterEditor() || bvHistoricalPreviewPending || bvHistoricalPreviewButton.disabled) return;
@@ -12113,12 +12164,13 @@ function clearSkippedSourceInspection() {
   document.querySelectorAll("[data-skipped-inspection]").forEach(panel => panel.remove());
 }
 
-async function inspectSkippedSourceClick(event) {
-  const button = event.target.closest("[data-inspect-skipped-id]");
+async function inspectSkippedSourceClick(event,historical=null) {
+  const button = historical?event.currentTarget:event.target.closest("[data-inspect-skipped-id]");
   if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || button.disabled) return;
   const email = currentUser.email;
   clearSkippedSourceInspection();
   button.disabled = true;
+  button.dataset.inspecting="true";
   const panel = document.createElement("section");
   panel.dataset.skippedInspection = "";
   panel.className = "digest-preview-item";
@@ -12140,9 +12192,9 @@ async function inspectSkippedSourceClick(event) {
   output.textContent = "Loading current source and existing analysis diagnostics...";
   panel.append(output);
   try {
-    const result = await fetchJson("/api/ai-email-intake/inspect-skipped", {
+    const result = await fetchJson(historical?"/api/bv-intelligence/historical-inspect":"/api/ai-email-intake/inspect-skipped", {
       method: "POST", headers: {"Content-Type":"application/json"},
-      body: JSON.stringify({ graphMessageId: button.dataset.inspectSkippedId })
+      body: JSON.stringify(historical?{inspectionToken:historical.token,source:historical.source}:{graphMessageId:button.dataset.inspectSkippedId})
     });
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
     const describe = item => (item.text || "(No text available)") +
@@ -12150,6 +12202,7 @@ async function inspectSkippedSourceClick(event) {
     const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
       result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
+      ...(result.originalBody?["ORIGINAL MESSAGE EXCERPT (may include forwarded or quoted content; verify original sender and claims)",describe(result.originalBody)]:[]),
       ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
       "PREVIOUS ANALYSIS DIAGNOSTICS",
       ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
@@ -12170,7 +12223,7 @@ async function inspectSkippedSourceClick(event) {
     if (error.status === 401 && currentUser?.email === email) { setSignedInState(null); return; }
     if (panel.isConnected && isMasterEditor() && currentUser.email === email) output.textContent = "Source inspection unavailable. No intake state was changed.";
   } finally {
-    if (button.isConnected) button.disabled = false;
+    if (button.isConnected){delete button.dataset.inspecting;button.disabled=false;syncBvHistoricalPreviewControls();}
   }
 }
 

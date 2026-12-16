@@ -1574,6 +1574,7 @@ const aiEmailIntakeService = createAiEmailIntakeService({
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
 const intakeCoordinator = createIntakeCoordinator();
 const historicalSelections=createHistoricalSelectionStore();
+const historicalAttentionSelections=createHistoricalSelectionStore();
 
 // Render uses one application instance and a persistent data disk. Persist only
 // progress/counts and run ownership; source-level results stay in memory.
@@ -5402,7 +5403,7 @@ const server = http.createServer(async (request, response) => {
           folderName: microsoftGraphMailService.getSafeConfigStatus().folderName,
           results: (run.result.results || []).map((entry) => ({
             status: entry.status, kind: entry.kind,
-            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, receivedDateTime: entry.receivedDateTime || "", reason: entry.reason, recoveryGraphMessageId: entry.recoveryGraphMessageId || "" } : {}),
+            ...(canUseAdminFeature(user) ? { subject: entry.subject, sender: entry.sender, receivedDateTime: entry.receivedDateTime || "", reason: entry.reason, attention:entry.attention||null, recoveryGraphMessageId: entry.recoveryGraphMessageId || "" } : {}),
             proposalIds: (entry.proposalIds || []).filter(id => visibleIds.has(id))
           }))
         };
@@ -5440,6 +5441,39 @@ const server = http.createServer(async (request, response) => {
         "Historical preview unavailable. No records or settings were changed.";
       sendJson(response,code,{error:message},headers);
     }
+    return;
+  }
+
+  if (request.method==="GET" && url.pathname==="/api/bv-intelligence/historical-attention") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user){sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if(user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor"){sendJson(response,403,{error:"Current individual Master Editor access is required."},headers);return;}
+    try {
+      const result=aiEmailIntakeService.listHistoricalAttention({user});
+      const messages=historicalAttentionSelections.issue(user,result.messages).map(({recoveryToken,hasAttachments,...row})=>({...row,inspectionToken:recoveryToken}));
+      sendJson(response,200,{...result,messages},headers);
+    }catch(error){sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Preserved source review unavailable."},headers);}
+    return;
+  }
+  if (request.method==="POST" && url.pathname==="/api/bv-intelligence/historical-inspect") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user){sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if(user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor"){sendJson(response,403,{error:"Current individual Master Editor access is required."},headers);return;}
+    if(!AI_EMAIL_INTAKE_ENABLED){sendJson(response,400,{error:"Microsoft 365 intake is disabled."},headers);return;}
+    try {
+      const payload=await parseRequestBody(request);
+      if(!payload||typeof payload!=="object"||Array.isArray(payload)||Object.keys(payload).some(key=>!["inspectionToken","source"].includes(key))||
+        typeof payload.inspectionToken!=="string"||!/^[a-f0-9]{64}$/.test(payload.inspectionToken)||!["preview","attention"].includes(payload.source)){
+        sendJson(response,400,{error:"A valid source selection is required."},headers);return;
+      }
+      const selection=payload.source==="attention"?historicalAttentionSelections:historicalSelections;
+      const candidate=selection.resolve(user,payload.inspectionToken);
+      if(candidate.eligibilityStatus!=="previously-skipped"){sendJson(response,409,{error:"Only preserved skipped sources can be inspected."},headers);return;}
+      const result=await intakeCoordinator.run(()=>aiEmailIntakeService.inspectSkippedSource({user,graphMessageId:candidate.graphMessageId,expectedCandidate:candidate}));
+      sendJson(response,200,result,headers);
+    } catch(error) {sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Source inspection unavailable. Refresh the preserved source list or preview."},headers);}
     return;
   }
 
