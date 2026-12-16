@@ -20,8 +20,9 @@ function fixture(t) {
   const delivery=createBvBriefDelivery(options);
   let healthOverrides={};
   const getMonitorHealth=()=>({enabled:true,configured:true,status:"idle",counts:{failed:0},checkpointAt:clock.toISOString(),lastCompletedAt:clock.toISOString(),...healthOverrides});
-  const schedulerOptions={config:()=>config,delivery,now:()=>clock,getMonitorHealth};
-  return {config,delivery,options,schedulerOptions,scheduler:createBvBriefSchedule(schedulerOptions),calls:()=>calls,
+  const auditFile=path.join(root,"schedule-outcome.json");
+  const schedulerOptions={config:()=>config,delivery,now:()=>clock,getMonitorHealth,auditFile};
+  return {config,delivery,options,schedulerOptions,auditFile,scheduler:createBvBriefSchedule(schedulerOptions),calls:()=>calls,
     advance:value=>clock=new Date(value),provider:value=>provider=value,health:value=>healthOverrides=value};
 }
 test("requires explicit schedule enablement, matching approved mailbox, master role and valid time",async t=>{
@@ -135,4 +136,39 @@ test("45-minute readiness limit is inclusive and excludes invalid dates",()=>{
   assert.equal(monitorReadiness(health,date),"ready");
   assert.equal(monitorReadiness(health,new Date(date.getTime()+1)),"monitor-stale-or-unconfirmed");
   assert.equal(monitorReadiness({...health,lastCompletedAt:"not-a-date"},date),"monitor-stale-or-unconfirmed");
+});
+
+test("scheduled outcome and safe readiness reason survive a restart",async t=>{
+  const f=fixture(t); f.config.enabled=true; f.health({status:"error"});
+  assert.equal(await f.scheduler.tick(),"monitor-not-ready");
+  const restarted=createBvBriefSchedule(f.schedulerOptions);
+  assert.deepEqual(restarted.status().lastOutcome,{day:"2026-12-16",outcome:"monitor-not-ready",at:"2026-12-16T13:00:00.000Z",monitorReadiness:"monitor-failed-or-unconfirmed"});
+  assert.equal(f.calls(),0);
+  f.health({});
+  f.advance("2026-12-16T13:05:00Z");
+  assert.equal(await restarted.tick(),"accepted");
+  const again=createBvBriefSchedule(f.schedulerOptions);
+  assert.equal(again.status().lastOutcome.outcome,"accepted");
+  assert.equal(await again.tick(),"already-accepted");
+  assert.equal(f.calls(),1);
+});
+test("audit data is read-only on status and sanitizes invalid or extra fields",t=>{
+  const f=fixture(t);
+  assert.equal(f.scheduler.status().lastOutcome,null);
+  assert.equal(fs.existsSync(f.auditFile),false);
+  fs.writeFileSync(f.auditFile,"{ malformed");
+  assert.equal(f.scheduler.status().lastOutcome,null);
+  fs.writeFileSync(f.auditFile,JSON.stringify({day:"2026-12-16",at:"2026-12-16T13:00:00Z",outcome:"unknown",secret:"PRIVATE"}));
+  assert.equal(f.scheduler.status().lastOutcome,null);
+  fs.writeFileSync(f.auditFile,JSON.stringify({day:"2026-12-16",at:"2026-12-16T13:00:00Z",outcome:"monitor-not-ready",monitorReadiness:"PRIVATE",secret:"PRIVATE"}));
+  assert.deepEqual(f.scheduler.status().lastOutcome,{day:"2026-12-16",at:"2026-12-16T13:00:00.000Z",outcome:"monitor-not-ready"});
+});
+test("audit write failure does not initiate another send or alter durable delivery protection",async t=>{
+  const f=fixture(t); f.config.enabled=true; let failures=0;
+  const broken=createBvBriefSchedule({...f.schedulerOptions,auditFile:path.join(f.auditFile,"missing","outcome.json"),onAuditError:()=>failures++});
+  assert.equal(await broken.tick(),"accepted");
+  assert.equal(failures,1);
+  const restarted=createBvBriefSchedule(f.schedulerOptions);
+  assert.equal(await restarted.tick(),"already-accepted");
+  assert.equal(f.calls(),1);
 });
