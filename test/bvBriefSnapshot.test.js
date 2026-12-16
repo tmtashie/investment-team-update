@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { readSnapshotRows, formatAutomaticMonitorBrief } = require("../services/bvBriefSnapshotService");
+const { readSnapshotRows, formatAutomaticMonitorBrief, formatPreservedSourceBrief } = require("../services/bvBriefSnapshotService");
 
 test("strict saved-record reading rejects missing, malformed, non-array and duplicate IDs",()=>{
   for(const raw of ["{","{}","[null]","[{}]",'[{"id":"x"},{"id":"x"}]']) {
@@ -103,7 +103,8 @@ test("authenticated server brief uses saved records only, respects role and filt
   const masterBody=await (await fetch(endpoint,{headers:{cookie:master}})).json();
   assert.equal(masterBody.brief.proposalSummary.newPending.count,3);
   assert.match(masterBody.text,/AUTOMATIC MAILBOX MONITOR[\s\S]*Automatic monitoring disabled/);
-  assert.doesNotMatch(body.text,/AUTOMATIC MAILBOX MONITOR/);
+  assert.doesNotMatch(body.text,/AUTOMATIC MAILBOX MONITOR|PRESERVED CORRESPONDENCE/);
+  assert.match(masterBody.text,/PRESERVED CORRESPONDENCE/);
   // Signed but stale elevated role: reject when configured role does not match.
   const encoded=Buffer.from(JSON.stringify({email:"editor@example.test",role:"master-editor",expiresAt:Date.now()+60000})).toString("base64url");
   const sig=crypto.createHmac("sha256",process.env.SESSION_SECRET).update(encoded).digest("base64url");
@@ -146,4 +147,20 @@ test("briefing distinguishes current sender count from a previous run's scope co
   assert.match(text,/Sender count changed since the last finished run/);
   assert.match(formatAutomaticMonitorBrief({...health,lastFinishedSenderCount:null},now),/Last finished run sender count unavailable/);
   assert.doesNotMatch(formatAutomaticMonitorBrief({...health,lastFinishedSenderCount:12},now),/Sender count changed/);
+});
+
+test("Preserved source briefing includes only bounded metadata, acknowledges limits, does not infer obligations",()=>{
+  const result={partial:true,messages:[
+    {subject:"Capital call (example)",receivedDateTime:"2026-12-12T12:00:00Z",attention:{kind:"funding-action"},graphMessageId:"private-id",sender:"private-sender@example.test",body:"private body"},
+    {subject:"Quarterly newsletter\nAction required",receivedDateTime:"2026-12-14T12:00:00Z",attention:{kind:"portfolio-report"}},
+    {subject:"Unrelated",attention:{kind:"unexpected"}}
+  ]};
+  const output=formatPreservedSourceBrief(result);
+  assert.match(output,/Possible funding notice .*Capital call \(example\)/);
+  assert.match(output,/Quarterly newsletter Action required/);
+  assert.match(output,/Subject cues only/);
+  assert.match(output,/bounded/);
+  assert.doesNotMatch(output,/private-id|private-sender|private body|Unrelated/);
+  assert.match(formatPreservedSourceBrief(null),/availability unknown/);
+  assert.match(formatPreservedSourceBrief({messages:[]}),/No matching preserved skipped notices/);
 });
