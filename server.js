@@ -13,7 +13,7 @@ const {
 } = require("./services/aiUpdateProposalApplyService");
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
-const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
+const { createBvBriefSnapshot, readSnapshotRows, buildBvPortfolioRecords, buildBvSenderCoverage } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
 const { createBvBriefSchedule } = require("./services/bvBriefScheduleService");
 const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS, summarizeMonitorHealth } = require("./services/internalEmailMonitorService");
@@ -5199,6 +5199,27 @@ const server = http.createServer(async (request, response) => {
       companies: buildCompanyRecords(visibleInvestments, tasks, companyDocuments),
       user
     });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/bv-intelligence/sender-coverage") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if (!user) { sendJson(response,401,{error:"Please sign in first."},headers); return; }
+    if (user.role!=="master-editor" || TEAM_USERS[user.email]?.role!=="master-editor") {
+      sendJson(response,403,{error:"Current individual Master Editor access is required."},headers); return;
+    }
+    try {
+      const raw=readSnapshotRows(DATA_FILE);
+      if (raw.some(row=>!row.createdAt || !Number.isFinite(Date.parse(row.createdAt)))) throw new Error("Investment chronology unavailable.");
+      const investments=filterInvestmentsForUser(raw.map(normalizeInvestment),user);
+      const records=buildBvPortfolioRecords(investments,{positionKey:getInvestmentPositionKey,normalizeEntity:normalizeEntityName});
+      const result=buildBvSenderCoverage(records,{allowedSenders:process.env.AI_EMAIL_ALLOWED_SENDERS,allowedDomains:process.env.AI_EMAIL_ALLOWED_DOMAINS});
+      sendJson(response,200,result,headers);
+    } catch {
+      console.error("BV Intelligence saved-contact coverage unavailable.");
+      sendJson(response,503,{error:"Saved-contact coverage unavailable. No settings or records were changed."},headers);
+    }
     return;
   }
 
