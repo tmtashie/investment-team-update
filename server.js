@@ -1571,7 +1571,8 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   makeId,
   saveUpload: saveAiEmailIntakeUpload,
   allowedSenders: process.env.AI_EMAIL_ALLOWED_SENDERS || "",
-  allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || ""
+  allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || "",
+  senderInvestmentScopes: process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES || ""
 });
 
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
