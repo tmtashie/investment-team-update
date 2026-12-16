@@ -1673,6 +1673,7 @@ const bvBriefSchedule=createBvBriefSchedule({
     };
   },
   delivery:bvBriefDelivery,
+  getMonitorHealth:()=>summarizeMonitorHealth(aiEmailPollingService.getStatus(), internalEmailMonitor.status()),
   onOutcome:outcome=>console.log("BV Intelligence scheduled briefing: "+outcome)
 });
 
