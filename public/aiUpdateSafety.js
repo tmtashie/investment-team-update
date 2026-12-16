@@ -691,7 +691,7 @@
     if (emails.some(email=>!email || !eligible.has(email) || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) return fail("The selection contains a held or unavailable address. Refresh the audit.");
     const rows=audit.rows.filter(row=>selected.has(row.contactEmail));
     if (emails.some(email=>!rows.some(row=>row.contactEmail===email)) ||
-        rows.some(row=>row.status!=="not-approved" || row.domainPermitted!==true || row.internalContact!==false || row.consumerEmailContact!==false)) return fail("A selected contact is no longer eligible. Refresh the audit.");
+        rows.some(row=>row.status!=="not-approved" || row.domainPermitted!==true || row.internalContact!==false || row.consumerEmailContact!==false || row.contactPolicy!=="standard")) return fail("A selected contact is no longer eligible. Refresh the audit.");
     const currentMatches=audit.rows.filter(row=>row.status==="approved-contact").length;
     const currentSenders=audit.approvedSenderCount;
     const linked=emails.map(email=>({email,positions:rows.filter(row=>row.contactEmail===email).map(row=>({company:row.company,entity:row.entity}))}));
