@@ -8093,8 +8093,45 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   bvCoverageContent.innerHTML = `
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
     <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
+    ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review approved sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
     ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
+  const button=document.getElementById("bvSenderCoverageCheck");
+  const output=document.getElementById("bvSenderCoverageResult");
+  if (button && output) addListener(button,"click",async()=>{
+    const scope=bvTaskScopeKey();
+    if (!scope || !isMasterEditor() || button.disabled) return;
+    const current=()=>scope===bvTaskScopeKey() && isMasterEditor() && document.getElementById("bvSenderCoverageResult")===output;
+    button.disabled=true;
+    output.textContent="Comparing saved contacts with the existing sender rules…";
+    try {
+      const data=await fetchJson("/api/bv-intelligence/sender-coverage");
+      if (!current()) return;
+      if (!Array.isArray(data.rows) || !data.counts) throw new Error("Coverage not available");
+      output.replaceChildren();
+      const appendText=(parent,text,cls)=>{
+        const p=document.createElement("p"); p.className=cls||"update-meta"; p.textContent=text; parent.append(p);
+      };
+      appendText(output,data.total+" private positions • "+data.counts["approved-contact"]+" exact contact matches • "+data.counts["not-approved"]+" not approved • "+data.counts["domain-blocked"]+" blocked by domain rule • "+data.counts["missing-contact"]+" missing or invalid contacts","highlight-value");
+      appendText(output,"Uses the latest saved contact per position and "+data.approvedSenderCount+" configured exact sender addresses. An exact match is not proof that reports were received. Review candidates before any change; no mailbox check, email, or sender-rule update occurred.");
+      const groups=[
+        ["not-approved","Saved contacts not yet approved"],
+        ["domain-blocked","Exact matches blocked by a domain rule"],
+        ["missing-contact","Missing or invalid saved contacts"],
+        ["approved-contact","Exact contact matches"]
+      ];
+      for (const [status,label] of groups) {
+        const rows=data.rows.filter(row=>row.status===status);
+        const details=document.createElement("details"), summary=document.createElement("summary");
+        summary.textContent=label+" ("+rows.length+")";
+        details.append(summary);
+        for (const row of rows) appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:""));
+        output.append(details);
+      }
+    } catch {
+      if (current()) output.textContent="Sender coverage unavailable. No mailbox check or settings change occurred.";
+    } finally { if (current()) button.disabled=false; }
+  });
 }
 
 function bvTaskScopeKey(user = currentUser) {
