@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const {normalizeSenderList,senderAllowlistOutcome}=require("./aiEmailIntakeService");
 const {isHouseDomain}=require("./investmentMatchService");
+const {parseSenderInvestmentScopes,parseSharedAdvisorSenders}=require("./senderInvestmentScopeService");
 const { buildBvPortfolioCoverage, buildBvFollowUpQueue, buildBvConsolidatedBrief, formatBvConsolidatedBriefText, reportCalendarDate } = require("../public/aiUpdateSafety");
 
 // Never use the application's migration-writing or fallback-to-empty readers here.
@@ -84,26 +85,46 @@ function normalizeAuditContact(value) {
 }
 // Consumer mail domains are held for separate identity verification, not prohibited by the intake rules.
 const CONSUMER_EMAIL_DOMAINS=new Set(["gmail.com","googlemail.com","icloud.com","me.com","mac.com","outlook.com","hotmail.com","live.com","msn.com","yahoo.com","aol.com","proton.me","protonmail.com"]);
-function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",houseDomains=""}={},now=new Date()) {
+function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",houseDomains="",senderInvestmentScopes="",sharedAdvisorSenders=""}={},now=new Date()) {
   const senders=normalizeSenderList(allowedSenders), domains=normalizeSenderList(allowedDomains);
   const exactSenders=new Set(senders.filter(normalizeAuditContact));
+  const restricted=parseSenderInvestmentScopes(senderInvestmentScopes);
+  const advisors=parseSharedAdvisorSenders(sharedAdvisorSenders);
+  if ([...advisors].some(email=>restricted.has(email))) throw new Error("Conflicting sender policies.");
   const scope=buildBvPortfolioCoverage(records,now);
   const key=(company,entity)=>entity+"|"+String(company||"").trim().toLowerCase();
-  const contacts=new Map(records.map(record=>[key(record.latest.company,record.latest.entity),normalizeAuditContact(record.latest.contactEmail)]));
+  const latestByPosition=new Map(records.map(({latest})=>[key(latest.company,latest.entity),latest]));
+  // Only active rules count. Index by exact saved ID, never by company name
+  // or across a replacement record. Do not expose configured addresses or IDs.
+  const scopedCountById=new Map();
+  for (const [email, ids] of restricted) {
+    if (!exactSenders.has(email) || !senderAllowlistOutcome(email,senders,domains).allowed) continue;
+    for (const id of ids) scopedCountById.set(id,(scopedCountById.get(id)||0)+1);
+  }
   const rows=scope.rows.map(position=>{
-    const contactEmail=contacts.get(key(position.company,position.entity))||"";
+    const latest=latestByPosition.get(key(position.company,position.entity));
+    const contactEmail=normalizeAuditContact(latest?.contactEmail);
+    const allowlist=senderAllowlistOutcome(contactEmail,senders,domains);
     const status=!contactEmail ? "missing-contact" : !exactSenders.has(contactEmail) ? "not-approved" :
-      senderAllowlistOutcome(contactEmail,senders,domains).allowed ? "approved-contact" : "domain-blocked";
-    const domainPermitted=Boolean(contactEmail) && senderAllowlistOutcome(contactEmail,senders,domains).domainMatch;
+      allowlist.allowed ? "approved-contact" : "domain-blocked";
+    const restrictedIds=restricted.get(contactEmail);
+    const contactPolicy=!contactEmail ? "none" : restrictedIds ?
+      (restrictedIds.has(latest?.id) ? "restricted-to-this-holding" : "restricted-elsewhere") :
+      advisors.has(contactEmail) ? "shared-advisor" : "standard";
+    const scopedSenderCount=scopedCountById.get(latest?.id)||0;
+    const routingStatus=scopedSenderCount>0 || (status==="approved-contact" && contactPolicy==="standard") ? "configured-route" :
+      status==="approved-contact" && contactPolicy==="shared-advisor" ? "shared-advisor-only" : "no-known-route";
+    const domainPermitted=Boolean(contactEmail) && allowlist.domainMatch;
     const internalContact=Boolean(contactEmail) && isHouseDomain(contactEmail,houseDomains);
     const consumerEmailContact=Boolean(contactEmail) && CONSUMER_EMAIL_DOMAINS.has(contactEmail.split("@").pop());
     return {company:position.company,entity:position.entity,contactEmail,status,domainPermitted,internalContact,consumerEmailContact,
-      reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
+      contactPolicy,scopedSenderCount,routingStatus,reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
   });
   const expansionReview=buildBvExpansionReview(rows);
   return {day:scope.day,source:"latest-saved-contact",approvedSenderCount:exactSenders.size,expansionReview,
     domainRuleConfigured:domains.length>0,total:rows.length,
     counts:Object.fromEntries(["approved-contact","not-approved","domain-blocked","missing-contact"].map(status=>[status,rows.filter(row=>row.status===status).length])),
+    routingCounts:Object.fromEntries(["configured-route","shared-advisor-only","no-known-route"].map(status=>[status,rows.filter(row=>row.routingStatus===status).length])),
     rows:rows.sort((a,b)=>a.entity.localeCompare(b.entity)||a.company.localeCompare(b.company))};
 }
 
@@ -111,12 +132,13 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",hous
 // recorded reporting gaps, not investment urgency or size. Domain-blocked
 // addresses are explicitly held out; never suggest changing that safeguard.
 function buildBvExpansionReview(rows) {
-  const unique=new Map(), blocked=new Set(), internal=new Set(), consumer=new Set();
+  const unique=new Map(), blocked=new Set(), internal=new Set(), consumer=new Set(), policyHeld=new Set();
   for (const row of rows) {
     if (row.status!=="not-approved" || !row.contactEmail) continue;
     if (!row.domainPermitted) { blocked.add(row.contactEmail); continue; }
     if (row.internalContact) { internal.add(row.contactEmail); continue; }
     if (row.consumerEmailContact) { consumer.add(row.contactEmail); continue; }
+    if (row.contactPolicy!=="standard") { policyHeld.add(row.contactEmail); continue; }
     const item=unique.get(row.contactEmail)||{email:row.contactEmail,positions:[],missing:0,older:0,recent:0};
     item.positions.push({company:row.company,entity:row.entity,reportCoverage:row.reportCoverage,
       lastReportDate:row.lastReportDate,positionStatus:row.positionStatus});
@@ -125,7 +147,7 @@ function buildBvExpansionReview(rows) {
   }
   const candidates=[...unique.values()].sort((a,b)=>b.missing-a.missing||b.older-a.older||
     b.positions.length-a.positions.length||a.email.localeCompare(b.email));
-  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,candidates};
+  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,policyHeldCount:policyHeld.size,candidates};
 }
 
 // This section is metadata-only, limited to preserved skipped sources and
