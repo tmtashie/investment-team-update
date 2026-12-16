@@ -5392,6 +5392,35 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+
+  if (request.method === "GET" && url.pathname === "/api/bv-intelligence/historical-preview") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if (!user) {sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if (user.role!=="master-editor" || TEAM_USERS[user.email]?.role!=="master-editor") {
+      sendJson(response,403,{error:"Current individual Master Editor access is required."},headers);return;
+    }
+    if (!AI_EMAIL_INTAKE_ENABLED) {
+      sendJson(response,400,{error:"Microsoft 365 email intake is disabled."},headers);return;
+    }
+    try {
+      // Coordinate with live intake to avoid concurrent provider requests. This
+      // preview does not run intake, persist a cursor, or modify any records.
+      const result=await intakeCoordinator.run(()=>bvIntelligenceAgent.previewHistorical({
+        user,fromDate:url.searchParams.get("from"),throughDate:url.searchParams.get("through")
+      }));
+      sendJson(response,200,result,headers);
+    } catch(error) {
+      const code=[400,403,409].includes(error.statusCode)?error.statusCode:502;
+      const message=code===400?"Select a valid Central date range of up to 30 days in the past year; confirm intake configuration.":
+        code===403?"Historical preview requires an approved exact sender list.":
+        code===409?"Another intake operation is active or source eligibility changed. Try again later.":
+        "Historical preview unavailable. No records or settings were changed.";
+      sendJson(response,code,{error:message},headers);
+    }
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/api/ai-email-intake/preview") {
     const user = requireMasterEditor(request, response);
     if (!user) {
