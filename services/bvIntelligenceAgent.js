@@ -2,9 +2,30 @@
 
 // Initial deterministic relevance gate. Ambiguous messages, forwarded threads,
 // attachments and evidence of material change go through the full analysis path.
+// Outlook/secure gateways can wrap reply headers and render ordinary website links
+// as very long redirect URLs. Normalize only for this narrow relevance gate;
+// full analysis and the retained source keep their original evidence.
+function introductionGateBody(bodyText) {
+  let text = String(bodyText || "");
+  // Trim a marked reply only when the quoted block has no unquoted addendum.
+  const quote = /\n[ \t]*On [^\n]{1,240}(?:\n[^\n]{1,240}){0,2}?\s+wrote:[ \t]*(?=\n[ \t]*\n?[ \t]*>)/i.exec(text);
+  if (quote) {
+    const tail = text.slice(quote.index + quote[0].length)
+      .split(/\n[ \t]*\\?--[ \t]*(?:\n|$)/)[0];
+    if (tail.split("\n").every(line => !line.trim() || /^\s*>/.test(line))) {
+      text = text.slice(0, quote.index);
+    }
+  }
+  return text
+    // Only visibly generic profile/website labels on a known mail-security
+    // wrapper are omitted from the length check. Financing/deck links remain.
+    .replace(/\[((?:(?:robotics|technology|software)\s+)?company|(?:our\s+)?website|nonprofit|non-profit|linkedin)\s*\]\(https:\/\/urldefense\.proofpoint\.com\/v2\/url\?[^\s)]*(?:\n[^\s)]*)*\)/gi, "$1")
+    .trim();
+}
+
 function evaluateEmailRelevance({ message = {}, bodyText = "" } = {}) {
   const subject = String(message.subject || "").trim();
-  const body = String(bodyText || "").trim();
+  const body = introductionGateBody(bodyText);
   const analyze = { decision: "analyze", reason: "Full investment relevance analysis required." };
   if (!/^re:\s*(?:introduction|intro)\s*(?:[–—:\-]|$)/i.test(subject) ||
       /\b(?:fwd?|forwarded):/i.test(subject) ||
