@@ -15,6 +15,7 @@ const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService"
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
+const { createBvBriefSchedule } = require("./services/bvBriefScheduleService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1627,6 +1628,25 @@ const bvBriefDelivery = createBvBriefDelivery({
   },
   snapshot:bvBriefSnapshot,
   send:(summary,recipients)=>sendEmail(summary,recipients,{timeoutMs:20000})
+});
+
+// Scheduled delivery is a distinct opt-in. Changing the pilot recipient
+// alone cannot authorize automatic confidential delivery to a new mailbox.
+const bvBriefSchedule=createBvBriefSchedule({
+  config:()=>{
+    const recipient=String(process.env.BV_BRIEF_DELIVERY_RECIPIENT || "").trim().toLowerCase();
+    const account=TEAM_USERS[recipient];
+    return {
+      enabled:String(process.env.BV_BRIEF_SCHEDULE_ENABLED || "").trim().toLowerCase()==="true",
+      time:String(process.env.BV_BRIEF_SCHEDULE_TIME || "").trim(),
+      approvedRecipient:process.env.BV_BRIEF_SCHEDULE_APPROVED_RECIPIENT,
+      recipient,user:account ? {email:account.email,role:account.role} : null,
+      pilotEnabled:String(process.env.BV_BRIEF_DELIVERY_ENABLED || "").trim().toLowerCase()==="true",
+      mailConfigured:Boolean(process.env.RESEND_API_KEY && String(process.env.FROM_EMAIL || "").trim())
+    };
+  },
+  delivery:bvBriefDelivery,
+  onOutcome:outcome=>console.log("BV Intelligence scheduled briefing: "+outcome)
 });
 
 function serializeAiUpdateProposal(proposal, investments) {
@@ -5170,7 +5190,7 @@ const server = http.createServer(async (request, response) => {
     }
     try {
       if (request.method === "GET") {
-        sendJson(response,200,bvBriefDelivery.preview(user),headers);
+        sendJson(response,200,{...bvBriefDelivery.preview(user),schedule:bvBriefSchedule.status()},headers);
         return;
       }
       if (!/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] || "")) {
@@ -6652,6 +6672,14 @@ if (require.main === module) {
   server.listen({ port: PORT, host: "::", ipv6Only: false }, () => {
     ensureDataFile();
     console.log(`Investment update app running at http://localhost:${PORT}`);
+    // No background timer is started in library/test mode or when disabled.
+    if (bvBriefSchedule.status().enabled) {
+      const check=()=>void bvBriefSchedule.tick().catch(()=>console.error("BV Intelligence scheduler check unavailable."));
+      check();
+      const interval=setInterval(check,30_000);
+      interval.unref();
+      server.once("close",()=>clearInterval(interval));
+    }
   });
 }
 

@@ -22,6 +22,7 @@ test("authenticated server brief uses saved records only, respects role and filt
   process.env.AI_EMAIL_INTAKE_ENABLED="false";
   process.env.AI_EMAIL_AUTO_MONITOR_ENABLED="false";
   process.env.BV_BRIEF_DELIVERY_ENABLED="false";
+  process.env.BV_BRIEF_SCHEDULE_ENABLED="false";
   process.env.BV_BRIEF_DELIVERY_RECIPIENT="master@example.test";
   const createdAt=new Date().toISOString();
   const inv=(id,company,entity,assetType="Private Investment",status="Approved")=>({id,company,entity,assetType,status,createdAt,reportUpdates:[]});
@@ -72,7 +73,11 @@ test("authenticated server brief uses saved records only, respects role and filt
   const disabled=await fetch(delivery,{headers:{cookie:master}});
   assert.equal(disabled.status,200);
   assert.match(disabled.headers.get("cache-control"),/no-store/);
-  assert.equal((await disabled.json()).available,false);
+  const disabledBody=await disabled.json();
+  assert.equal(disabledBody.available,false);
+  assert.equal(disabledBody.schedule.enabled,false);
+  assert.equal(disabledBody.schedule.configured,false);
+  assert.equal(disabledBody.schedule.timezone,"America/Chicago");
   const post=(payload)=>fetch(delivery,{method:"POST",headers:{cookie:master,"Content-Type":"application/json"},body:JSON.stringify(payload)});
   assert.equal((await post({fingerprint:"a".repeat(64),recipient:"other@example.test"})).status,400);
   assert.equal((await post({fingerprint:"a".repeat(64)})).status,403);
