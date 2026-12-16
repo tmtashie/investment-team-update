@@ -1,6 +1,6 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {createAiEmailIntakeService,historicalAttentionForSubject}=require("../services/aiEmailIntakeService");
+const {createAiEmailIntakeService,historicalAttentionForSubject,forwardedReviewPolicy}=require("../services/aiEmailIntakeService");
 const {createHistoricalSelectionStore}=require("../services/historicalSelectionStore");
 const now=new Date("2026-12-16T06:00:00Z");
 const master={email:"master@example.test",role:"master-editor"};
@@ -56,4 +56,48 @@ test("Historical inspection revalidates exact saved selection and reads only the
   assert.equal(graphReads,1);assert.match(result.body.text,/review this capital call/i);
   assert.doesNotMatch(result.body.text,/Forwarded source content/);
   assert.match(result.originalBody.text,/Forwarded source content/);
+});
+
+const forwarded = {subject:"Fwd: Example Holdings December newsletter",bodyContentType:"text",body:[
+  "Please review.","Begin forwarded message:","From: Reporter <reporter@example.test>","Date: Dec 10, 2026","To: Owner <owner@example.test>","Subject: Example Holdings December newsletter",
+  "The company reports an important research milestone and new validation study plans, subject to approval and additional results.",
+  "From: Older message","Old unrelated capital request."
+].join("\n")};
+test("Explicit forward policy retains funding notices as review only and bounds report evidence",()=>{
+  const funding={...forwarded,subject:"Fwd: Capital call due 18-Dec-2026"};
+  for(const historical of [true,false]) assert.equal(forwardedReviewPolicy(funding,{historical}).mode,"review");
+  assert.equal(forwardedReviewPolicy(forwarded).mode,"review");
+  const result=forwardedReviewPolicy(forwarded,{historical:true});
+  assert.equal(result.mode,"existing-only");
+  assert.match(result.evidence,/UNVERIFIED FORWARDED REPORT/);
+  assert.match(result.evidence,/validation study plans/);
+  assert.doesNotMatch(result.evidence,/Old unrelated|Please review/);
+  for(const body of [forwarded.body.replace("Begin forwarded message:","On Monday wrote:"),forwarded.body.replace("Subject: Example Holdings","Subject: Another Holdings"),forwarded.body.replace("Date: Dec 10, 2026","Unknown date")]) {
+    assert.equal(forwardedReviewPolicy({...forwarded,body},{historical:true}).mode,"review");
+  }
+  assert.equal(forwardedReviewPolicy({...forwarded,body:forwarded.body.split("\nFrom: Older message")[0]+"x".repeat(17000)},{historical:true}).mode,"review");
+  assert.equal(forwardedReviewPolicy({...forwarded,subject:"Re: Example Holdings December newsletter"},{historical:true}).mode,"normal");
+  const html={...forwarded,bodyContentType:"html",body:forwarded.body.split("\n").map(line=>"<p>"+line.replace(/</g,"&lt;").replace(/>/g,"&gt;")+"</p>").join("")};
+  assert.equal(forwardedReviewPolicy(html,{historical:true}).mode,"existing-only");
+});
+test("Selected historical forward cannot create a new-deal proposal; funding never reaches analysis",async()=>{
+  for(const [messageSubject,expectedAnalyses] of [[forwarded.subject,1],["Fwd: Capital call due 18-Dec-2026",0]]) {
+    const preserved=entry("source",messageSubject);
+    const source={...preserved,...forwarded,subject:messageSubject,id:"source",attachments:[],pdfAttachments:[]};
+    const forbidden=()=>{throw Error("Unexpected proposal or attachment write");};
+    let analyzed=0,upserted=0;
+    const service=createAiEmailIntakeService({
+      graphMailService:{isConfigured:()=>true,fetchIntakeMessageById:async(id,{selectMessage})=>{assert.equal(selectMessage(source),true);return source;}},
+      stateService:{findByMessage:()=>preserved,messageDedupeKey:m=>m.internetMessageId,upsertEntry:record=>{upserted++;assert.equal(record.status,"skipped");assert.deepEqual(record.proposalIds,[]);}},
+      allowedSenders:sender,allowedDomains:"example.test",hasAnySourceProposal:()=>false,sourceProposalSnapshot:()=>[],
+      readInvestments:()=>[],filterInvestmentsForUser:x=>x,
+      saveUpload:forbidden,saveAiUpdateProposal:forbidden,reconcilePendingSourceOpportunities:forbidden,
+      analyzePotentialNewDeals:async({source})=>{
+        analyzed++;assert.match(source.emailBodyText,/validation study plans/);assert.doesNotMatch(source.emailBodyText,/Old unrelated/);
+        return [{source,opportunity:{name:"Example",opportunityId:"example"},result:{route:"new-deal",analysis:{}}}];
+      }
+    });
+    const result=await service.recoverHistoricalSource({user:master,candidate:{...preserved,eligibilityStatus:"previously-skipped"},now});
+    assert.equal(result.status,"skipped");assert.equal(result.proposalsCreated,0);assert.equal(analyzed,expectedAnalyses);assert.equal(upserted,1);
+  }
 });
