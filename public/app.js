@@ -286,6 +286,14 @@ const bvServerBriefButton = document.getElementById("bvServerBriefButton");
 const bvServerBriefMessage = document.getElementById("bvServerBriefMessage");
 const bvServerBriefContent = document.getElementById("bvServerBriefContent");
 let bvServerBriefGeneration = 0;
+const bvDeliveryPanel = document.getElementById("bvDeliveryPanel");
+const bvDeliveryPreviewButton = document.getElementById("bvDeliveryPreviewButton");
+const bvDeliverySendButton = document.getElementById("bvDeliverySendButton");
+const bvDeliveryMessage = document.getElementById("bvDeliveryMessage");
+const bvDeliveryContent = document.getElementById("bvDeliveryContent");
+let bvDeliveryGeneration = 0;
+let bvDeliveryPreview = null;
+let bvDeliveryBusy = false;
 let bvBriefLoadedFor = "";
 let bvCoverageLoadedFor = "";
 const bvCoveragePanel = document.getElementById("bvCoveragePanel");
@@ -784,7 +792,7 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
-  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) resetBvServerBrief();
+  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); }
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
@@ -7861,6 +7869,83 @@ addListener(bvServerBriefButton, "click", async () => {
     bvServerBriefMessage.textContent = error.status === 401 || error.status === 403 ? "Sign in with a current operating editor account to generate this briefing." : "Saved-record briefing unavailable. No email was sent and no records were changed.";
   } finally {
     if (isCurrent()) bvServerBriefButton.disabled = false;
+  }
+});
+
+function resetBvDelivery() {
+  bvDeliveryGeneration++;
+  bvDeliveryPreview = null;
+  bvDeliveryBusy = false;
+  if (bvDeliveryPanel) bvDeliveryPanel.open = false;
+  if (bvDeliveryPreviewButton) bvDeliveryPreviewButton.disabled = false;
+  if (bvDeliverySendButton) bvDeliverySendButton.disabled = true;
+  if (bvDeliveryContent) bvDeliveryContent.textContent = "";
+  if (bvDeliveryMessage) bvDeliveryMessage.textContent = "";
+}
+function bvDeliveryStatusText(status) {
+  return status === "accepted" ? "Today's briefing was accepted by the email provider. Check your mailbox." :
+    status === "reserved-or-uncertain" ? "Today's delivery is reserved or uncertain. Check the mailbox; no retry is available." : "No delivery attempt recorded today.";
+}
+addListener(bvDeliveryPreviewButton,"click",async()=>{
+  const scope=bvTaskScopeKey();
+  if (!scope || !isMasterEditor() || bvDeliveryBusy) return;
+  const generation=++bvDeliveryGeneration;
+  const current=()=>generation===bvDeliveryGeneration && scope===bvTaskScopeKey();
+  bvDeliveryBusy=true;
+  bvDeliveryPreview=null;
+  bvDeliveryPreviewButton.disabled=true;
+  bvDeliverySendButton.disabled=true;
+  bvDeliveryMessage.textContent="Checking delivery status...";
+  bvDeliveryContent.textContent="";
+  try {
+    const preview=await fetchJson("/api/bv-intelligence/delivery");
+    if (!current()) return;
+    const statusText=bvDeliveryStatusText(preview.deliveryStatus);
+    if (!preview.enabled || !preview.configured) {
+      bvDeliveryMessage.textContent="Delivery pilot disabled or not configured for this account. "+statusText;
+      return;
+    }
+    bvDeliveryMessage.textContent=statusText;
+    if (typeof preview.text!=="string" || typeof preview.fingerprint!=="string" || preview.recipient!==currentUser.email.toLowerCase()) return;
+    const header=document.createElement("p");
+    header.className="highlight-value";
+    header.textContent="To: "+preview.recipient+" • Subject: "+preview.subject;
+    bvDeliveryContent.append(header);
+    for (const line of preview.text.split("\n")) {
+      const paragraph=document.createElement("p");
+      paragraph.className="update-meta";
+      paragraph.textContent=line;
+      bvDeliveryContent.append(paragraph);
+    }
+    if (preview.available) {
+      bvDeliveryPreview=preview;
+      bvDeliverySendButton.disabled=false;
+    }
+  } catch {
+    if (current()) bvDeliveryMessage.textContent="Delivery preview unavailable. No send was requested.";
+  } finally {
+    if (current()) { bvDeliveryBusy=false; bvDeliveryPreviewButton.disabled=false; }
+  }
+});
+addListener(bvDeliverySendButton,"click",async()=>{
+  const scope=bvTaskScopeKey();
+  const preview=bvDeliveryPreview;
+  if (!scope || !isMasterEditor() || bvDeliveryBusy || !preview?.available) return;
+  if (!window.confirm("Send the reviewed confidential internal briefing to "+preview.recipient+"? One delivery attempt is permitted today.")) return;
+  const generation=++bvDeliveryGeneration;
+  const current=()=>generation===bvDeliveryGeneration && scope===bvTaskScopeKey();
+  bvDeliveryBusy=true;
+  bvDeliveryPreview=null;
+  bvDeliverySendButton.disabled=true;
+  bvDeliveryPreviewButton.disabled=true;
+  bvDeliveryMessage.textContent="Requesting reviewed delivery...";
+  try {
+    const result=await fetchJson("/api/bv-intelligence/delivery",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fingerprint:preview.fingerprint})});
+    if (current()) bvDeliveryMessage.textContent=bvDeliveryStatusText(result.deliveryStatus);
+  } catch (error) {
+    if (current()) bvDeliveryMessage.textContent=error.status===409 ? "Delivery is blocked or the preview has changed. Check status and regenerate before any further action." : "Delivery was not confirmed. Check the mailbox and delivery status. Do not retry blindly.";
+  } finally {
+    if (current()) {bvDeliveryBusy=false;bvDeliveryPreviewButton.disabled=false;}
   }
 });
 

@@ -14,6 +14,7 @@ const {
 const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
+const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1612,6 +1613,20 @@ const bvBriefSnapshot = createBvBriefSnapshot({
       AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured() && String(AI_EMAIL_SCHEDULER_TOKEN).trim().length>=32 && getConfiguredAiEmailMonitorUser())}
   }),
   getManualRun:user=>AI_EMAIL_INTAKE_ENABLED ? manualEmailIntakeRuns.get(user) : undefined
+});
+
+// This pilot cannot send unless an operator explicitly enables it and names an
+// individual Master Editor account. No scheduler, default-team routing or external recipient input.
+const bvBriefDelivery = createBvBriefDelivery({
+  directory:path.join(DATA_DIR,"bv-brief-delivery"),
+  config:()=>{
+    const recipient=String(process.env.BV_BRIEF_DELIVERY_RECIPIENT || "").trim().toLowerCase();
+    return {recipient,enabled:String(process.env.BV_BRIEF_DELIVERY_ENABLED || "").trim().toLowerCase()==="true",
+      individualMaster:Boolean(TEAM_USERS[recipient]?.role==="master-editor"),
+      mailConfigured:Boolean(process.env.RESEND_API_KEY && String(process.env.FROM_EMAIL || "").trim())};
+  },
+  snapshot:bvBriefSnapshot,
+  send:(summary,recipients)=>sendEmail(summary,recipients,{timeoutMs:20000})
 });
 
 function serializeAiUpdateProposal(proposal, investments) {
@@ -4362,6 +4377,7 @@ async function sendEmail(summary, recipients, options = {}) {
 
   const resendResponse = await fetch("https://api.resend.com/emails", {
     method: "POST",
+    ...(options.timeoutMs ? { signal: AbortSignal.timeout(options.timeoutMs) } : {}),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json"
@@ -5138,6 +5154,45 @@ const server = http.createServer(async (request, response) => {
       companies: buildCompanyRecords(visibleInvestments, tasks, companyDocuments),
       user
     });
+    return;
+  }
+
+  if (url.pathname === "/api/bv-intelligence/delivery" && ["GET","POST"].includes(request.method)) {
+    const headers = {"Cache-Control":"private, no-store"};
+    const user = getSessionUser(request);
+    if (!user) {
+      sendJson(response,401,{error:"Please sign in first."},headers);
+      return;
+    }
+    if (user.role !== "master-editor" || TEAM_USERS[user.email]?.role !== "master-editor") {
+      sendJson(response,403,{error:"Current individual Master Editor access is required."},headers);
+      return;
+    }
+    try {
+      if (request.method === "GET") {
+        sendJson(response,200,bvBriefDelivery.preview(user),headers);
+        return;
+      }
+      if (!/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] || "")) {
+        sendJson(response,415,{error:"JSON request required."},headers);
+        return;
+      }
+      let payload;
+      try { payload=await parseRequestBody(request); }
+      catch { sendJson(response,400,{error:"Invalid request."},headers); return; }
+      if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+        Object.keys(payload).length !== 1 || typeof payload.fingerprint !== "string") {
+        sendJson(response,400,{error:"Only the reviewed preview fingerprint is accepted."},headers);
+        return;
+      }
+      sendJson(response,200,await bvBriefDelivery.deliver(user,payload.fingerprint),headers);
+    } catch (error) {
+      if (error instanceof DeliveryError) sendJson(response,error.statusCode,{error:error.message},headers);
+      else {
+        console.error("BV Intelligence delivery preview or reservation unavailable.");
+        sendJson(response,503,{error:"Delivery unavailable. Review current status before any further action."},headers);
+      }
+    }
     return;
   }
 
