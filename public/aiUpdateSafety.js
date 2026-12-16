@@ -674,7 +674,46 @@
     return action === "approve" && Boolean(result && result.proposal);
   }
 
+
+  // Generate a read-only, exact-address pilot packet from the latest saved audit.
+  // This is an estimate of contact matches; it is never an approval or a mailbox check.
+  function buildBvSenderExpansionPacket(audit, selectedEmails) {
+    const fail = reason => ({ready:false,reason});
+    if (!audit || !Array.isArray(audit.rows) || !Array.isArray(audit.expansionReview?.candidates) ||
+        !Number.isSafeInteger(audit.approvedSenderCount) || audit.approvedSenderCount < 1 ||
+        !Number.isSafeInteger(audit.total) || audit.total !== audit.rows.length) return fail("Refresh the sender audit; a restricted sender list is required.");
+    if (!Array.isArray(selectedEmails)) return fail("Select exact saved addresses.");
+    const emails = [...new Set(selectedEmails.map(value=>typeof value==="string"?value.trim().toLowerCase():""))].sort();
+    if (!emails.length) return fail("Select one or more candidates.");
+    if (emails.length > 10) return fail("Select at most 10 addresses for this small pilot batch.");
+    const eligible=new Set(audit.expansionReview.candidates.map(row=>row.email));
+    const selected=new Set(emails);
+    if (emails.some(email=>!email || !eligible.has(email) || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) return fail("The selection contains a held or unavailable address. Refresh the audit.");
+    const rows=audit.rows.filter(row=>selected.has(row.contactEmail));
+    if (emails.some(email=>!rows.some(row=>row.contactEmail===email)) ||
+        rows.some(row=>row.status!=="not-approved" || row.domainPermitted!==true || row.internalContact!==false || row.consumerEmailContact!==false)) return fail("A selected contact is no longer eligible. Refresh the audit.");
+    const currentMatches=audit.rows.filter(row=>row.status==="approved-contact").length;
+    const currentSenders=audit.approvedSenderCount;
+    const linked=emails.map(email=>({email,positions:rows.filter(row=>row.contactEmail===email).map(row=>({company:row.company,entity:row.entity}))}));
+    const sharedCount=linked.filter(item=>item.positions.length>1).length;
+    const missing=rows.filter(row=>row.reportCoverage==="missing").length;
+    const older=rows.filter(row=>row.reportCoverage==="older").length;
+    const projectedMatches=currentMatches+rows.length;
+    const projectedSenders=currentSenders+emails.length;
+    const text=[
+      "BV Intelligence — proposed sender expansion (review only)",
+      "Add "+emails.length+" exact inbound monitoring addresses; retain existing senders and domain rules.",
+      "Configured inbound sender allowlist: "+currentSenders+" → "+projectedSenders+" exact sender addresses.",
+      "Saved position contact matches: "+currentMatches+" → "+projectedMatches+" of "+audit.total+" (projected, not proof of reports).",
+      "Linked positions: "+rows.length+" ("+missing+" missing dated reports; "+older+" older than 90 days).",
+      ...linked.map(item=>item.email+" — "+item.positions.map(position=>position.company+" / "+position.entity).join("; ")+(item.positions.length>1?" [verify all linked positions]":"")),
+      "Verify sender identity and reporting relationship before explicit approval. No email delivery or live investment edits authorized; no sender settings changed."
+    ].join("\n");
+    return {ready:true,emails,currentSenders,projectedSenders,currentMatches,projectedMatches,total:audit.total,linkedCount:rows.length,sharedCount,missing,older,text};
+  }
+
   const api = {
+    buildBvSenderExpansionPacket,
     buildUserFacingWarnings,
     dealClaimLabel,
     formatAiUpdateProposalSummary,
