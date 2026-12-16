@@ -8114,6 +8114,43 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       };
       appendText(output,data.total+" private positions • "+data.counts["approved-contact"]+" exact contact matches • "+data.counts["not-approved"]+" not approved • "+data.counts["domain-blocked"]+" blocked by domain rule • "+data.counts["missing-contact"]+" missing or invalid contacts","highlight-value");
       appendText(output,"Uses the latest saved contact per position and "+data.approvedSenderCount+" configured exact sender addresses. An exact match is not proof that reports were received. Review candidates before any change; no mailbox check, email, or sender-rule update occurred.");
+      const review=data.expansionReview;
+      if (review && Array.isArray(review.candidates)) {
+        const details=document.createElement("details"), summary=document.createElement("summary");
+        summary.textContent="Review unique sender candidates ("+review.candidateCount+")";
+        details.append(summary);
+        appendText(details,"Ordered by missing and older recorded reports, not investment urgency. A candidate is a saved contact, not independently verified authorization. "+review.domainHeldCount+" unique unapproved contacts fail the existing domain rule; "+review.internalHeldCount+" internal contacts are held for separate review. Verify shared contacts cover each linked position before approval.");
+        const chosen=new Set(), copy=document.createElement("button"), feedback=document.createElement("p");
+        copy.type="button"; copy.className="secondary-button"; copy.disabled=true;
+        copy.textContent="Copy selected addresses for review";
+        feedback.className="update-meta"; feedback.setAttribute("aria-live","polite");
+        const updateSelection=()=>{copy.disabled=!chosen.size || !navigator.clipboard?.writeText; feedback.textContent=chosen.size+" selected. Copying does not approve a sender.";};
+        for (const candidate of review.candidates) {
+          const row=document.createElement("div"); row.className="digest-preview-item";
+          const label=document.createElement("label"), checkbox=document.createElement("input");
+          checkbox.type="checkbox"; checkbox.checked=false;
+          label.append(checkbox,document.createTextNode(" "+candidate.email));
+          row.append(label);
+          if (candidate.positions.length>1) appendText(row,"Shared saved contact — verify scope for all "+candidate.positions.length+" positions.");
+          appendText(row,candidate.missing+" missing dated reports • "+candidate.older+" older than 90 days • "+candidate.recent+" recent");
+          for (const position of candidate.positions) appendText(row,position.company+" • "+position.entity+" • "+(position.lastReportDate?"Last recorded report "+position.lastReportDate:"No dated report recorded")+(position.positionStatus==="Approved"?" • Funding not inferred":""));
+          checkbox.addEventListener("change",()=>{
+            if (!current()) return;
+            if (checkbox.checked) chosen.add(candidate.email); else chosen.delete(candidate.email);
+            updateSelection();
+          });
+          details.append(row);
+        }
+        copy.addEventListener("click",async()=>{
+          if (!current() || !chosen.size || copy.disabled) return;
+          try {
+            await navigator.clipboard.writeText([...chosen].sort().join("\n"));
+            if (current()) feedback.textContent="Copied "+chosen.size+" addresses for manual review only. No sender rule changed.";
+          } catch { if (current()) feedback.textContent="Clipboard unavailable; review the selected addresses manually."; }
+        });
+        details.append(copy,feedback); updateSelection();
+        output.append(details);
+      }
       const groups=[
         ["not-approved","Saved contacts not yet approved"],
         ["domain-blocked","Exact matches blocked by a domain rule"],
@@ -8125,7 +8162,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         summary.textContent=label+" ("+rows.length+")";
         details.append(summary);
-        for (const row of rows) appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:""));
+        for (const row of rows) appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:"")+(row.internalContact?" • Internal contact":""));
         output.append(details);
       }
     } catch {
