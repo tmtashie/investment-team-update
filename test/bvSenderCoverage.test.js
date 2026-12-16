@@ -134,3 +134,63 @@ test("pilot packet fails closed on unrestricted or stale scopes and batches larg
   assert.equal(buildBvSenderExpansionPacket(changed,emails.slice(0,1)).ready,false);
   assert.equal(buildBvSenderExpansionPacket(audit,emails.slice(0,10)).ready,true);
 });
+
+test("holding routing is separate from an exact mailbox approval and never crosses entities",()=>{
+  const records=group([
+    record("Sling Shot Coffee","Beaman Ventures","billy-new@coffee.example",{id:"coffee-bv"}),
+    record("Sling Shot Coffee","Lee Beaman","billy-new@coffee.example",{id:"coffee-lee"}),
+    record("Shared A","Beaman Ventures","advisor@fund.example",{id:"shared-a"}),
+    record("Shared B","Lee Beaman","advisor@fund.example",{id:"shared-b"}),
+    record("Approved contact","Lee Beaman","reports@fund.example",{id:"direct"}),
+    record("Alternate only","Lee Beaman","",{id:"alternate"})
+  ]);
+  const result=buildBvSenderCoverage(records,{
+    allowedSenders:"billy-new@coffee.example,billy-previous@coffee.example,advisor@fund.example,reports@fund.example,private-source@fund.example",
+    senderInvestmentScopes:JSON.stringify({"billy-new@coffee.example":["coffee-bv"],"billy-previous@coffee.example":["coffee-bv"],"private-source@fund.example":["alternate"]}),
+    sharedAdvisorSenders:"advisor@fund.example"
+  },now);
+  assert.deepEqual(result.routingCounts,{"configured-route":3,"shared-advisor-only":2,"no-known-route":1});
+  const by=(company,entity)=>result.rows.find(row=>row.company===company && row.entity===entity);
+  const bv=by("Sling Shot Coffee","Beaman Ventures"),lee=by("Sling Shot Coffee","Lee Beaman");
+  assert.equal(bv.contactPolicy,"restricted-to-this-holding");
+  assert.equal(bv.scopedSenderCount,2);
+  assert.equal(lee.status,"approved-contact");
+  assert.equal(lee.contactPolicy,"restricted-elsewhere");
+  assert.equal(lee.scopedSenderCount,0);
+  assert.equal(lee.routingStatus,"no-known-route");
+  assert.equal(by("Shared A","Beaman Ventures").contactPolicy,"shared-advisor");
+  assert.equal(by("Shared B","Lee Beaman").routingStatus,"shared-advisor-only");
+  assert.equal(by("Alternate only","Lee Beaman").status,"missing-contact");
+  assert.equal(by("Alternate only","Lee Beaman").routingStatus,"configured-route");
+  assert.doesNotMatch(JSON.stringify(result),/billy-previous@|private-source@|coffee-bv|coffee-lee/);
+});
+
+test("dormant, domain-blocked, and stale-ID restrictions do not produce a known route",()=>{
+  const records=group([
+    record("Old ID","Beaman Ventures","reports@fund.example",{id:"outdated-record",createdAt:"2026-11-01T12:00:00Z"}),
+    record("Old ID","Beaman Ventures","reports@fund.example",{id:"current-record"}),
+    record("Domain blocked","Lee Beaman","no@other.example",{id:"domain"}),
+    record("Dormant","Lee Beaman","waiting@fund.example",{id:"dormant"}),
+    record("Dormant Advisor","Beaman Ventures","shared@fund.example",{id:"advisor"}),
+    record("Visible candidate","Beaman Ventures","candidate@fund.example",{id:"candidate"})
+  ]);
+  const result=buildBvSenderCoverage(records,{
+    allowedSenders:"reports@fund.example,no@other.example",allowedDomains:"fund.example",
+    sharedAdvisorSenders:"shared@fund.example",
+    senderInvestmentScopes:JSON.stringify({"reports@fund.example":["outdated-record"],"no@other.example":["domain"],"waiting@fund.example":["dormant"]})
+  },now);
+  assert.deepEqual(result.routingCounts,{"configured-route":0,"shared-advisor-only":0,"no-known-route":5});
+  assert.equal(result.rows.find(row=>row.company==="Old ID").contactPolicy,"restricted-elsewhere");
+  assert.equal(result.rows.find(row=>row.company==="Domain blocked").status,"domain-blocked");
+  assert.equal(result.expansionReview.policyHeldCount,2);
+  assert.deepEqual(result.expansionReview.candidates.map(row=>row.email),["candidate@fund.example"]);
+  const spoofed={...result,expansionReview:{...result.expansionReview,candidates:[{email:"waiting@fund.example"}]}};
+  assert.equal(buildBvSenderExpansionPacket(spoofed,["waiting@fund.example"]).ready,false);
+});
+
+test("the audit fails closed when policies are malformed or overlap",()=>{
+  assert.throws(()=>buildBvSenderCoverage([],{senderInvestmentScopes:"{"},now),/valid JSON/);
+  assert.throws(()=>buildBvSenderCoverage([],{
+    senderInvestmentScopes:'{"advisor@fund.example":["one"]}',sharedAdvisorSenders:"advisor@fund.example"
+  },now),/Conflicting sender policies/);
+});
