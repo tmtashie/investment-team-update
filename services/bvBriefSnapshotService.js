@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const {normalizeSenderList,senderAllowlistOutcome}=require("./aiEmailIntakeService");
 const { buildBvPortfolioCoverage, buildBvFollowUpQueue, buildBvConsolidatedBrief, formatBvConsolidatedBriefText, reportCalendarDate } = require("../public/aiUpdateSafety");
 
 // Never use the application's migration-writing or fallback-to-empty readers here.
@@ -46,6 +47,51 @@ function formatAutomaticMonitorBrief(health, now = new Date()) {
   return lines.join("\n");
 }
 
+// Reuse the briefing's latest-record, company/entity grouping for the
+// sender coverage audit. Historical contacts are not presumed current.
+function buildBvPortfolioRecords(investments,{positionKey,normalizeEntity}) {
+  const groups = new Map();
+  for (const investment of investments) {
+    const key = positionKey(investment);
+    if (!key) continue;
+    const siblings = groups.get(key) || [];
+    siblings.push(investment);
+    groups.set(key,siblings);
+  }
+  return [...groups.values()].map(siblings => {
+    siblings.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const latest = siblings[0];
+    return {
+      latest: {...latest,entity:normalizeEntity(latest.entity),status:coverageStatus(latest.status)},
+      reportUpdates:siblings.flatMap(investment => (investment.reportUpdates || []).map(report=>({
+        ...report,entity:normalizeEntity(investment.entity)
+      })))
+    };
+  });
+}
+
+function normalizeAuditContact(value) {
+  const email=typeof value==="string" ? value.trim().toLowerCase() : "";
+  return email.length<=320 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) ? email : "";
+}
+function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains=""}={},now=new Date()) {
+  const senders=normalizeSenderList(allowedSenders), domains=normalizeSenderList(allowedDomains);
+  const exactSenders=new Set(senders.filter(normalizeAuditContact));
+  const scope=buildBvPortfolioCoverage(records,now);
+  const key=(company,entity)=>entity+"|"+String(company||"").trim().toLowerCase();
+  const contacts=new Map(records.map(record=>[key(record.latest.company,record.latest.entity),normalizeAuditContact(record.latest.contactEmail)]));
+  const rows=scope.rows.map(position=>{
+    const contactEmail=contacts.get(key(position.company,position.entity))||"";
+    const status=!contactEmail ? "missing-contact" : !exactSenders.has(contactEmail) ? "not-approved" :
+      senderAllowlistOutcome(contactEmail,senders,domains).allowed ? "approved-contact" : "domain-blocked";
+    return {company:position.company,entity:position.entity,contactEmail,status};
+  });
+  return {day:scope.day,source:"latest-saved-contact",approvedSenderCount:exactSenders.size,
+    domainRuleConfigured:domains.length>0,total:rows.length,
+    counts:Object.fromEntries(["approved-contact","not-approved","domain-blocked","missing-contact"].map(status=>[status,rows.filter(row=>row.status===status).length])),
+    rows:rows.sort((a,b)=>a.entity.localeCompare(b.entity)||a.company.localeCompare(b.company))};
+}
+
 function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalizeTask, normalizeProposal,
   filterInvestments, filterTasks, filterProposals, serializeProposal, positionKey, normalizeEntity, intakeConfig, getManualRun, getMonitorHealth,
   now = () => new Date() }) {
@@ -63,24 +109,7 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
       // Normalization may default missing creation dates to now. Do not turn undated records into today's news.
       createdAt: reportCalendarDate(raw.createdAt) ? raw.createdAt : ""
     }));
-    const groups = new Map();
-    for (const investment of filterInvestments(investments,user)) {
-      const key = positionKey(investment);
-      if (!key) continue;
-      const siblings = groups.get(key) || [];
-      siblings.push(investment);
-      groups.set(key,siblings);
-    }
-    const records = [...groups.values()].map(siblings => {
-      siblings.sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-      const latest = siblings[0];
-      return {
-        latest: {...latest,entity:normalizeEntity(latest.entity),status:coverageStatus(latest.status)},
-        reportUpdates:siblings.flatMap(investment => (investment.reportUpdates || []).map(report=>({
-          ...report,entity:normalizeEntity(investment.entity)
-        })))
-      };
-    });
+    const records = buildBvPortfolioRecords(filterInvestments(investments,user),{positionKey,normalizeEntity});
     const coverage = buildBvPortfolioCoverage(records,generated);
     const followUp = buildBvFollowUpQueue(coverage,filterTasks(tasks,user,investments).map(task=>({...task,entity:normalizeEntity(task.entity)})),generated);
     const authorizedProposals = filterProposals(proposals,user,investments).map(proposal=>serializeProposal(proposal,investments));
@@ -97,4 +126,4 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
       "\n\nSaved-record snapshot. Includes existing saved tasks only; no reminder synchronization, email check, or delivery was triggered." };
   };
 }
-module.exports = {createBvBriefSnapshot,readSnapshotRows,formatAutomaticMonitorBrief};
+module.exports = {createBvBriefSnapshot,readSnapshotRows,formatAutomaticMonitorBrief,buildBvPortfolioRecords,buildBvSenderCoverage};
