@@ -7900,7 +7900,11 @@ addListener(bvDeliveryPreviewButton,"click",async()=>{
   try {
     const preview=await fetchJson("/api/bv-intelligence/delivery");
     if (!current()) return;
-    const statusText=bvDeliveryStatusText(preview.deliveryStatus);
+    const schedule=preview.schedule;
+    const scheduleText=!schedule?.enabled ? "Scheduled delivery disabled." :
+      schedule.configured ? "Scheduled delivery at "+schedule.time+" Central time (15-minute window)." :
+      "Scheduled delivery is enabled but not configured; no scheduled send can occur.";
+    const statusText=bvDeliveryStatusText(preview.deliveryStatus)+" "+scheduleText;
     if (!preview.enabled || !preview.configured) {
       bvDeliveryMessage.textContent="Delivery pilot disabled or not configured for this account. "+statusText;
       return;
