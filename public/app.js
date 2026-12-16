@@ -7822,6 +7822,13 @@ function renderBvIntelligenceStatus() {
       const parts = [health.enabled ? (health.configured ? "Automatic monitoring enabled — every 15 minutes" : "Automatic monitoring needs configuration") : "Automatic monitoring disabled"];
       const labels = { idle: "Idle", running: "Running", "catching-up": "Catching up", error: "Failed", unknown: "Unknown" };
       parts.push("Last poll state: " + (labels[health.status] || "Unknown"));
+      if (Number.isSafeInteger(health.configuredSenderCount) && health.configuredSenderCount >= 0) {
+        parts.push("Configured exact senders: " + health.configuredSenderCount);
+        if (health.lastCompletedAt && Number.isSafeInteger(health.lastFinishedSenderCount) && health.lastFinishedSenderCount >= 0) {
+          parts.push("Last finished run sender count: " + health.lastFinishedSenderCount);
+          if (health.configuredSenderCount !== health.lastFinishedSenderCount) parts.push("Sender count changed since the last finished run");
+        } else parts.push("Last finished run sender count unavailable");
+      }
       if (health.lastAttemptAt) parts.push("Attempt: " + formatDiagnosticDateTime(health.lastAttemptAt));
       if (health.lastCompletedAt) parts.push("Last finished: " + formatDiagnosticDateTime(health.lastCompletedAt));
       if (health.checkpointAt) parts.push("Checkpoint: " + formatDiagnosticDateTime(health.checkpointAt));
