@@ -737,7 +737,7 @@ function createAiEmailIntakeService({
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     const metadataSkips = new Map();
-    const selectManualMessageForRun = (message) => {
+    const selectScopedMessageForRun = (message) => {
       const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
       if (!allowlist.allowed) return false;
       const state = stateService.findByMessage(message);
@@ -761,7 +761,7 @@ function createAiEmailIntakeService({
       return true;
     };
     try {
-      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessageForRun } : {}) });
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, selectMessage: selectScopedMessageForRun });
     } catch (error) {
       return {
         checked: 0,
