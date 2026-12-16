@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const {normalizeSenderList,senderAllowlistOutcome}=require("./aiEmailIntakeService");
+const {isHouseDomain}=require("./investmentMatchService");
 const { buildBvPortfolioCoverage, buildBvFollowUpQueue, buildBvConsolidatedBrief, formatBvConsolidatedBriefText, reportCalendarDate } = require("../public/aiUpdateSafety");
 
 // Never use the application's migration-writing or fallback-to-empty readers here.
@@ -74,7 +75,7 @@ function normalizeAuditContact(value) {
   const email=typeof value==="string" ? value.trim().toLowerCase() : "";
   return email.length<=320 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) ? email : "";
 }
-function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains=""}={},now=new Date()) {
+function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",houseDomains=""}={},now=new Date()) {
   const senders=normalizeSenderList(allowedSenders), domains=normalizeSenderList(allowedDomains);
   const exactSenders=new Set(senders.filter(normalizeAuditContact));
   const scope=buildBvPortfolioCoverage(records,now);
@@ -84,12 +85,36 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains=""}={},
     const contactEmail=contacts.get(key(position.company,position.entity))||"";
     const status=!contactEmail ? "missing-contact" : !exactSenders.has(contactEmail) ? "not-approved" :
       senderAllowlistOutcome(contactEmail,senders,domains).allowed ? "approved-contact" : "domain-blocked";
-    return {company:position.company,entity:position.entity,contactEmail,status};
+    const domainPermitted=Boolean(contactEmail) && senderAllowlistOutcome(contactEmail,senders,domains).domainMatch;
+    const internalContact=Boolean(contactEmail) && isHouseDomain(contactEmail,houseDomains);
+    return {company:position.company,entity:position.entity,contactEmail,status,domainPermitted,internalContact,
+      reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
   });
-  return {day:scope.day,source:"latest-saved-contact",approvedSenderCount:exactSenders.size,
+  const expansionReview=buildBvExpansionReview(rows);
+  return {day:scope.day,source:"latest-saved-contact",approvedSenderCount:exactSenders.size,expansionReview,
     domainRuleConfigured:domains.length>0,total:rows.length,
     counts:Object.fromEntries(["approved-contact","not-approved","domain-blocked","missing-contact"].map(status=>[status,rows.filter(row=>row.status===status).length])),
     rows:rows.sort((a,b)=>a.entity.localeCompare(b.entity)||a.company.localeCompare(b.company))};
+}
+
+// Dedupe the exact saved addresses proposed for human review. Rank only by
+// recorded reporting gaps, not investment urgency or size. Domain-blocked
+// addresses are explicitly held out; never suggest changing that safeguard.
+function buildBvExpansionReview(rows) {
+  const unique=new Map(), blocked=new Set(), internal=new Set();
+  for (const row of rows) {
+    if (row.status!=="not-approved" || !row.contactEmail) continue;
+    if (!row.domainPermitted) { blocked.add(row.contactEmail); continue; }
+    if (row.internalContact) { internal.add(row.contactEmail); continue; }
+    const item=unique.get(row.contactEmail)||{email:row.contactEmail,positions:[],missing:0,older:0,recent:0};
+    item.positions.push({company:row.company,entity:row.entity,reportCoverage:row.reportCoverage,
+      lastReportDate:row.lastReportDate,positionStatus:row.positionStatus});
+    if (["missing","older","recent"].includes(row.reportCoverage)) item[row.reportCoverage]++;
+    unique.set(row.contactEmail,item);
+  }
+  const candidates=[...unique.values()].sort((a,b)=>b.missing-a.missing||b.older-a.older||
+    b.positions.length-a.positions.length||a.email.localeCompare(b.email));
+  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,candidates};
 }
 
 function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalizeTask, normalizeProposal,
