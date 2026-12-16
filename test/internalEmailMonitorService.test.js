@@ -1,0 +1,60 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS } = require("../services/internalEmailMonitorService");
+const { createManualEmailIntakeRunService } = require("../services/manualEmailIntakeRunService");
+const user = { email: "monitor@example.test", role: "master-editor" };
+const settings = {enabled:true,autoEnabled:true,intakeEnabled:true,graphConfigured:true,allowedSendersConfigured:true,user};
+const next = () => new Promise(resolve => setImmediate(resolve));
+function harness(config = settings, poll = async () => ({status:"completed"})) {
+  const coordinator = createIntakeCoordinator(), outcomes=[];
+  const monitor = createInternalEmailMonitor({config:()=>config,coordinator,poll,onOutcome:o=>outcomes.push(o)});
+  return {coordinator,monitor,outcomes};
+}
+test("internal monitoring requires both opt-ins, configured Graph, sender allowlist and individual master", async () => {
+  for (const change of [{enabled:false},{autoEnabled:false},{intakeEnabled:false},{graphConfigured:false},{allowedSendersConfigured:false},{user:null},{user:{...user,role:"editor"}}]) {
+    const {monitor}=harness({...settings,...change},()=>{throw new Error("must not poll")});
+    assert.equal(await monitor.tick(),"disabled");
+  }
+});
+test("monitor delegates only to existing polling service with configured user", async () => {
+  let calls=0;
+  const {monitor,outcomes}=harness(settings,async options=>{calls++;assert.deepEqual(options,{user});return {status:"completed"};});
+  assert.deepEqual(monitor.status(),{enabled:true,configured:true,intervalMinutes:15});
+  assert.equal(INTERVAL_MS,900000);
+  assert.equal(await monitor.tick(),"completed");
+  assert.equal(calls,1);assert.deepEqual(outcomes,["completed"]);
+});
+test("scheduled, manual and reanalysis operations reject concurrent runs and release after completion", async () => {
+  let finish;
+  const {monitor,coordinator}=harness(settings,()=>new Promise(resolve=>{finish=resolve;}));
+  const manual=createManualEmailIntakeRunService({read:()=>[],write:()=>{},acquireIntake:coordinator.acquire,runCheck:async()=>({})});
+  const scheduled=monitor.tick();
+  assert.equal(await monitor.tick(),"busy");
+  assert.throws(()=>manual.start(user),{statusCode:409});
+  await assert.rejects(coordinator.run(async()=>{}),{statusCode:409});
+  finish({status:"completed"});await scheduled;
+  assert.equal(manual.start(user).status,"running");
+  assert.equal(await monitor.tick(),"busy");
+  await next();
+  assert.equal(manual.get(user).status,"completed");
+  assert.equal(coordinator.isBusy(),false);
+});
+test("manual reservation releases if persistent status write fails", () => {
+  const {coordinator}=harness();
+  const manual=createManualEmailIntakeRunService({read:()=>[],write:()=>{throw Error("disk unavailable")},acquireIntake:coordinator.acquire,runCheck:async()=>({})});
+  assert.throws(()=>manual.start(user),/disk unavailable/);
+  assert.equal(coordinator.isBusy(),false);
+});
+test("failure is reported without provider error content and coordinator is released", async () => {
+  const {monitor,coordinator,outcomes}=harness(settings,async()=>{throw Error("private content");});
+  assert.equal(await monitor.tick(),"error");
+  assert.deepEqual(outcomes,["error"]);assert.equal(coordinator.isBusy(),false);
+  await assert.rejects(coordinator.run(async()=>{throw Error("test")}),/test/);
+  assert.equal(coordinator.isBusy(),false);
+});
+test("persisted poller locked, deferred, and catching-up states are not treated as completion", async()=>{
+  for(const status of ["locked","deferred","catching-up"]){
+    const {monitor,outcomes}=harness(settings,async()=>({status}));
+    assert.equal(await monitor.tick(),status);assert.deepEqual(outcomes,[status]);
+  }
+});
