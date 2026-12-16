@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { readSnapshotRows } = require("../services/bvBriefSnapshotService");
+const { readSnapshotRows, formatAutomaticMonitorBrief } = require("../services/bvBriefSnapshotService");
 
 test("strict saved-record reading rejects missing, malformed, non-array and duplicate IDs",()=>{
   for(const raw of ["{","{}","[null]","[{}]",'[{"id":"x"},{"id":"x"}]']) {
@@ -84,6 +84,8 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.equal(fs.existsSync(path.join(dir,"bv-brief-delivery")),false);
   const masterBody=await (await fetch(endpoint,{headers:{cookie:master}})).json();
   assert.equal(masterBody.brief.proposalSummary.newPending.count,3);
+  assert.match(masterBody.text,/AUTOMATIC MAILBOX MONITOR[\s\S]*Automatic monitoring disabled/);
+  assert.doesNotMatch(body.text,/AUTOMATIC MAILBOX MONITOR/);
   // Signed but stale elevated role: reject when configured role does not match.
   const encoded=Buffer.from(JSON.stringify({email:"editor@example.test",role:"master-editor",expiresAt:Date.now()+60000})).toString("base64url");
   const sig=crypto.createHmac("sha256",process.env.SESSION_SECRET).update(encoded).digest("base64url");
@@ -94,4 +96,20 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.equal(failed.status,503);
   assert.equal((await failed.json()).brief,undefined);
   assert.equal(fs.readFileSync(path.join(dir,"tasks.json"),"utf8"),"{ invalid");
+});
+
+test("automatic briefing distinguishes current, stale, failed and incomplete mailbox checkpoints",()=>{
+  const now=new Date("2026-12-16T02:00:00Z");
+  const health={enabled:true,configured:true,status:"idle",checkpointAt:"2026-12-16T01:45:00Z",lastCompletedAt:"2026-12-16T01:46:00Z",counts:{checked:3,processed:1,skipped:2,failed:0,proposalsCreated:1},lastError:"PRIVATE"};
+  const current=formatAutomaticMonitorBrief(health,now);
+  assert.match(current,/Checkpoint current within 45 minutes/);
+  assert.match(current,/checked 3; processed 1; skipped 2; failed 0; proposals staged 1/);
+  assert.match(current,/does not establish full portfolio reporting coverage/);
+  assert.doesNotMatch(current,/PRIVATE/);
+  assert.match(formatAutomaticMonitorBrief({...health,checkpointAt:"2026-12-16T00:30:00Z"},now),/Checkpoint stale/);
+  assert.match(formatAutomaticMonitorBrief({...health,status:"error"},now),/Failed — attention required/);
+  assert.match(formatAutomaticMonitorBrief({...health,backlogRemaining:true},now),/Catching up/);
+  assert.doesNotMatch(formatAutomaticMonitorBrief({...health,lockActive:true},now),/Last finished run/);
+  assert.match(formatAutomaticMonitorBrief({...health,checkpointAt:"2026-12-16T02:30:00Z"},now),/No confirmed current checkpoint/);
+  assert.match(formatAutomaticMonitorBrief(null,now),/unavailable/);
 });
