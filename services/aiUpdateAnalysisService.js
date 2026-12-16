@@ -748,6 +748,55 @@ function inferRepurchaseDeadlineDevelopments(sourceText, pages = []) {
   }];
 }
 
+// Preserve narrowly worded clinical/R&D milestones as narrative, not capital,
+// valuation, or executed regulatory fields. Every summary is derived from a
+// bounded verb-and-number pattern, with the exact nearby source excerpt.
+// Counts are expectations, never verified enrollment or clinical outcomes.
+function inferResearchDevelopments(sourceText, pages = []) {
+  const corpus = Array.isArray(pages) && pages.length ? pages : [{pageNumber:"",text:sourceText}];
+  const found = new Map(), conflicts = new Set();
+  const range = "(\\d{1,5})(?:\\s*[-–—]\\s*(\\d{1,5}))?";
+  const positive = n => Number.isSafeInteger(Number(n)) && Number(n)>0;
+  const count = (a,b) => positive(a) && (!b || (positive(b) && Number(b)>=Number(a))) ? (b ? a+"–"+b : a) : "";
+  const patterns = [
+    {key:"interim",pattern:/\b(?:the\s+)?interim (?:statistical )?analysis (?:produced|yielded|showed|returned) (?:favorable|favourable|positive) results\b[^.!?]{0,90}[.!?]/gi,
+      summary:()=>"Source reports favorable interim analysis results."},
+    {key:"algorithm",pattern:new RegExp("\\b(?:we|the company) expect(?:s)? to begin algorithm development using data from the first "+range+" enrolled participants\\s*\\.\\s*(?:we|the company) (?:had )?previously anticipated needing data from "+range+" participants\\s*\\.","gi"),
+      summary:m=>{const next=count(m[1],m[2]),previous=count(m[3],m[4]);return next&&previous?"Source expects algorithm development using data from the first "+next+" enrolled participants; previous estimate was "+previous+" participants.":"";}},
+    {key:"validation",pattern:new RegExp("\\b(?:we|the company) expect(?:s)? to reduce the number of participants required for the validation study\\s*\\.\\s*(?:we|the company) originally estimated "+range+" participants and now expect(?:s)? to need (?:approximately |about )?"+range+"\\s*\\.","gi"),
+      summary:m=>{const previous=count(m[1],m[2]),next=count(m[3],m[4]);return previous&&next?"Source expects "+next+" validation-study participants, down from the previous estimate of "+previous+"; these are estimates.":"";}},
+    {key:"amendment",pattern:/\b(?:we|the company) (?:are|is) submitting (?:this|the) revised (?:approach|plan) as a protocol amendment\s*\.\s*When approved,[^.!?]{5,160}[.!?]/gi,
+      summary:()=>"Source says the revised protocol amendment is being submitted; the described next steps remain conditional on approval."}
+  ];
+  for (const page of corpus) {
+    const text=asString(page.text,MAX_SOURCE_TEXT_LENGTH).replace(/\s+/g," ");
+    for (const {key,pattern,summary} of patterns) {
+      for (const m of text.matchAll(pattern)) {
+        const evidence=m[0], line=summary(m);
+        if (!line || evidence.length>240) continue;
+        if (key==="interim" && /\b(?:not|but|however|unless|hypothetical|illustrative)\b/i.test(evidence)) continue;
+        // Exclude hypothetical, negated, or example language immediately
+        // preceding a matching clause rather than converting it into news.
+        const preceding=text.slice(Math.max(0,m.index-65),m.index);
+        if (/\b(?:not|hypothetical|illustrative|example|if|would|could have)\b[^.!?]*$/i.test(preceding)) continue;
+        if(found.has(key)&&found.get(key).summary!==line){conflicts.add(key);continue;}
+        found.set(key,{key,category:"Clinical research",summary:line,sourceEvidence:evidence,sourcePage:page.pageNumber||"",
+          evidenceStatus:"verified",evidenceUnavailable:false,confidence:95,riskLevel:"medium",importance:"Research milestone",
+          verification:{numericMatchFound:true,contextMatchFound:true,matchedNumericText:"",matchedContextText:"explicit source research statement"}});
+      }
+    }
+  }
+  return [...found.values()].filter(row=>!conflicts.has(row.key));
+}
+
+function overlapsSourceResearch(development, keys) {
+  const text=String(development?.summary||"");
+  return (keys.has("interim") && /\binterim (?:statistical )?analysis\b/i.test(text) && /\b(?:positive|favorable|favourable|results|milestone)\b/i.test(text)) ||
+    (keys.has("algorithm") && /\balgorithm development\b/i.test(text) && /\b(?:participants|enrollment|enrolment|sample size)\b/i.test(text)) ||
+    (keys.has("validation") && /\bvalidation[- ]study\b/i.test(text) && /\b(?:participants|enrollment|enrolment|sample size|reduction|reduced)\b/i.test(text)) ||
+    (keys.has("amendment") && /\bprotocol amendment\b/i.test(text));
+}
+
 function findMaterialDevelopmentEvidence({ item, sourceText, pages, sourcePage }) {
   const sourcePages = Array.isArray(pages) && pages.length
     ? pages
@@ -1638,6 +1687,16 @@ function normalizeAnalysisResult({
     );
     return false;
   });
+  const research = inferResearchDevelopments(sourceText, sourcePages);
+  if (research.length) {
+    const keys=new Set(research.map(row=>row.key));
+    // The exact source-derived narrative replaces overlapping paraphrases,
+    // avoiding duplicated or over-asserted milestones (e.g. "submitted").
+    for(let i=materialDevelopments.length-1;i>=0;i--) {
+      if(overlapsSourceResearch(materialDevelopments[i],keys)) materialDevelopments.splice(i,1);
+    }
+    materialDevelopments.push(...research.map(({key,...row})=>row));
+  }
   for (const development of inferRepurchaseDeadlineDevelopments(sourceText, sourcePages)) {
     if (!materialDevelopments.some(item => item.summary === development.summary)) {
       materialDevelopments.push(development);
@@ -1766,6 +1825,7 @@ function buildAnalysisPrompt({ source, investments, entities, selectedInvestment
     "When the source is a PDF, use the page labels in the source text to keep evidence page-aware.",
     "Use materialDevelopments for important narrative deck items AND existing-investment debt or financing developments that do not safely map to a normalized portfolio field.",
     "For financing correspondence or agreements, capture explicitly evidenced extensions, maturity changes, requested signatures, executed amendments, notices, scheduled versus completed draws or payments, and related investor action deadlines as narrative developments when material. Distinguish a draft or requested signature from an executed agreement, and never infer that an attachment was signed or terms changed merely from its filename or subject. Retain an exact source phrase for each item; if source text is unavailable, report unresolved rather than inventing it.",
+    "For clinical or research correspondence, preserve each distinct interim analysis result, planned algorithm-development cohort, prior versus revised validation enrollment estimate, protocol amendment status and conditional next step when stated. Keep forecasts, participant counts and planned milestones labeled as expectations; never state that a protocol amendment was submitted or approved when the text instead says it is being submitted or describes future conditional approval. Quote the exact sentence(s) for each. Do not promote clinical progress or estimates into capital, valuation, or other portfolio fields.",
     "Do not turn narrative developments into proposedChanges unless they directly update a known portfolio field with verified evidence.",
     "High-risk numeric fields require exact verified source evidence before they can become proposedChanges.",
     "Return only valid JSON matching this shape:",
@@ -2074,6 +2134,7 @@ module.exports = {
     findContextMatch,
     findMaterialDevelopmentEvidence,
     inferRepurchaseDeadlineDevelopments,
+    inferResearchDevelopments,
     warningMessage
   }
 };
