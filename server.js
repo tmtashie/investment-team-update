@@ -5465,14 +5465,14 @@ const server = http.createServer(async (request, response) => {
     if(!AI_EMAIL_INTAKE_ENABLED){sendJson(response,400,{error:"Microsoft 365 intake is disabled."},headers);return;}
     try {
       const payload=await parseRequestBody(request);
-      if(!payload||typeof payload!=="object"||Array.isArray(payload)||Object.keys(payload).some(key=>!["inspectionToken","source"].includes(key))||
+      if(!payload||typeof payload!=="object"||Array.isArray(payload)||Object.keys(payload).some(key=>!["inspectionToken","source","attachmentSelection"].includes(key))||
         typeof payload.inspectionToken!=="string"||!/^[a-f0-9]{64}$/.test(payload.inspectionToken)||!["preview","attention"].includes(payload.source)){
         sendJson(response,400,{error:"A valid source selection is required."},headers);return;
       }
       const selection=payload.source==="attention"?historicalAttentionSelections:historicalSelections;
       const candidate=selection.resolve(user,payload.inspectionToken);
       if(payload.source==="attention" && candidate.eligibilityStatus!=="previously-skipped"){sendJson(response,409,{error:"Only preserved skipped sources can be inspected from the attention list."},headers);return;}
-      const result=await intakeCoordinator.run(()=>aiEmailIntakeService.inspectHistoricalSource({user,candidate}));
+      const result=await intakeCoordinator.run(()=>aiEmailIntakeService.inspectHistoricalSource({user,candidate,attachmentSelection:payload.attachmentSelection===undefined?null:payload.attachmentSelection}));
       sendJson(response,200,result,headers);
     } catch(error) {sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Source inspection unavailable. Refresh the preserved source list or preview."},headers);}
     return;

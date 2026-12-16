@@ -151,10 +151,13 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:capital\s+call|capital contribution notice|drawdown notice|funding notice)\b/i.test(value)) {
     return {kind:"funding-action",priority:1,label:"Possible funding action — verify the source"};
   }
+  if (/\b(?:updated (?:offering )?documents available|(?:financial statements|capital account statements) (?:are )?available)\b/i.test(value)) {
+    return {kind:"portal-notice",priority:2,label:"Possible document availability notice — inspect only"};
+  }
   if (/\b(?:distribution notice|capital account statement|capital account report)\b/i.test(value)) {
     return {kind:"fund-notice",priority:2,label:"Possible fund notice — review"};
   }
-  if (/\b(?:investor update|portfolio update|quarterly (?:report|update|letter)|annual (?:report|update|letter)|newsletter)\b/i.test(value)) {
+  if (/\b(?:investor (?:updates?|letters?|reports?)|shareholder letters?|portfolio updates?|quarterly (?:reports?|updates?|letters?)|annual (?:reports?|updates?|letters?)|newsletters?)\b/i.test(value)) {
     return {kind:"portfolio-report",priority:3,label:"Possible portfolio reporting — verify relevance"};
   }
   return null;
@@ -170,6 +173,7 @@ function forwardedReviewPolicy(message, { historical = false } = {}) {
   const attention = historicalAttentionForSubject(subject);
   if (!attention) return { mode: "normal" };
   if (attention.kind === "funding-action") return { mode: "review", reason: "Funding notice preserved for source verification; no investment proposal or transaction is authorized." };
+  if (attention.kind === "portal-notice") return {mode:"review",reason:"Document availability notice preserved for read-only review; no investment facts inferred."};
   if (!/^(?:fw|fwd)\s*:/i.test(subject)) return { mode: "normal" };
   if (attention.kind !== "portfolio-report" || !historical) return { mode: "review", reason: "Forwarded correspondence preserved for explicit Master Editor source review." };
   const raw = cleanString(message.body,60000);
@@ -1329,9 +1333,15 @@ function createAiEmailIntakeService({
   // Read only, for an exact server-issued historical preview/attention token.
   // New, failed/stale and previously skipped sources can be inspected without
   // reserving a source, invoking AI, saving an attachment, or staging a proposal.
-  async function inspectHistoricalSource({user,candidate,now=new Date()}={}) {
+  async function inspectHistoricalSource({user,candidate,now=new Date(),attachmentSelection=null}={}) {
     const reject=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode});
     if(user?.role!=="master-editor")throw reject("Master Editor access is required.",403);
+    if(attachmentSelection!==null && (!attachmentSelection || typeof attachmentSelection!=="object" || Array.isArray(attachmentSelection) ||
+      Object.keys(attachmentSelection).length!==3 || !Number.isSafeInteger(attachmentSelection.index) || attachmentSelection.index<0 ||
+      typeof attachmentSelection.fingerprint!=="string" || !/^[a-f0-9]{64}$/.test(attachmentSelection.fingerprint) ||
+      !Number.isSafeInteger(attachmentSelection.offset) || attachmentSelection.offset<0)){
+      throw reject("Invalid attachment excerpt selection.",400);
+    }
     if(!candidate || typeof candidate.graphMessageId!=="string" || !candidate.graphMessageId ||
       candidate.graphMessageId.length>500 || typeof candidate.internetMessageId!=="string" ||
       !candidate.internetMessageId || candidate.internetMessageId.length>500 || !candidate.sender ||
@@ -1358,6 +1368,23 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:matches});
     if(!matches(message))throw reject("The selected source changed during inspection.");
     const bodyText=normalizeEmailBody(message);
+    // Continue a single exact PDF, never a new mailbox source. No extracted
+    // text or document is persisted, and the same eligibility checks apply.
+    if(attachmentSelection!==null){
+      const {index,fingerprint,offset}=attachmentSelection;
+      const attachment=(message.pdfAttachments||[])[index];
+      if(!attachment || !attachment.contentBytes)throw reject("The selected PDF is no longer available.");
+      const prepared=await prepareNewDealSource({...message,pdfAttachments:[attachment]},bodyText);
+      if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
+      const extraction=prepared.pdfExtractions.get(attachment.id||attachment.name);
+      const text=extraction?.error ? "" : extraction?.combinedText;
+      if(typeof text!=="string" || !text.length || pdfExcerptFingerprint(attachment,text)!==fingerprint || offset>=text.length){
+        throw reject("The selected PDF or extraction changed. Run a fresh source inspection.");
+      }
+      const excerpt=text.slice(offset,offset+12000);
+      return {attachmentExcerpt:{name:cleanString(attachment.name,500),index,fingerprint,offset,text:excerpt,characters:text.length,
+        nextOffset:offset+excerpt.length<text.length?offset+excerpt.length:null}};
+    }
     const prepared=await prepareNewDealSource(message,bodyText);
     if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
     return formatSourceInspection({message,bodyText,prepared,current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
@@ -1410,17 +1437,24 @@ function createAiEmailIntakeService({
     return formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
   }
 
+  function pdfExcerptFingerprint(attachment,text) {
+    return crypto.createHash("sha256").update(JSON.stringify([attachmentHash(attachment.contentBytes),attachment.name,text])).digest("hex");
+  }
+
   function formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody,eligibilityStatus}) {
     const excerpt = (value, limit) => {
       const text = typeof value === "string" ? value : "";
       return { text: text.slice(0, limit), characters: text.length, truncated: text.length > limit };
     };
     let budget = 24000;
-    const attachments = (message.pdfAttachments || []).map(attachment => {
+    const attachments = (message.pdfAttachments || []).map((attachment,index) => {
       const extraction = prepared.pdfExtractions.get(attachment.id || attachment.name);
       const preview = excerpt(extraction?.error ? "" : extraction?.combinedText, Math.min(12000, budget));
       budget -= preview.text.length;
-      return { name: cleanString(attachment.name, 500), status: extraction?.error || !preview.characters ? "No extracted text" : "Extracted", ...preview };
+      return { name: cleanString(attachment.name, 500), status: extraction?.error || !preview.characters ? "No extracted text" : "Extracted", ...preview,
+        ...(includeOriginalBody && preview.truncated && attachment.contentBytes ? {
+          continuation:{index,fingerprint:pdfExcerptFingerprint(attachment,extraction.combinedText),offset:preview.text.length}
+        }:{}) };
     });
     const unresolved = (message.unresolvedAttachments || []).map(attachment => ({
       name: cleanString(attachment.name, 500), status: "Not parsed"
