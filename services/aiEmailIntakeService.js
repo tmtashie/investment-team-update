@@ -1434,7 +1434,11 @@ function createAiEmailIntakeService({
       error.statusCode = 403;
       throw error;
     }
-    const investments = groupIntakePositions(filterInvestmentsForUser(readInvestments(), user));
+    const allInvestments=readInvestments();
+    const visible=filterInvestmentsForUser(allInvestments,user);
+    const investments=groupIntakePositions(visible);
+    const visibleIds=new Set(visible.map(row=>row.id));
+    const restrictedInvestments=groupIntakePositions(allInvestments.filter(row=>!visibleIds.has(row.id)));
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     const analyzedAt = new Date().toISOString();
     const bodyText = normalizeEmailBody(message);
@@ -1446,6 +1450,25 @@ function createAiEmailIntakeService({
     }
     const expectedSnapshot = sourceProposalSnapshot(sourceMessageKey);
     if (recoverSkipped && expectedSnapshot.length) throw Object.assign(new Error("Prior source proposals prevent recovery."), { statusCode: 409 });
+    const forward=forwardedReviewPolicy(message,{historical:true});
+    const previousForward=expectedSnapshot.some(row=>String(row.opportunityId||"").startsWith("forwarded-report-"));
+    const constrainedForward=previousForward||forward.mode!=="normal";
+    let priorForward=null,initialMatch=null;
+    const rejectForward=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode});
+    if(constrainedForward) {
+      if(user?.role!=="master-editor") throw rejectForward("Master Editor access is required.",403);
+      if(recoverSkipped || forward.mode!=="existing-only") throw rejectForward("Preserved forwarded notices require the explicit historical review workflow; funding notices remain read-only.");
+      if(expectedSnapshot.length!==1 || expectedSnapshot[0].status!=="pending" || !previousForward) throw rejectForward("Only the single pending, explicitly matched forwarded report may be refreshed.");
+      try {priorForward=JSON.parse(expectedSnapshot[0].version);} catch {throw rejectForward("Prior forwarded proposal identity is unavailable.");}
+      if(priorForward?.proposalType!=="investment-update"||!priorForward.investmentId||
+        priorForward.id!==expectedSnapshot[0].id||priorForward.opportunityId!==expectedSnapshot[0].opportunityId||priorForward.status!=="pending"||
+        message.id!==graphMessageId||priorForward.extractedData?.source?.graphMessageId!==message.id||
+        priorForward.extractedData?.source?.internetMessageId!==message.internetMessageId||
+        cleanString(priorForward.sender,320).toLowerCase()!==cleanString(message.sender,320).toLowerCase()||
+        !Number.isFinite(Date.parse(priorForward.sourceDate))||Date.parse(priorForward.sourceDate)!==Date.parse(message.receivedDateTime)) throw rejectForward("Prior forwarded proposal or exact source identity changed.");
+      initialMatch=resolveForwardedPortfolioMatch({forward,source:{sourceText:forward.evidence,subject:message.subject,sender:message.sender,sourceDate:message.receivedDateTime},investments,restrictedInvestments,houseDomains});
+      if(!initialMatch||initialMatch.investmentId!==priorForward.investmentId) throw rejectForward("The existing investment match is no longer unique; the pending proposal is unchanged.");
+    }
     const processed = await processPotentialNewDeals({
       message,
       bodyText,
@@ -1453,8 +1476,20 @@ function createAiEmailIntakeService({
       entitiesForUser,
       analyzedAt,
       replacePendingSourceOpportunities: true,
-      deferProposalPersistence: true
+      deferProposalPersistence: true,
+      ...(constrainedForward?{restrictedInvestments,applyForwardedReviewPolicy:true,historicalForwardedReview:true}:{})
     });
+    if(constrainedForward) {
+      const fresh=readInvestments(),freshVisible=filterInvestmentsForUser(fresh,user),freshIds=new Set(freshVisible.map(row=>row.id));
+      const currentMatch=resolveForwardedPortfolioMatch({forward,source:{sourceText:forward.evidence,subject:message.subject,sender:message.sender,sourceDate:message.receivedDateTime},
+        investments:groupIntakePositions(freshVisible),restrictedInvestments:groupIntakePositions(fresh.filter(row=>!freshIds.has(row.id))),houseDomains});
+      const next=processed.proposals[0];
+      if(!currentMatch||currentMatch.investmentId!==priorForward.investmentId||processed.proposals.length!==1||
+        next?.investmentId!==priorForward.investmentId||next?.opportunityId!==priorForward.opportunityId||next?.proposalType!=="investment-update"||next?.status!=="pending"||
+        processed.children.some(row=>row.status==="failed") || JSON.stringify(sourceProposalSnapshot(sourceMessageKey))!==JSON.stringify(expectedSnapshot)) {
+        throw rejectForward("Forwarded report refresh did not retain its single unchanged pending investment identity; the previous proposal is unchanged.");
+      }
+    }
     if (recoverSkipped) {
       const current = ensureRecoveryEligible();
       if (current.internetMessageId !== recoveryState.internetMessageId || current.processedAt !== recoveryState.processedAt || sourceProposalSnapshot(sourceMessageKey).length) {
