@@ -21,7 +21,7 @@ function createHistoricalSelectionStore({now=()=>Date.now(),makeToken=()=>crypto
       if(typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token)||records.has(token))throw reject();
       while(records.size>=maxEntries)records.delete(records.keys().next().value);
       records.set(token,{owner:key,expiresAt:now()+ttlMs,candidate:{graphMessageId,internetMessageId,sender,receivedDateTime,eligibilityStatus}});
-      result.push({sender,receivedDateTime,eligibilityStatus,subject:message.subject,hasAttachments:message.hasAttachments===true,eligibilityReason:message.eligibilityReason,recoveryToken:token});
+      result.push({sender,receivedDateTime,eligibilityStatus,subject:message.subject,hasAttachments:message.hasAttachments===true,eligibilityReason:message.eligibilityReason,attention:message.attention||null,recoveryToken:token});
     }
     return result;
   }
