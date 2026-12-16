@@ -1560,6 +1560,7 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   },
   reconcilePendingSourceOpportunities,
   readInvestments: readInvestmentSnapshot,
+  readReportProposals: readAiUpdateProposals,
   filterInvestmentsForUser,
   groupIntakePositions,
   entities: INVESTMENT_ENTITIES,
