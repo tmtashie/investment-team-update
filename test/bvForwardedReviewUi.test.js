@@ -66,14 +66,21 @@ test("funding historical candidates expose inspection only, ordinary report can 
     eligibilityStatus:"previously-skipped", eligibilityReason:"Preserved", recoveryToken:"a".repeat(64)};
   context.renderBvHistoricalPreview({messages:[
     {...message, attention:{kind:"funding-action", label:"Possible funding action"}},
-    {...message, subject:"Newsletter", attention:{kind:"portfolio-report", label:"Portfolio report"}}
+    {...message, subject:"New capital call",eligibilityStatus:"not-yet-ingested",attention:{kind:"funding-action",label:"Possible funding action"}},
+    {...message, subject:"Newsletter",eligibilityStatus:"not-yet-ingested",attention:{kind:"portfolio-report", label:"Portfolio report"}},
+    {...message, subject:"Report retry",eligibilityStatus:"retry-eligible",attention:{kind:"portfolio-report",label:"Portfolio report"}}
   ], window:{fromDate:"2026-12-01", throughDate:"2026-12-16"}});
   const cards = out.children.filter(child => child.tag === "article");
-  assert.equal(cards.length, 2);
-  assert.ok(cards[0].children.some(child => child.tag === "inspection"));
-  assert.ok(cards[0].children.some(child => /source inspection only/.test(child.textContent)));
-  assert.ok(!cards[0].children.some(child => child.tag === "button"));
-  assert.ok(cards[1].children.some(child => child.tag === "button" && /Analyze this source/.test(child.textContent)));
+  assert.equal(cards.length, 4);
+  for(const card of cards.slice(0,2)){
+    assert.ok(card.children.some(child => child.tag === "inspection"));
+    assert.ok(card.children.some(child => /source inspection only/.test(child.textContent)));
+    assert.ok(!card.children.some(child => child.tag === "button"));
+  }
+  for(const card of cards.slice(2)){
+    assert.ok(card.children.some(child => child.tag === "inspection"));
+    assert.ok(card.children.some(child => child.tag === "button" && /Analyze this source/.test(child.textContent)));
+  }
 });
 test("detail renders source panel and uses explicit single-pending refresh confirmation", () => {
   const detail = extract("function renderAiUpdateProposalDetail(", "function renderResearchLibrary(");
@@ -82,4 +89,19 @@ test("detail renders source panel and uses explicit single-pending refresh confi
   const action = extract('if (action === "reanalyze-source-message" && proposalId)', 'if (action === "reject-ai-proposal"');
   assert.match(action, /!isMasterEditor\(\).*pending.status !== "pending"/);
   assert.match(action, /Refresh only this pending forwarded investment report/);
+});
+
+test("historical inspection remains read-only and returns source text without a task action",()=>{
+  const inspection=extract("async function inspectSkippedSourceClick(", "async function monitorManualIntake(");
+  assert.match(inspection,/output\.textContent = lines\.filter/);
+  assert.match(inspection,/if \(historical \|\| result\.attention\?\.kind === "funding-action"\) return;/);
+  assert.match(inspection,/this was inspection only/);
+  const server=fs.readFileSync(path.join(__dirname,"../server.js"),"utf8");
+  const start=server.indexOf('url.pathname==="/api/bv-intelligence/historical-inspect"');
+  assert.ok(start>0);
+  const route=server.slice(start,server.indexOf('url.pathname === "/api/ai-email-intake/preview"',start));
+  assert.match(route,/TEAM_USERS\[user.email\]\?\.role!=="master-editor"/);
+  assert.match(route,/selection\.resolve\(user,payload\.inspectionToken\)/);
+  assert.match(route,/intakeCoordinator\.run\(\(\)=>aiEmailIntakeService\.inspectHistoricalSource\(\{user,candidate\}\)\)/);
+  assert.doesNotMatch(route,/recoverHistoricalSource|reanalyzeMessage|saveAiUpdateProposal/);
 });

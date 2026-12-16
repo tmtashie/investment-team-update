@@ -7906,7 +7906,7 @@ function renderBvHistoricalPreview(result) {
   append(bvHistoricalPreviewOutput,result.scanLimitReached
     ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
     : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
-  append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Select one source for analysis only if desired; selections expire after 20 minutes.");
+  append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Inspect a selected source read-only before considering analysis. Selections expire after 20 minutes.");
   const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
   for (const message of messages) {
     const row=document.createElement("article");row.className="digest-preview-item";
@@ -7914,7 +7914,9 @@ function renderBvHistoricalPreview(result) {
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
     if(message.attention?.label)append(row,message.attention.label,"highlight-value");
-    if(message.eligibilityStatus==="previously-skipped")addHistoricalInspectionButton(row,message.recoveryToken,"preview");
+    if (["not-yet-ingested","previously-skipped","retry-eligible"].includes(message.eligibilityStatus)) {
+      addHistoricalInspectionButton(row,message.recoveryToken,"preview");
+    }
     const fundingReadOnly = message.attention?.kind === "funding-action";
     if (fundingReadOnly) append(row,"Funding notice — source inspection only. No proposal, payment, or transaction action is available.");
     if (!fundingReadOnly && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
@@ -7936,7 +7938,7 @@ function addHistoricalInspectionButton(row,token,source){
   if(typeof token!=="string"||!/^[a-f0-9]{64}$/.test(token))return;
   const button=document.createElement("button");
   button.type="button";button.className="secondary-button";button.dataset.historicalInspection="";
-  button.textContent="Inspect preserved source (read only)";
+  button.textContent=source==="preview"?"Inspect selected source (read only)":"Inspect preserved source (read only)";
   button.addEventListener("click",event=>inspectSkippedSourceClick(event,{token,source}));
   row.append(button);
 }
@@ -12240,13 +12242,18 @@ async function inspectSkippedSourceClick(event,historical=null) {
       (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
     const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
       result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
+      ...(result.eligibilityStatus==="not-yet-ingested"?["Not yet ingested — this was inspection only."]:result.eligibilityStatus==="retry-eligible"?["Earlier failed or stale attempt — this was inspection only."]:[]),
+      ...(result.attention?.kind==="funding-action"?["Funding notice — source inspection only. No proposal, payment, or transaction is authorized."]:[]),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
       ...(result.originalBody?["ORIGINAL MESSAGE EXCERPT (may include forwarded or quoted content; verify original sender and claims)",describe(result.originalBody)]:[]),
       ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
-      "PREVIOUS ANALYSIS DIAGNOSTICS",
-      ...(result.audits || []).flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])
+      ...(result.audits?.length?["PREVIOUS ANALYSIS DIAGNOSTICS",
+        ...result.audits.flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])]:["No previous analysis diagnostics are available."])
     ];
     output.textContent = lines.filter(Boolean).join("\n\n");
+    // The historical audit is read-only even for newly discovered funding
+    // notices. Do not offer task, approval, payment or recovery actions here.
+    if (historical || result.attention?.kind === "funding-action") return;
     const follow = document.createElement("button");
     follow.type = "button";
     follow.className = "secondary-button";

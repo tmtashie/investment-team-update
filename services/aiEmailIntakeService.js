@@ -1326,6 +1326,43 @@ function createAiEmailIntakeService({
       ...(status==="skipped"&&historicalAttentionForSubject(message.subject)?{attention:historicalAttentionForSubject(message.subject)}:{})};
   }
 
+  // Read only, for an exact server-issued historical preview/attention token.
+  // New, failed/stale and previously skipped sources can be inspected without
+  // reserving a source, invoking AI, saving an attachment, or staging a proposal.
+  async function inspectHistoricalSource({user,candidate,now=new Date()}={}) {
+    const reject=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode});
+    if(user?.role!=="master-editor")throw reject("Master Editor access is required.",403);
+    if(!candidate || typeof candidate.graphMessageId!=="string" || !candidate.graphMessageId ||
+      candidate.graphMessageId.length>500 || typeof candidate.internetMessageId!=="string" ||
+      !candidate.internetMessageId || candidate.internetMessageId.length>500 || !candidate.sender ||
+      !Number.isFinite(Date.parse(candidate.receivedDateTime)) ||
+      !["not-yet-ingested","previously-skipped","retry-eligible"].includes(candidate.eligibilityStatus))throw reject("A valid historical source selection is required.",400);
+    if(!historicalExactSenders().size)throw reject("Historical source inspection requires explicit approved sender addresses.",403);
+    if(!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById!=="function")throw reject("Microsoft 365 source inspection is not configured.",400);
+    const classification=message=>classifyHistoricalMessage(message,now);
+    const initial=classification(candidate);
+    const stamp=Date.parse(candidate.receivedDateTime);
+    if(!initial || initial.status!==candidate.eligibilityStatus ||
+      (initial.prior && Date.parse(initial.prior.receivedDateTime)!==stamp))throw reject("The selected source is no longer eligible. Run a fresh historical preview.");
+    const fingerprint=JSON.stringify(initial.prior);
+    const id=candidate.graphMessageId;
+    const matches=message=>{
+      if((message?.id||message?.graphMessageId)!==id || message.internetMessageId!==candidate.internetMessageId ||
+        cleanString(message.sender,320).toLowerCase()!==cleanString(candidate.sender,320).toLowerCase() ||
+        Date.parse(message.receivedDateTime)!==stamp)return false;
+      const current=classification(message);
+      return current?.status===candidate.eligibilityStatus && JSON.stringify(current.prior)===fingerprint;
+    };
+    // Graph applies matches to routing metadata before fetching the body and
+    // checks the configured folder and immutable identity again before attachments.
+    const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:matches});
+    if(!matches(message))throw reject("The selected source changed during inspection.");
+    const bodyText=normalizeEmailBody(message);
+    const prepared=await prepareNewDealSource(message,bodyText);
+    if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
+    return formatSourceInspection({message,bodyText,prepared,current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+  }
+
   // Explicit master-editor inspection of a preserved skipped source. Read only:
   // no analysis call, proposal creation, state reservation, or attachment writes.
   async function inspectSkippedSource({ user, graphMessageId, expectedCandidate = null } = {}) {
@@ -1370,6 +1407,10 @@ function createAiEmailIntakeService({
     if (current.internetMessageId !== entry.internetMessageId || current.processedAt !== entry.processedAt) {
       throw reject("Source state changed during inspection.", 409);
     }
+    return formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
+  }
+
+  function formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody,eligibilityStatus}) {
     const excerpt = (value, limit) => {
       const text = typeof value === "string" ? value : "";
       return { text: text.slice(0, limit), characters: text.length, truncated: text.length > limit };
@@ -1387,7 +1428,7 @@ function createAiEmailIntakeService({
     const notParsed = (message.attachments || []).filter(attachment => !attachment.isPdf).map(attachment => ({
       name: cleanString(attachment.name, 500), status: "Not parsed"
     }));
-    const audits = (current.analysisAudits || []).slice(-4).map(audit => ({
+    const audits = (current?.analysisAudits || []).slice(-4).map(audit => ({
       warnings: (audit.warnings || []).slice(0,8).map(warning => cleanString(warning,500)),
       skipReason: cleanString(audit.skipReason,1000),
       matchReason: cleanString(audit.matchReason,1000),
@@ -1396,8 +1437,8 @@ function createAiEmailIntakeService({
     const raw=cleanString(message.body,60000);
     const originalText=cleanString(message.bodyContentType,40).toLowerCase()==="html"||/<\/?[a-z][\s\S]*>/i.test(raw)?htmlToText(raw):raw;
     return { subject: cleanString(message.subject,500), receivedDateTime: cleanString(message.receivedDateTime,80),
-      body: excerpt(bodyText,12000),
-      ...(expectedCandidate?{originalBody:excerpt(originalText,12000)}:{}),
+      body: excerpt(bodyText,12000), eligibilityStatus, attention:historicalAttentionForSubject(message.subject),
+      ...(includeOriginalBody?{originalBody:excerpt(originalText,12000)}:{}),
       attachments: [...attachments,...notParsed,...unresolved], audits };
   }
 
@@ -1561,6 +1602,7 @@ function createAiEmailIntakeService({
     previewHistoricalEmails,
     listHistoricalAttention,
     recoverHistoricalSource,
+    inspectHistoricalSource,
     inspectSkippedSource,
     reanalyzeMessage
   };
