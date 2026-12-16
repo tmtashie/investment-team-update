@@ -716,6 +716,10 @@ function createAiEmailIntakeService({
   }
 
   async function checkForNewEmails({ user, since = "", continuationCursor = "", onProgress = () => {} }) {
+    if ((since || continuationCursor) && !senderAllowlist.some(sender => /^[^\s@]+@[^\s@]+$/.test(sender))) {
+      return { checked: 0, processed: 0, skipped: 0, failed: 1, proposalsCreated: 0,
+        configured: false, error: "Scheduled intake requires explicit approved sender addresses.", results: [] };
+    }
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
         checked: 0,
@@ -737,7 +741,7 @@ function createAiEmailIntakeService({
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     let run;
     const metadataSkips = new Map();
-    const selectManualMessageForRun = (message) => {
+    const selectScopedMessageForRun = (message) => {
       const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
       if (!allowlist.allowed) return false;
       const state = stateService.findByMessage(message);
@@ -761,7 +765,7 @@ function createAiEmailIntakeService({
       return true;
     };
     try {
-      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, ...(!since && !continuationCursor ? { selectMessage: selectManualMessageForRun } : {}) });
+      run = await graphMailService.fetchIntakeMessages({ since, continuationCursor, selectMessage: selectScopedMessageForRun });
     } catch (error) {
       return {
         checked: 0,

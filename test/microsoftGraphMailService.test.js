@@ -476,75 +476,65 @@ test("message limit normalization preserves defaults and configured bounds", () 
   }
 });
 
-test("scheduled intake pages forward from a checkpoint and preserves a trusted continuation cursor", async () => {
-  const nextLink = "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?%24skiptoken=next-page";
-  const fetchImpl = createFetchMock([
-    graphResponse({ access_token: "token-value" }),
-    graphResponse({ value: [{ id: "folder-1", displayName: "AI Investment Updates" }] }),
-    graphResponse({
-      value: [{
-        id: "message-1",
-        internetMessageId: "<message-1@example.test>",
-        subject: "Update",
-        from: { emailAddress: { address: "sender@example.test" } },
-        receivedDateTime: "2026-10-29T12:01:00Z",
-        hasAttachments: false,
-        body: { contentType: "text", content: "Investment update" }
-      }],
-      "@odata.nextLink": nextLink
-    })
-  ]);
-  const service = createMicrosoftGraphMailService({
-    tenantId: "tenant", clientId: "client", clientSecret: "secret", mailboxUser: "updates@example.test",
-    fetchImpl, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test",
-    maxMessagesPerRun: 50
+const scheduledSince = "2026-10-29T12:00:00.000Z";
+function scheduledCursor(overrides = {}) {
+  const query = new URLSearchParams({
+    "$skiptoken":"next-page","$select":"id,internetMessageId,from,sender,receivedDateTime",
+    "$orderby":"receivedDateTime asc","$filter":"receivedDateTime ge "+scheduledSince,
+    ...overrides
   });
-
-  const result = await service.fetchIntakeMessages({ since: "2026-10-29T12:00:00.000Z" });
-
-  assert.equal(result.messages.length, 1);
-  assert.equal(result.continuationCursor, nextLink);
-  const pageUrl = new URL(fetchImpl.calls[2].url);
-  assert.equal(pageUrl.searchParams.get("$orderby"), "receivedDateTime asc");
-  assert.equal(pageUrl.searchParams.get("$filter"), "receivedDateTime ge 2026-10-29T12:00:00.000Z");
-  assert.equal(pageUrl.searchParams.get("$top"), "50");
+  return "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?" + query;
+}
+test("scheduled intake selects eligible routing metadata before fetching only approved bodies and attachments", async () => {
+  const nextLink = scheduledCursor();
+  const approved = scopedMessage("eligible","investor@example.test");
+  const outsider = scopedMessage("outside","outside@example.test",{hasAttachments:true});
+  const terminal = scopedMessage("terminal","investor@example.test",{hasAttachments:true});
+  const fetchImpl = createFetchMock([
+    graphResponse({access_token:"token"}),
+    graphResponse({value:[{id:"folder-1",displayName:"Inbox"}]}),
+    graphResponse({value:[outsider,terminal], "@odata.nextLink":nextLink}),
+    graphResponse({access_token:"token"}),
+    graphResponse({value:[{id:"folder-1",displayName:"Inbox"}]}),
+    graphResponse({value:[approved]}),
+    graphResponse({...approved,parentFolderId:"folder-1",subject:"Update",body:{contentType:"text",content:"Investment update"}})
+  ]);
+  const service=scopedGraphService(fetchImpl);
+  const selectMessage=m=>m.sender==="investor@example.test" && m.id!=="terminal";
+  const first=await service.fetchIntakeMessages({since:scheduledSince,selectMessage});
+  assert.equal(first.messages.length,0);
+  assert.equal(first.scannedMessages,2);
+  assert.equal(first.continuationCursor,nextLink);
+  const pageUrl=new URL(fetchImpl.calls[2].url);
+  assert.equal(pageUrl.searchParams.get("$orderby"),"receivedDateTime asc");
+  assert.equal(pageUrl.searchParams.get("$filter"),"receivedDateTime ge "+scheduledSince);
+  assert.equal(pageUrl.searchParams.get("$select"),"id,internetMessageId,from,sender,receivedDateTime");
+  const next=await service.fetchIntakeMessages({since:scheduledSince,continuationCursor:nextLink,selectMessage});
+  assert.equal(next.messages.length,1);
+  assert.equal(next.messages[0].body,"Investment update");
+  assert.equal(next.continuationCursor,"");
+  assert.ok(fetchImpl.calls.every(call=>!/(messages\/(outside|terminal)|attachments)/.test(call.url)));
+  assert.equal(fetchImpl.calls.filter(call=>/messages\/eligible/.test(call.url)).length,1);
 });
-
-test("scheduled intake follows only Graph continuation cursors for the configured mailbox folder", async () => {
-  const continuationCursor = "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?%24skiptoken=next-page";
-  const fetchImpl = createFetchMock([
-    graphResponse({ access_token: "token-value" }),
-    graphResponse({ value: [{ id: "folder-1", displayName: "AI Investment Updates" }] }),
-    graphResponse({ value: [] })
-  ]);
-  const service = createMicrosoftGraphMailService({
-    tenantId: "tenant", clientId: "client", clientSecret: "secret", mailboxUser: "updates@example.test",
-    fetchImpl, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test"
-  });
-
-  const result = await service.fetchIntakeMessages({
-    since: "2026-10-29T12:00:00.000Z",
-    continuationCursor
-  });
-
-  assert.equal(result.messages.length, 0);
-  assert.equal(fetchImpl.calls[2].url, continuationCursor);
-  const untrustedFetch = createFetchMock([
-    graphResponse({ access_token: "token-value" }),
-    graphResponse({ value: [{ id: "folder-1", displayName: "AI Investment Updates" }] })
-  ]);
-  const untrustedService = createMicrosoftGraphMailService({
-    tenantId: "tenant", clientId: "client", clientSecret: "secret", mailboxUser: "updates@example.test",
-    fetchImpl: untrustedFetch, graphBaseUrl: "https://graph.test/v1.0", tokenBaseUrl: "https://login.test"
-  });
-  await assert.rejects(
-    untrustedService.fetchIntakeMessages({
-      since: "2026-10-29T12:00:00.000Z",
-      continuationCursor: "https://attacker.example/messages?skiptoken=stolen"
-    }),
-    /untrusted continuation cursor/
-  );
-  assert.equal(untrustedFetch.calls.length, 2);
+test("scheduled intake validates continuation checkpoint, metadata scope and folder before reading any page", async () => {
+  for(const cursor of [
+    scheduledCursor({"$select":"id,body"}),
+    scheduledCursor({"$filter":"receivedDateTime ge 2026-10-28T12:00:00Z"}),
+    scheduledCursor({"$orderby":"receivedDateTime desc"}),
+    scheduledCursor({"$expand":"attachments"}),
+    scheduledCursor().replace("graph.test","attacker.example"),
+    scheduledCursor().replace("folder-1","other-folder"),
+    "https://graph.test/v1.0/users/updates%40example.test/mailFolders/folder-1/messages?$skiptoken=legacy"
+  ]){
+    const fetchImpl=createFetchMock([graphResponse({access_token:"token"}),graphResponse({value:[{id:"folder-1",displayName:"Inbox"}]})]);
+    await assert.rejects(scopedGraphService(fetchImpl).fetchIntakeMessages({since:scheduledSince,continuationCursor:cursor,selectMessage:()=>true}),/untrusted continuation cursor/);
+    assert.equal(fetchImpl.calls.length,2);
+  }
+});
+test("scheduled intake without an explicit scoped selector fails before any Graph request",async()=>{
+  const fetchImpl=createFetchMock([]);
+  await assert.rejects(scopedGraphService(fetchImpl).fetchIntakeMessages({since:scheduledSince}),/requires a scoped message selector/);
+  assert.equal(fetchImpl.calls.length,0);
 });
 
 test("exact-message reanalysis leaves failed attachment downloads unresolved", async () => {

@@ -1326,7 +1326,7 @@ test("a named, domain-corroborated investor report retains parent and business-l
   assert.equal(JSON.stringify(investments), before);
 });
 
-test("manual preview and intake supply a scope predicate that excludes unrelated and previously processed sources", async () => {
+test("manual preview, manual intake and scheduled intake supply a scope predicate that excludes unrelated and previously processed sources", async () => {
   const eligible = createMessage({ sender: "trusted@example.test" });
   const processed = createMessage({ id: "processed-id", internetMessageId: "<processed@example.test>", subject: "" });
   const skipped = createMessage({ id: "skipped-id", internetMessageId: "<skipped@example.test>", subject: "" });
@@ -1361,7 +1361,10 @@ test("manual preview and intake supply a scope predicate that excludes unrelated
   });
   const preview = await service.previewEmails();
   const run = await service.checkForNewEmails({ user: {} });
-  assert.equal(selectionTests, 2);
+  const scheduled = await service.checkForNewEmails({ user: {}, since: "2026-10-29T12:00:00.000Z", continuationCursor: "trusted" });
+  assert.equal(selectionTests, 3);
+  assert.equal(scheduled.checked, 2);
+  assert.equal(scheduled.skipped, 2);
   assert.equal(preview.scannedMessages, 4);
   assert.equal(run.scannedMessages, 4);
   assert.equal(run.proposalsCreated, 0);
@@ -1422,4 +1425,16 @@ test("skipped recovery refuses an unprivileged editor, an existing proposal, unk
   await assert.rejects(create({initialState:[]}).service.reanalyzeMessage(request),{statusCode:409});
   await assert.rejects(create({exactMessage:{...message,internetMessageId:"different"}}).service.reanalyzeMessage(request),{statusCode:409});
   await assert.rejects(create({initialState:[{...state,proposalIds:["old-proposal"]}]}).service.reanalyzeMessage(request),{statusCode:409});
+});
+
+test("scheduled intake without explicit approved addresses does not contact Graph",async()=>{
+  const {service:stateService}=createMemoryStateService([]);
+  const service=createAiEmailIntakeService({
+    graphMailService:{isConfigured:()=>true,fetchIntakeMessages:async()=>{throw Error("Graph must not be contacted");}},
+    stateService,readInvestments:()=>[],filterInvestmentsForUser:rows=>rows,entities:[],canViewEntity:()=>true,
+    allowedSenders:""
+  });
+  const result=await service.checkForNewEmails({user:{},since:"2026-10-29T12:00:00Z"});
+  assert.equal(result.configured,false);
+  assert.match(result.error,/explicit approved sender/);
 });
