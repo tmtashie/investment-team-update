@@ -170,3 +170,48 @@ test("Historical issuer recovery stages only a unique pending existing update; c
     assert.deepEqual(company.investmentAliases,[]);
   }
 });
+
+test("Forwarded pending refresh keeps the exact prior pending identity; funding, hidden conflicts or stale evidence cannot reconcile",async()=>{
+  const crypto=require("node:crypto");
+  const opportunityId="forwarded-report-"+crypto.createHash("sha256").update(company.id).digest("hex").slice(0,24);
+  for(const mode of ["refresh","wrong-id","stale","reviewed","multiple","funding","legacy-skipped","not-visible","changed-snapshot","changed-source"]) {
+    let rows=[structuredClone(company)], analyzed=0,staged=0,stateWrites=0;
+    const preserved=entry("selected",issuerReport.subject);
+    const message={...preserved,...issuerReport,subject:mode==="funding"?"Fwd: Capital call due 18-Dec-2026":issuerReport.subject,id:"selected",attachments:[],pdfAttachments:[]};
+    const status=mode==="reviewed"?"approved":"pending";
+    const prior={id:"pending-id",status,proposalType:"investment-update",investmentId:company.id,opportunityId,sender:message.sender,sourceDate:message.receivedDateTime,
+      extractedData:{source:{graphMessageId:message.id,internetMessageId:mode==="changed-source"?"different":message.internetMessageId}}};
+    let snapshot=[{id:prior.id,status,opportunityId,version:JSON.stringify(prior)}];
+    if(mode==="multiple") snapshot.push({...snapshot[0],id:"another"});
+    if(mode==="legacy-skipped") snapshot=[];
+    const forbidden=()=>{throw Error("Unexpected new deal, direct proposal or attachment write");};
+    const expected=JSON.stringify(snapshot);
+    const service=createAiEmailIntakeService({
+      graphMailService:{isConfigured:()=>true,fetchIntakeMessageById:async(id,{selectMessage})=>{assert.equal(selectMessage(message),true);return message;}},
+      stateService:{findByMessage:()=>preserved,messageDedupeKey:m=>m.internetMessageId,upsertEntry:()=>{stateWrites++;}},
+      allowedSenders:sender,allowedDomains:"example.test",hasAnySourceProposal:()=>false,sourceProposalSnapshot:()=>snapshot,
+      readInvestments:()=>rows,filterInvestmentsForUser:x=>mode==="not-visible"?[]:x,
+      saveUpload:forbidden,saveAiUpdateProposal:forbidden,analyzePotentialNewDeals:forbidden,
+      finalizeAnalysisForResponse:x=>x,enforceProposalSafetyInvariant:(p,investment)=>{assert.equal(investment.id,company.id);return p;},
+      analyzeInvestmentUpdate:async({source,investments})=>{
+        analyzed++;assert.equal(source.sender,sender);assert.equal(investments[0].investmentAliases[0],"Example Holdings, Inc.");
+        if(mode==="stale")rows=[{...company,contactEmail:"changed@other.test"}];
+        if(mode==="changed-snapshot")snapshot=[{...snapshot[0],status:"approved"}];
+        const id=mode==="wrong-id"?"wrong":company.id;
+        return {source,analysis:{investmentMatch:{investmentId:id,confidence:96,reason:"Exact alias"},deterministicEvidence:{investmentId:id,types:["sourceBody"]},materialDevelopments:[{summary:"Research milestone"}],warnings:[],whatChanged:["Research milestone"]}};
+      },
+      reconcilePendingSourceOpportunities:({canonicalEntries,expectedSnapshot})=>{
+        assert.equal(JSON.stringify(expectedSnapshot),expected);assert.equal(canonicalEntries.length,1);
+        const p=canonicalEntries[0];assert.equal(p.status,"pending");assert.equal(p.proposalType,"investment-update");assert.equal(p.investmentId,company.id);assert.equal(p.opportunityId,opportunityId);
+        staged++;return {proposals:[{...p,id:prior.id}],supersededProposals:[]};
+      }
+    });
+    const run=()=>service.reanalyzeMessage({user:master,graphMessageId:message.id,expectedInternetMessageId:message.internetMessageId,recoverSkipped:mode==="legacy-skipped"});
+    if(mode==="refresh") {
+      const actual=await run();assert.equal(actual.status,"processed");assert.deepEqual(actual.proposalIds,[prior.id]);assert.equal(stateWrites,1);
+    } else {
+      await assert.rejects(run());assert.equal(stateWrites,0);
+    }
+    assert.equal(staged,mode==="refresh"?1:0);assert.equal(analyzed,["refresh","wrong-id","stale","changed-snapshot"].includes(mode)?1:0);
+  }
+});
