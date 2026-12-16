@@ -1572,7 +1572,8 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   saveUpload: saveAiEmailIntakeUpload,
   allowedSenders: process.env.AI_EMAIL_ALLOWED_SENDERS || "",
   allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || "",
-  senderInvestmentScopes: process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES || ""
+  senderInvestmentScopes: process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES || "",
+  sharedAdvisorSenders: process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS || ""
 });
 
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });

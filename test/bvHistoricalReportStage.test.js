@@ -7,7 +7,7 @@ const {applyApprovedAiUpdateProposalToInvestment}=require("../services/aiUpdateP
 const user={role:"master-editor",email:"master@example.test"};
 const now=new Date("2026-12-16T06:00:00Z");
 const candidate={graphMessageId:"g1",internetMessageId:"<g1@example.test>",sender:"approved@example.test",receivedDateTime:"2026-12-02T12:00:00Z",eligibilityStatus:"not-yet-ingested"};
-function setup({stateFailure=false,subject="Fwd: Example Theory 3Q26 Investor Letter",holdingChanges={}}={}){
+function setup({stateFailure=false,subject="Fwd: Example Theory 3Q26 Investor Letter",holdingChanges={}, senderInvestmentScopes=""}={}){
   const row={id:"investment-1",company:"Example Theory",entity:"Lee Beaman",reportUpdates:[],...holdingChanges};
   const pdf={id:"p1",name:"3Q26 Investor Letter - Example Theory.pdf",isPdf:true,contentBytes:"YQ=="};
   const msg={...candidate,id:candidate.graphMessageId,subject,body:"Forwarded report for review.",bodyContentType:"text",attachments:[pdf],pdfAttachments:[pdf],hasAttachments:true};
@@ -19,7 +19,7 @@ function setup({stateFailure=false,subject="Fwd: Example Theory 3Q26 Investor Le
       assert.equal(id,candidate.graphMessageId);if(!selectMessage(msg))throw Object.assign(Error("Source mismatch"),{statusCode:403});return msg;
     }},
     stateService:{findByMessage:()=>state,messageDedupeKey:m=>m.internetMessageId,upsertEntry:entry=>{upserts++;if(stateFailure)throw Error("checkpoint unavailable");state=entry;}},
-    allowedSenders:candidate.sender,allowedDomains:"example.test",
+    allowedSenders:candidate.sender,allowedDomains:"example.test",senderInvestmentScopes,
     hasAnySourceProposal:()=>proposals.some(p=>p.sourceMessageKey===candidate.internetMessageId),
     sourceProposalSnapshot:()=>proposals.filter(p=>p.sourceMessageKey===candidate.internetMessageId),
     readInvestments:()=>rows,readReportProposals:()=>proposals,filterInvestmentsForUser:items=>items.filter(item=>!item.hidden),
@@ -105,4 +105,15 @@ test("only dedicated confirmed route can stage; generic submission and reanalysi
   assert.match(server,/Controlled historical reports cannot be reanalyzed/);
   assert.match(app,/window.confirm\("Stage exactly /);assert.match(app,/previewFingerprint:preview.previewFingerprint,confirm:true/);
   assert.match(app,/window.confirm\("Archive only these unverified historical report passages/);
+});
+
+test("controlled historical PDF recovery cannot stage outside the exact sender scope", async () => {
+  const original = setup();
+  const reviewed = await original.inspect();
+  const restricted = setup({senderInvestmentScopes:JSON.stringify({[candidate.sender]:["different-id"]})});
+  const result = await restricted.inspect();
+  assert.equal(result.investmentIdentity.status,"unresolved");
+  assert.equal(result.recoveryPreview?.previewFingerprint,undefined);
+  await assert.rejects(restricted.stage(reviewed.recoveryPreview.previewFingerprint),{statusCode:409});
+  assert.deepEqual(restricted.counts(),{writes:0,upserts:0});
 });
