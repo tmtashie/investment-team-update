@@ -7921,7 +7921,10 @@ function renderBvHistoricalPreview(result) {
     const portalReadOnly = message.attention?.kind === "portal-notice";
     if (fundingReadOnly) append(row,"Funding notice — source inspection only. No proposal, payment, or transaction action is available.");
     if (portalReadOnly) append(row,"Document availability notice — source inspection only. Review the underlying statement separately.");
-    if (!fundingReadOnly && !portalReadOnly && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
+    const controlledReport=message.attention?.kind==="portfolio-report" &&
+      (message.hasAttachments || /\b(?:Q[1-4]\s*[-']?\s*(?:20\d{2}|\d{2})|[1-4]Q\s*[-']?\s*(?:20\d{2}|\d{2})|20\d{2}\s*[- ]?\s*Q[1-4])\b/i.test(message.subject||""));
+    if(controlledReport)append(row,"Quarterly or attached report — inspect the exact source before controlled staging.");
+    if (!fundingReadOnly && !portalReadOnly && !controlledReport && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
@@ -8537,6 +8540,21 @@ function renderForwardedReportSourceReview(proposal) {
     </section>`;
 }
 
+function isControlledHistoricalReport(proposal){
+  return /^historical-report-[a-f0-9]{24}$/.test(String(proposal?.opportunityId||""));
+}
+function renderControlledHistoricalReport(proposal){
+  if(!isMasterEditor()||!isControlledHistoricalReport(proposal))return "";
+  const report=proposal.extractedData?.historicalReport||{};
+  const source=proposal.extractedData?.source||{};
+  return `<section class="ai-detail-section"><h4>Historical source review</h4>
+    <p class="update-meta">${escapeHtml(report.company||"")} • ${escapeHtml(report.entity||"")} • ${escapeHtml(report.period||"")} • ${escapeHtml(source.filename||"")}</p>
+    <p>Unverified extracted passages. Approval archives report evidence only; it does not verify figures, modify financial fields, or authorize funding.</p>
+    ${(Array.isArray(report.passages)?report.passages:[]).map(item=>`<article><p class="highlight-value">${escapeHtml(item.topic)} • PDF page ${escapeHtml(String(item.page))}</p><blockquote style="white-space:pre-wrap">${escapeHtml(item.text)}</blockquote></article>`).join("")}
+    <details><summary>Read saved extracted PDF text</summary><pre class="ai-json-block" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32rem;overflow:auto">${escapeHtml(String(source.originalText||"").slice(0,60000))}</pre></details>
+    </section>`;
+}
+
 function renderAiUpdateProposalDetail() {
   if (!aiUpdateProposalDetail) {
     return;
@@ -8592,6 +8610,7 @@ function renderAiUpdateProposalDetail() {
     </section>
 
     ${renderForwardedReportSourceReview(proposal)}
+    ${renderControlledHistoricalReport(proposal)}
 
     <section class="ai-detail-section">
       <h4>What Changed</h4>
@@ -8623,10 +8642,10 @@ function renderAiUpdateProposalDetail() {
       ${
         proposal.status === "pending" && canEditWorkspace()
           ? `<div class="card-actions">
-              ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${isExplicitForwardedReport(proposal) ? "Refresh this pending report" : "Reanalyze full source email"}</button>` : ""}
-              <button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">Approve</button>
+              ${isMasterEditor() && proposal.sourceMessageKey && !isControlledHistoricalReport(proposal) ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${isExplicitForwardedReport(proposal) ? "Refresh this pending report" : "Reanalyze full source email"}</button>` : ""}
+              ${!isControlledHistoricalReport(proposal)||isMasterEditor()? `<button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">${isControlledHistoricalReport(proposal)?"Approve report archive":"Approve"}</button>`:""}
               <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
-              <button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>
+              ${!isControlledHistoricalReport(proposal)?`<button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>`:""}
             </div>`
           : ""
       }
@@ -12285,6 +12304,31 @@ async function inspectSkippedSourceClick(event,historical=null) {
             const quote=document.createElement("blockquote");quote.style.whiteSpace="pre-wrap";quote.textContent=item.text;
             evidence.append(name,quote);details.append(evidence);
           }
+          if(/^[a-f0-9]{64}$/.test(preview.previewFingerprint||"")){
+            const control=document.createElement("button");control.type="button";control.className="secondary-button";
+            control.textContent="Stage this report for review";
+            const status=document.createElement("p");status.setAttribute("role","status");
+            control.addEventListener("click",async()=>{
+              if(control.disabled||!panel.isConnected||!isMasterEditor()||currentUser.email!==email||manualIntakeRunning||manualIntakePolling)return;
+              if(!window.confirm("Stage exactly "+preview.company+" • "+preview.entity+" • "+preview.period+" as one pending historical report? Source passages are unverified. No report is approved, no portfolio fields changed and no external communication sent."))return;
+              control.disabled=true;
+              status.textContent="Revalidating the exact source and saved investment before staging...";
+              try{
+                const staged=await fetchJson("/api/bv-intelligence/historical-stage-report",{
+                  method:"POST",headers:{"Content-Type":"application/json"},
+                  body:JSON.stringify({inspectionToken:historical.token,source:historical.source,previewFingerprint:preview.previewFingerprint,confirm:true})
+                });
+                if(!panel.isConnected||!isMasterEditor()||currentUser.email!==email)return;
+                if(staged.status!=="pending"||staged.proposalsCreated!==1||!staged.proposalId)throw Error("Unexpected staging response");
+                status.textContent="One pending report staged; not approved or applied."+(staged.stateRecorded===false?" Intake checkpoint could not be saved; do not retry.":"");
+                control.textContent="Staged for review";await loadAiUpdateProposals();
+              }catch(error){
+                if(error.status===401&&currentUser?.email===email){setSignedInState(null);return;}
+                if(panel.isConnected&&isMasterEditor()&&currentUser.email===email)status.textContent="Check the pending inbox before retrying. Run a fresh historical preview; no report has been approved.";
+              }
+            });
+            details.append(control,status);
+          }
         }
         panel.insertBefore(details,output);
       }
@@ -12791,7 +12835,7 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
 
   if (action === "reanalyze-source-message" && proposalId) {
     const pending = allAiUpdateProposals.find(item => item.id === proposalId);
-    if (!isMasterEditor() || !pending || pending.status !== "pending") return;
+    if (!isMasterEditor() || !pending || pending.status !== "pending" || isControlledHistoricalReport(pending)) return;
     const confirmed = isExplicitForwardedReport(pending)
       ? window.confirm("Refresh only this pending forwarded investment report? The exact source and existing investment match will be revalidated. No duplicate, investment approval, or external email is authorized.")
       : window.confirm("Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
@@ -12823,6 +12867,8 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
     return;
   }
 
+  const pending=allAiUpdateProposals.find(item=>item.id===proposalId);
+  if(isControlledHistoricalReport(pending)&&(!isMasterEditor()||!window.confirm("Archive only these unverified historical report passages on the matched investment? No financial fields or payment instructions will be applied.")))return;
   const endpointAction = "approve";
   target.disabled = true;
   if (aiUpdateInboxMessage) {
