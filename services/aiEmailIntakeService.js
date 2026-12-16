@@ -716,6 +716,10 @@ function createAiEmailIntakeService({
   }
 
   async function checkForNewEmails({ user, since = "", continuationCursor = "", onProgress = () => {} }) {
+    if ((since || continuationCursor) && !senderAllowlist.some(sender => /^[^\s@]+@[^\s@]+$/.test(sender))) {
+      return { checked: 0, processed: 0, skipped: 0, failed: 1, proposalsCreated: 0,
+        configured: false, error: "Scheduled intake requires explicit approved sender addresses.", results: [] };
+    }
     if (!graphMailService || !graphMailService.isConfigured()) {
       return {
         checked: 0,
