@@ -45,3 +45,49 @@ test("same company in separate entities remains separate and empty scope is expl
   assert.equal(coverage.counts["not-approved"],1);
   assert.equal(buildBvSenderCoverage([],{allowedSenders:"updates@fund.example"},now).total,0);
 });
+
+test("expansion review deduplicates addresses, prioritizes reporting gaps and excludes domain-held candidates",()=>{
+  const records=group([
+    record("A","Beaman Ventures","Shared@fund.example",{reportUpdates:[]}),
+    record("B","Lee Beaman","shared@fund.example",{reportUpdates:[{date:"2026-01-01"}]}),
+    record("C","Lee Beaman","recent@fund.example",{reportUpdates:[{date:"2026-12-01"}]}),
+    record("D","Beaman Ventures","older@fund.example",{reportUpdates:[{date:"2026-01-01"}]}),
+    record("E","Beaman Ventures","held@other.example"),
+    record("F","Lee Beaman","already@fund.example"),
+    record("G","Lee Beaman","")
+  ]);
+  const result=buildBvSenderCoverage(records,{allowedSenders:"already@fund.example",allowedDomains:"fund.example"},now);
+  assert.equal(result.expansionReview.candidateCount,3);
+  assert.equal(result.expansionReview.domainHeldCount,1);
+  assert.deepEqual(result.expansionReview.candidates.map(x=>x.email),["shared@fund.example","older@fund.example","recent@fund.example"]);
+  const shared=result.expansionReview.candidates[0];
+  assert.equal(shared.missing,1);
+  assert.equal(shared.older,1);
+  assert.equal(shared.recent,0);
+  assert.deepEqual(shared.positions.map(x=>x.entity),["Beaman Ventures","Lee Beaman"]);
+  assert.equal(shared.positions[1].lastReportDate,"2026-01-01");
+  assert.doesNotMatch(JSON.stringify(result.expansionReview),/held@|already@/);
+});
+test("no candidate address is approved merely by appearing in the review",()=>{
+  const result=buildBvSenderCoverage(group([record("A","Beaman Ventures","candidate@fund.example")]),{},now);
+  assert.equal(result.expansionReview.candidateCount,1);
+  assert.equal(result.counts["not-approved"],1);
+  assert.equal(result.counts["approved-contact"],0);
+});
+
+test("internal domains and subdomains are held out of the review without changing existing approval status",()=>{
+  const records=group([
+    record("A","Beaman Ventures","staff@beamanventures.com"),
+    record("B","Lee Beaman","reports@sub.beamanventures.com"),
+    record("C","Lee Beaman","approved@beamanventures.com"),
+    record("D","Lee Beaman","external@fund.example")
+  ]);
+  const result=buildBvSenderCoverage(records,{allowedSenders:"approved@beamanventures.com",houseDomains:" BEAMANVENTURES.COM "},now);
+  assert.equal(result.expansionReview.internalHeldCount,2);
+  assert.equal(result.expansionReview.candidateCount,1);
+  assert.equal(result.expansionReview.candidates[0].email,"external@fund.example");
+  assert.equal(result.counts["approved-contact"],1);
+  assert.equal(result.counts["not-approved"],3);
+  assert.equal(result.rows.find(x=>x.company==="A").internalContact,true);
+  assert.equal(result.rows.find(x=>x.company==="D").internalContact,false);
+});
