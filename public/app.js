@@ -792,7 +792,7 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
-  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); }
+  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); if (bvIntelligenceStatus) bvIntelligenceStatus.textContent = ""; }
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
@@ -7803,7 +7803,39 @@ function renderBvIntelligenceStatus() {
     ${status.scanLimitReached ? '<p class="update-meta">Scan limit reached; older messages may remain. This is not full portfolio coverage.</p>' : ""}
     ${status.recorded && status.kind === "Single-source recovery" ? '<p class="update-meta">This recovery covers one selected source, not the entire inbox.</p>' : ""}
     ${status.status === "Failed" || status.status === "Interrupted" ? '<p class="update-meta">Review the previous run before starting another check.</p>' : ""}
+
+    ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvMonitorCheck">Check automatic monitoring status</button><p class="update-meta" id="bvMonitorHealth" aria-live="polite"></p>' : ""}
   `;
+  const button = document.getElementById("bvMonitorCheck");
+  const output = document.getElementById("bvMonitorHealth");
+  if (button && output) addListener(button, "click", async () => {
+    const scope = bvTaskScopeKey();
+    if (!scope || !isMasterEditor() || button.disabled) return;
+    const current = () => scope === bvTaskScopeKey() && isMasterEditor() && document.getElementById("bvMonitorHealth") === output;
+    button.disabled = true;
+    output.textContent = "Reading monitoring status…";
+    try {
+      const result = await fetchJson("/api/ai-email-intake/monitor-status");
+      if (!current()) return;
+      const health = result.health;
+      if (!health) { output.textContent = "Monitoring status unavailable."; return; }
+      const parts = [health.enabled ? (health.configured ? "Automatic monitoring enabled — every 15 minutes" : "Automatic monitoring needs configuration") : "Automatic monitoring disabled"];
+      const labels = { idle: "Idle", running: "Running", "catching-up": "Catching up", error: "Failed", unknown: "Unknown" };
+      parts.push("Last poll state: " + (labels[health.status] || "Unknown"));
+      if (health.lastAttemptAt) parts.push("Attempt: " + formatDiagnosticDateTime(health.lastAttemptAt));
+      if (health.lastCompletedAt) parts.push("Last finished: " + formatDiagnosticDateTime(health.lastCompletedAt));
+      if (health.checkpointAt) parts.push("Checkpoint: " + formatDiagnosticDateTime(health.checkpointAt));
+      if (health.lastCompletedAt && health.status !== "running" && !health.lockActive) {
+        const n = k => Number.isSafeInteger(health.counts?.[k]) && health.counts[k] >= 0 ? health.counts[k] : "—";
+        parts.push("Last run counts: checked " + n("checked") + ", processed " + n("processed") + ", skipped " + n("skipped") + ", failed " + n("failed") + ", proposals " + n("proposalsCreated"));
+      }
+      if (health.backlogRemaining) parts.push("Backlog remains");
+      if (health.nextRetryAt) parts.push("Retry eligible: " + formatDiagnosticDateTime(health.nextRetryAt));
+      output.textContent = parts.join(" • ");
+    } catch {
+      if (current()) output.textContent = "Monitoring status unavailable. No intake was started.";
+    } finally { if (current()) button.disabled = false; }
+  });
 }
 
 function syncAiEmailIntakeControls(run) {
