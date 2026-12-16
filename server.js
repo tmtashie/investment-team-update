@@ -1674,6 +1674,8 @@ const bvBriefSchedule=createBvBriefSchedule({
   },
   delivery:bvBriefDelivery,
   getMonitorHealth:()=>summarizeMonitorHealth(aiEmailPollingService.getStatus(), internalEmailMonitor.status()),
+  auditFile:path.join(DATA_DIR,"bv-brief-schedule-outcome.json"),
+  onAuditError:()=>console.error("BV Intelligence scheduled briefing audit unavailable."),
   onOutcome:outcome=>console.log("BV Intelligence scheduled briefing: "+outcome)
 });
 
