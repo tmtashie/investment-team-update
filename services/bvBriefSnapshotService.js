@@ -75,6 +75,8 @@ function normalizeAuditContact(value) {
   const email=typeof value==="string" ? value.trim().toLowerCase() : "";
   return email.length<=320 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email) ? email : "";
 }
+// Consumer mail domains are held for separate identity verification, not prohibited by the intake rules.
+const CONSUMER_EMAIL_DOMAINS=new Set(["gmail.com","googlemail.com","icloud.com","me.com","mac.com","outlook.com","hotmail.com","live.com","msn.com","yahoo.com","aol.com","proton.me","protonmail.com"]);
 function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",houseDomains=""}={},now=new Date()) {
   const senders=normalizeSenderList(allowedSenders), domains=normalizeSenderList(allowedDomains);
   const exactSenders=new Set(senders.filter(normalizeAuditContact));
@@ -87,7 +89,8 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",hous
       senderAllowlistOutcome(contactEmail,senders,domains).allowed ? "approved-contact" : "domain-blocked";
     const domainPermitted=Boolean(contactEmail) && senderAllowlistOutcome(contactEmail,senders,domains).domainMatch;
     const internalContact=Boolean(contactEmail) && isHouseDomain(contactEmail,houseDomains);
-    return {company:position.company,entity:position.entity,contactEmail,status,domainPermitted,internalContact,
+    const consumerEmailContact=Boolean(contactEmail) && CONSUMER_EMAIL_DOMAINS.has(contactEmail.split("@").pop());
+    return {company:position.company,entity:position.entity,contactEmail,status,domainPermitted,internalContact,consumerEmailContact,
       reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
   });
   const expansionReview=buildBvExpansionReview(rows);
@@ -101,11 +104,12 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",hous
 // recorded reporting gaps, not investment urgency or size. Domain-blocked
 // addresses are explicitly held out; never suggest changing that safeguard.
 function buildBvExpansionReview(rows) {
-  const unique=new Map(), blocked=new Set(), internal=new Set();
+  const unique=new Map(), blocked=new Set(), internal=new Set(), consumer=new Set();
   for (const row of rows) {
     if (row.status!=="not-approved" || !row.contactEmail) continue;
     if (!row.domainPermitted) { blocked.add(row.contactEmail); continue; }
     if (row.internalContact) { internal.add(row.contactEmail); continue; }
+    if (row.consumerEmailContact) { consumer.add(row.contactEmail); continue; }
     const item=unique.get(row.contactEmail)||{email:row.contactEmail,positions:[],missing:0,older:0,recent:0};
     item.positions.push({company:row.company,entity:row.entity,reportCoverage:row.reportCoverage,
       lastReportDate:row.lastReportDate,positionStatus:row.positionStatus});
@@ -114,7 +118,7 @@ function buildBvExpansionReview(rows) {
   }
   const candidates=[...unique.values()].sort((a,b)=>b.missing-a.missing||b.older-a.older||
     b.positions.length-a.positions.length||a.email.localeCompare(b.email));
-  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,candidates};
+  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,candidates};
 }
 
 function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalizeTask, normalizeProposal,
