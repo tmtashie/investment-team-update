@@ -16,6 +16,7 @@ const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
 const { createBvBriefSchedule } = require("./services/bvBriefScheduleService");
+const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS } = require("./services/internalEmailMonitorService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1570,6 +1571,7 @@ const aiEmailIntakeService = createAiEmailIntakeService({
 });
 
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
+const intakeCoordinator = createIntakeCoordinator();
 
 // Render uses one application instance and a persistent data disk. Persist only
 // progress/counts and run ownership; source-level results stay in memory.
@@ -1583,6 +1585,7 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
   runCheck: (options) => options.recoveryGraphMessageId
     ? bvIntelligenceAgent.recoverSkippedSource({ ...options, graphMessageId: options.recoveryGraphMessageId })
     : bvIntelligenceAgent.runIntake(options),
+  acquireIntake: intakeCoordinator.acquire,
   onError: () => console.error("Manual email intake job or status persistence failed.")
 });
 
@@ -1601,6 +1604,30 @@ const aiEmailPollingService = createAiEmailPollingService({
   lockTtlMinutes: process.env.AI_EMAIL_POLL_LOCK_TTL_MINUTES
 });
 
+// Separate opt-in keeps automated mailbox processing disabled until approved.
+// In-process monitoring needs no external bearer token and does not change
+// the existing authenticated scheduled-check endpoint.
+const internalEmailMonitor = createInternalEmailMonitor({
+  config: () => ({
+    enabled: String(process.env.AI_EMAIL_INTERNAL_MONITOR_ENABLED || "").trim().toLowerCase() === "true",
+    autoEnabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
+    intakeEnabled: AI_EMAIL_INTAKE_ENABLED,
+    graphConfigured: microsoftGraphMailService.isConfigured(),
+    allowedSendersConfigured: splitCsv(process.env.AI_EMAIL_ALLOWED_SENDERS || "").some(sender => /^[^\s@]+@[^\s@]+$/.test(sender)),
+    user: getConfiguredAiEmailMonitorUser()
+  }),
+  coordinator: intakeCoordinator,
+  poll: options => aiEmailPollingService.runScheduled(options),
+  onOutcome: outcome => console.log("BV Intelligence automatic intake: " + outcome)
+});
+
+function automaticEmailMonitorConfigured() {
+  const internal = internalEmailMonitor.status();
+  return Boolean(AI_EMAIL_AUTO_MONITOR_ENABLED && AI_EMAIL_INTAKE_ENABLED &&
+    microsoftGraphMailService.isConfigured() && getConfiguredAiEmailMonitorUser() &&
+    ((internal.enabled && internal.configured) || String(AI_EMAIL_SCHEDULER_TOKEN).trim().length >= 32));
+}
+
 const bvBriefSnapshot = createBvBriefSnapshot({
   files: {investments:DATA_FILE,tasks:TASKS_FILE,proposals:AI_UPDATE_PROPOSALS_FILE},
   normalizeInvestment,normalizeTask,normalizeProposal:normalizeAiUpdateProposal,
@@ -1610,8 +1637,7 @@ const bvBriefSnapshot = createBvBriefSnapshot({
     enabled:AI_EMAIL_INTAKE_ENABLED,configured:AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured(),
     allowedSendersConfigured:Boolean(process.env.AI_EMAIL_ALLOWED_SENDERS),
     allowedDomainsConfigured:Boolean(process.env.AI_EMAIL_ALLOWED_DOMAINS),
-    automaticMonitoring:{enabled:AI_EMAIL_AUTO_MONITOR_ENABLED,configured:Boolean(AI_EMAIL_AUTO_MONITOR_ENABLED &&
-      AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured() && String(AI_EMAIL_SCHEDULER_TOKEN).trim().length>=32 && getConfiguredAiEmailMonitorUser())}
+    automaticMonitoring:{enabled:AI_EMAIL_AUTO_MONITOR_ENABLED,configured:automaticEmailMonitorConfigured()}
   }),
   getManualRun:user=>AI_EMAIL_INTAKE_ENABLED ? manualEmailIntakeRuns.get(user) : undefined
 });
@@ -5017,13 +5043,8 @@ const server = http.createServer(async (request, response) => {
         houseDomains: AI_EMAIL_HOUSE_DOMAINS.split(",").map((item) => item.trim().toLowerCase()).filter(Boolean),
         automaticMonitoring: {
           enabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
-          configured: Boolean(
-            AI_EMAIL_AUTO_MONITOR_ENABLED &&
-            AI_EMAIL_INTAKE_ENABLED &&
-            microsoftGraphMailService.isConfigured() &&
-            String(AI_EMAIL_SCHEDULER_TOKEN).trim().length >= 32 &&
-            getConfiguredAiEmailMonitorUser()
-          ),
+          configured: automaticEmailMonitorConfigured(),
+          internal: internalEmailMonitor.status(),
           monitorUserConfigured: Boolean(getConfiguredAiEmailMonitorUser())
         }
       },
@@ -5280,13 +5301,14 @@ const server = http.createServer(async (request, response) => {
       return;
     }
     try {
-      const result = await aiEmailPollingService.runScheduled({ user: monitorUser });
+      const result = await intakeCoordinator.run(() => aiEmailPollingService.runScheduled({ user: monitorUser }));
       if (result.status === "error") {
         console.error(`Scheduled Microsoft 365 intake failed; run ${result.runId || "unknown"}.`);
       }
       sendJson(response, result.httpStatus || 200, result);
       return;
     } catch (error) {
+      if (error.statusCode === 409) { sendJson(response, 409, { status: "locked", error: "Another investment email intake is running." }); return; }
       console.error("Scheduled Microsoft 365 intake failed before completion.");
       sendJson(response, 500, { error: "Scheduled Microsoft 365 intake failed safely." });
       return;
@@ -5296,7 +5318,7 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/api/ai-email-intake/monitor-status") {
     const user = requireMasterEditor(request, response);
     if (!user) return;
-    sendJson(response, 200, aiEmailPollingService.getStatus());
+    sendJson(response, 200, { ...aiEmailPollingService.getStatus(), internal: internalEmailMonitor.status() });
     return;
   }
 
@@ -5416,11 +5438,11 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 409, { error: "The preserved intake state does not contain a Graph source-message ID." });
         return;
       }
-      const result = await bvIntelligenceAgent.reanalyzeSource({
+      const result = await intakeCoordinator.run(() => bvIntelligenceAgent.reanalyzeSource({
         user,
         graphMessageId: sourceState.graphMessageId,
         expectedInternetMessageId: sourceState.internetMessageId
-      });
+      }));
       if (existing.opportunityId || existing.proposalType === "investment-update") {
         sendJson(response, 200, {
           ...result,
@@ -6673,6 +6695,14 @@ if (require.main === module) {
     ensureDataFile();
     console.log(`Investment update app running at http://localhost:${PORT}`);
     // No background timer is started in library/test mode or when disabled.
+    const monitor = internalEmailMonitor.status();
+    if (monitor.enabled && monitor.configured) {
+      const checkIntake = () => void internalEmailMonitor.tick().catch(() => console.error("BV Intelligence monitor check unavailable."));
+      checkIntake();
+      const monitorInterval = setInterval(checkIntake, INTERVAL_MS);
+      monitorInterval.unref();
+      server.once("close", () => clearInterval(monitorInterval));
+    }
     if (bvBriefSchedule.status().enabled) {
       const check=()=>void bvBriefSchedule.tick().catch(()=>console.error("BV Intelligence scheduler check unavailable."));
       check();
