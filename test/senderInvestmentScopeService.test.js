@@ -35,3 +35,34 @@ test("shared advisors cannot be identified by contact metadata, URLs or a filena
   assert.equal(matchPolicyHolding({source:{sender:"advisor@northstar.test",filename:"North Star.pdf",sourceText:"Visit https://northstar.test or advisor@northstar.test."},investments}),null);
   assert.equal(matchPolicyHolding({source:{subject:"Unrelated Business report",sourceText:"Quarterly results"},investments}),unrelated);
 });
+
+test("a restricted sender can select one of two same-issuer entities only from an explicit investor-of-record field", () => {
+  const investments = [
+    { id:"w-bv",company:"Example Water",entity:"Beaman Ventures" },
+    { id:"w-lee",company:"Example Water",entity:"Lee Beaman" }
+  ];
+  const allowedIds = new Set(investments.map(row=>row.id));
+  const route = (text, parts=[text], options={}) => matchPolicyHolding({
+    source:{sourceText:text},investments,allowedIds,directEvidence:parts,...options
+  });
+  const bv = "Example Water operating update\nInvestor entity: Beaman Ventures";
+  const lee = "Example Water operating update\nInvestor of record: Lee Beaman";
+  assert.equal(route(bv),investments[0]);
+  assert.equal(route(lee),investments[1]);
+  assert.equal(route(lee,[lee],{allowedIds:new Set(["w-bv"])}),null);
+  assert.equal(route(lee,[lee],{allowedIds:undefined}),null);
+  assert.equal(route(lee,[]),null);
+  assert.equal(route("Example Water operating update for Lee Beaman"),null);
+  assert.equal(route("Example Water operating update\nTo: Lee Beaman"),null);
+  assert.equal(route("Example Water operating update\nInvestor: Lee Beaman or Beaman Ventures"),null);
+  assert.equal(route("Example Water operating update\nInvestor: Lee Beaman\nLimited Partner: Unrecognized LP"),null);
+  assert.equal(route("Example Water operating update\nInvestor: Lee Beaman\nInvestor: Beaman Ventures"),null);
+  assert.equal(route(lee,["Example Water operating update","Investor: Lee Beaman"]),null);
+  assert.equal(route(lee,[lee,"Investor: Beaman Ventures"]),null);
+  assert.equal(route(lee,[lee],{investments:[investments[1]],restrictedInvestments:[investments[0]]}),null);
+  const duplicate = {...investments[1],id:"w-lee-2"};
+  assert.equal(route(lee,[lee],{investments:[...investments,duplicate]}),null);
+  const other = { id:"b",company:"Separate Issuer",entity:"Lee Beaman" };
+  assert.equal(route(lee+"\nSeparate Issuer performance was included.",[lee],
+    {investments:[...investments,other]}),null);
+});

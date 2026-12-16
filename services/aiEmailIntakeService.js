@@ -672,7 +672,7 @@ function createAiEmailIntakeService({
 
   // Choose the destination before AI or any write. A sender rule may veto a
   // match but cannot identify it or hide a competing portfolio position.
-  async function processPolicySource({ message, bodyText, forward, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities }) {
+  async function processPolicySource({ message, bodyText, forward, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities, allowEntityDisambiguation }) {
     const forwarded = forward.mode === "existing-only";
     if (!forwarded && /^\s*(?:fw|fwd)\s*:/i.test(message.subject || "")) {
       return policyReview("Forwarded correspondence requires explicit source review.");
@@ -705,7 +705,10 @@ function createAiEmailIntakeService({
       return policyReview("Review the source manually: current source evidence is missing or exceeds the supported limit.");
     }
     const allowedIds = senderScopeRules.get(normalizeEmail(message.sender));
-    const holding = matchPolicyHolding({ source: sourceEvidence, investments, restrictedInvestments, allowedIds });
+    // New entity disambiguation uses only direct current evidence; the
+    // separately approved forwarded/historical paths keep their old behavior.
+    const directEvidence = allowEntityDisambiguation && !forwarded ? [body, pdfText] : [];
+    const holding = matchPolicyHolding({ source: sourceEvidence, investments, restrictedInvestments, allowedIds, directEvidence });
     if (!holding) return policyReview("No single visible, permitted holding was explicitly named in the source. Inspect the original message.");
     const sourceMessageKey = stateService.messageDedupeKey(message);
     const updateResult = await analyzeSource({
@@ -722,7 +725,7 @@ function createAiEmailIntakeService({
       forwardMatchReason: forwarded ? "The bounded forwarded report names this holding; source claims and original sender remain unverified." : ""
     });
     if (!updateResult.proposal) return policyReview(updateResult.reason);
-    const current = matchPolicyHolding({ source: sourceEvidence, ...readPolicyHoldings(user), allowedIds });
+    const current = matchPolicyHolding({ source: sourceEvidence, ...readPolicyHoldings(user), allowedIds, directEvidence });
     const entry = updateResult.proposal;
     if (!current || current.id !== holding.id || current.entity !== holding.entity ||
         entry.investmentId !== current.id || entry.proposalType !== "investment-update" || entry.status !== "pending") {
@@ -845,7 +848,8 @@ function createAiEmailIntakeService({
     replacePendingSourceOpportunities = false,
     deferProposalPersistence = false,
     applyForwardedReviewPolicy = false,
-    historicalForwardedReview = false
+    historicalForwardedReview = false,
+    allowEntityDisambiguation = false
   }) {
     const forward = applyForwardedReviewPolicy ? forwardedReviewPolicy(message,{historical:historicalForwardedReview}) : {mode:"normal"};
     if (forward.mode === "review") return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:forward.reason}]};
@@ -863,7 +867,7 @@ function createAiEmailIntakeService({
     }
     if (hasSenderPolicy(message.sender)) {
       return processPolicySource({ message, bodyText, forward, investments, restrictedInvestments,
-        entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities });
+        entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities, allowEntityDisambiguation });
     }
     const prepared = await prepareNewDealSource(message, bodyText);
     if (forward.mode === "existing-only") {
@@ -1233,7 +1237,8 @@ function createAiEmailIntakeService({
 
         if (hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
-            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, applyForwardedReviewPolicy:true
+            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user,
+            applyForwardedReviewPolicy:true, allowEntityDisambiguation:true
           });
           proposalIds.push(...newDealResult.proposals.map((proposal) => proposal.id));
           attachmentHashes.push(...newDealResult.attachmentHashes);
