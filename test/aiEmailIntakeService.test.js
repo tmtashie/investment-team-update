@@ -73,6 +73,9 @@ function createHarness({
   reconcilePendingSourceOpportunities,
   allowedSenders = "",
   allowedDomains = "",
+  senderInvestmentScopes = "",
+  sharedAdvisorSenders = "",
+  filterInvestmentsForUser = rows => rows,
   investments = [
     { id: "healing-id", company: "Healing Innovations", owningEntity: "Beaman Ventures" }
   ]
@@ -163,7 +166,7 @@ function createHarness({
       supersededProposals: []
     })),
     readInvestments: () => investments,
-    filterInvestmentsForUser: (investments) => investments,
+    filterInvestmentsForUser,
     entities: [{ id: "beaman-ventures", name: "Beaman Ventures" }],
     canViewEntity: () => true,
     saveUpload: ({ filename, buffer, uploadedAt }) => {
@@ -179,7 +182,9 @@ function createHarness({
       return document;
     },
     allowedSenders,
-    allowedDomains
+    allowedDomains,
+    senderInvestmentScopes,
+    sharedAdvisorSenders
   });
 
   return {
@@ -1437,4 +1442,106 @@ test("scheduled intake without explicit approved addresses does not contact Grap
   const result=await service.checkForNewEmails({user:{},since:"2026-10-29T12:00:00Z"});
   assert.equal(result.configured,false);
   assert.match(result.error,/explicit approved sender/);
+});
+
+test("a shared advisor uses explicitly named holdings across entities, and competing or inherited evidence is held", async () => {
+  const advisor = "advisor@secondholding.test";
+  const rows = [{ id: "healing-id", company: "Healing Innovations", entity: "Entity A" },
+    { id: "second-id", company: "Second Holding", entity: "Entity B" }];
+  const messages = [
+    createMessage({sender:advisor}),
+    createMessage({sender:advisor,id:"second",internetMessageId:"<second@example.test>",subject:"Second Holding progress report",
+      body:"Our Second Holding operations improved this quarter. Total Units Sold: 57 (+5)."}),
+    createMessage({sender:advisor,id:"third",internetMessageId:"<third@example.test>",subject:"Re: Second Holding",
+      body:"Please call.\nFrom: old@example.test\nSecond Holding Total Units Sold: 57 (+5)."}),
+    createMessage({sender:advisor,id:"fourth",internetMessageId:"<fourth@example.test>",subject:"Operating updates",
+      body:"Healing Innovations and Second Holding: Total Units Sold: 57 (+5)."})
+  ];
+  const harness = createHarness({messages,investments:rows,sharedAdvisorSenders:advisor,allowedSenders:advisor,
+    analysisFactory: ({ investments }) => ({
+      investmentMatch:{ investmentId:investments[0].id, confidence:96 },
+      deterministicEvidence:{ investmentId:investments[0].id, types:["sourceBody"] },
+      materialDevelopments:[{ summary:"Total Units Sold: 57 (+5).", evidenceStatus:"verified" }]
+    })
+  });
+  const result = await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.proposalsCreated,2);
+  assert.equal(result.skipped,2);
+  assert.deepEqual(harness.savedProposals.map(row=>row.investmentId),["healing-id","second-id"]);
+  assert.ok(harness.savedProposals.every(row=>row.status==="pending"));
+  assert.equal(harness.analyzeCalls.length,2);
+});
+
+test("scoped sender cannot stage an out-of-scope match, hidden competing match or automatic forward", async () => {
+  const sender = "operator@example.test";
+  const rows = [{ id: "healing-id", company: "Healing Innovations" },
+    { id: "other-id", company: "Other Issuer" }];
+  const messages = [
+    createMessage({sender,subject:"Other Issuer operating update",body:"Other Issuer sold 57 units."}),
+    createMessage({sender,id:"mixed",internetMessageId:"<mixed@example.test>",body:"Healing Innovations and Other Issuer sold 57 units."}),
+    createMessage({sender,id:"forward",internetMessageId:"<forward@example.test>",subject:"Fwd: Healing Innovations quarterly update"}),
+    createMessage({sender,id:"good",internetMessageId:"<good@example.test>"})
+  ];
+  const harness = createHarness({messages,investments:rows,senderInvestmentScopes:JSON.stringify({[sender]:["healing-id"]}),
+    filterInvestmentsForUser: investments => investments.filter(row=>row.id==="healing-id")});
+  const result = await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.skipped,3);
+  assert.equal(result.proposalsCreated,1);
+  assert.equal(harness.analyzeCalls.length,1);
+  assert.equal(harness.uploads.length,0);
+});
+
+test("a shared advisor can supply an issuer in one parsed PDF without a filename-based assignment", async () => {
+  const advisor = "advisor@example.test";
+  const pdf = {id:"pdf",name:"Results.pdf",contentBytes:PDF_BYTES,isPdf:true};
+  const harness = createHarness({sharedAdvisorSenders:advisor,messages:[
+    createMessage({sender:advisor,subject:"Quarterly materials",body:"Please see attached.",hasAttachments:true,attachments:[pdf],pdfAttachments:[pdf]})
+  ]});
+  const result=await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.proposalsCreated,1);
+  assert.match(harness.analyzeCalls[0].source.sourceText,/Healing Innovations Total Units Sold/);
+  assert.equal(harness.uploads.length,0);
+});
+
+test("cannot configure an advisor as both shared and holding-restricted", () => {
+  assert.throws(()=>createHarness({
+    sharedAdvisorSenders:"advisor@example.test",
+    senderInvestmentScopes:'{"advisor@example.test":["healing-id"]}'
+  }),/cannot also have a restricted holding list/);
+});
+
+test("an explicitly selected forward cannot bypass sender scope", async () => {
+  const sender = "operator@example.test";
+  const subject = "Fwd: Healing Innovations quarterly update";
+  const message = createMessage({sender,subject,bodyContentType:"text",body:[
+    "Please review", "", "Begin forwarded message:", "From: Reports <reports@example.test>",
+    "Date: Wed, 2 Dec 2026 11:00:00 -0600", "Subject: Healing Innovations quarterly update", "",
+    "Healing Innovations quarterly investor update: Total Units Sold: 57 (+5). The commercial team continues to track the pipeline and runway."
+  ].join("\n")});
+  const candidate = {graphMessageId:message.id,internetMessageId:message.internetMessageId,sender,
+    receivedDateTime:message.receivedDateTime,eligibilityStatus:"not-yet-ingested"};
+  for (const id of ["other-id","healing-id"]) {
+    const harness=createHarness({exactMessage:message,allowedSenders:sender,
+      senderInvestmentScopes:JSON.stringify({[sender]:[id]})});
+    const result=await harness.service.recoverHistoricalSource({
+      user:{email:"master@example.test",role:"master-editor"},candidate,now:new Date("2026-09-02T12:00:00Z")
+    });
+    assert.equal(result.proposalsCreated,id==="healing-id"?1:0);
+    assert.equal(harness.analyzeCalls.length,id==="healing-id"?1:0);
+    assert.equal(harness.uploads.length,0);
+  }
+});
+
+test("an advisor’s quoted HTML or preview text cannot select the holding", async () => {
+  const sender="advisor@example.test";
+  const harness=createHarness({sharedAdvisorSenders:sender,messages:[
+    createMessage({sender,subject:"Re: Healing Innovations",
+      body:"<p>Checking back.</p><blockquote>Healing Innovations Total Units Sold: 57 (+5).</blockquote>"}),
+    createMessage({sender,id:"preview",internetMessageId:"<preview@example.test>",subject:"Re: Healing Innovations",
+      body:"",bodyPreview:"Healing Innovations quarterly update."})
+  ]});
+  const result=await harness.service.checkForNewEmails({user:{email:"editor@example.test"}});
+  assert.equal(result.skipped,2);
+  assert.equal(harness.analyzeCalls.length,0);
+  assert.equal(harness.savedProposals.length,0);
 });

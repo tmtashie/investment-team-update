@@ -1,7 +1,7 @@
 const { generateInvestmentMatchCandidates, getInvestmentAliasValues, isHouseDomain } = require("./investmentMatchService");
 const crypto = require("crypto");
 const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
-const { parseSenderInvestmentScopes, scopeInvestmentsForSender } = require("./senderInvestmentScopeService");
+const { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding } = require("./senderInvestmentScopeService");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -639,11 +639,102 @@ function createAiEmailIntakeService({
   houseDomains = [],
   allowedSenders = "",
   allowedDomains = "",
-  senderInvestmentScopes = ""
+  senderInvestmentScopes = "",
+  sharedAdvisorSenders = ""
 }) {
   const senderAllowlist = normalizeSenderList(allowedSenders);
   const domainAllowlist = normalizeSenderList(allowedDomains);
   const senderScopeRules = parseSenderInvestmentScopes(senderInvestmentScopes);
+  const sharedAdvisors = parseSharedAdvisorSenders(sharedAdvisorSenders);
+  for (const sender of sharedAdvisors) {
+    if (senderScopeRules.has(sender)) throw new Error("Shared advisors cannot also have a restricted holding list.");
+  }
+  const hasSenderPolicy = sender => senderScopeRules.has(normalizeEmail(sender)) || sharedAdvisors.has(normalizeEmail(sender));
+  const allowsHolding = (sender, id) => {
+    const scope = senderScopeRules.get(normalizeEmail(sender));
+    return !scope || scope.has(id);
+  };
+
+  function readPolicyHoldings(user) {
+    const all = readInvestments();
+    const visible = filterInvestmentsForUser(all, user);
+    const visibleIds = new Set(visible.map(holding => holding.id));
+    return {
+      investments: groupIntakePositions(visible),
+      restrictedInvestments: groupIntakePositions(all.filter(holding => !visibleIds.has(holding.id)))
+    };
+  }
+
+  function policyReview(reason) {
+    return { proposals: [], partitions: [], documents: [], attachmentHashes: [],
+      children: [{ type: "message", status: "skipped", route: "sender-policy-review", reason }] };
+  }
+
+  // Choose the destination before AI or any write. A sender rule may veto a
+  // match but cannot identify it or hide a competing portfolio position.
+  async function processPolicySource({ message, bodyText, forward, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities }) {
+    const forwarded = forward.mode === "existing-only";
+    if (!forwarded && /^\s*(?:fw|fwd)\s*:/i.test(message.subject || "")) {
+      return policyReview("Forwarded correspondence requires explicit source review.");
+    }
+    const pdfs = message.pdfAttachments || [];
+    const attachments = message.attachments || [];
+    if (pdfs.length > 1 || attachments.length > 1 || message.unresolvedAttachments?.length ||
+        message.skippedAttachments?.length || ((message.hasAttachments || attachments.length) && !pdfs.length) ||
+        (attachments.length && pdfs.length && (attachments[0].id || attachments[0].name) !== (pdfs[0].id || pdfs[0].name))) {
+      return policyReview("Review the source manually: its attachment evidence is not a single readable PDF.");
+    }
+    const prepared = await prepareNewDealSource(message, bodyText);
+    const pdfText = pdfs.length ? prepared.pdfExtractions.get(pdfs[0].id || pdfs[0].name)?.combinedText : "";
+    if (pdfs.length && (!pdfText || pdfText.length > 60000)) {
+      return policyReview("Review the source manually: the PDF evidence could not be read in full.");
+    }
+    // A reply subject is inherited and is not proof of the current content.
+    // Quoted or nested forward headers are never source identity evidence.
+    const currentMessage = { ...message, bodyPreview: "" };
+    if (typeof currentMessage.body === "string" && currentMessage.bodyContentType === "html") {
+      currentMessage.body = currentMessage.body.split(/<blockquote\b|<[^>]*\b(?:divRplyFwdMsg|gmail_quote)\b/i)[0];
+    }
+    const body = forwarded ? forward.evidence : normalizeEmailBody(currentMessage)
+      .split(/\n\s*(?:Begin forwarded message:|-{2,}\s*Forwarded message|>)/i)[0];
+    const sourceEvidence = {
+      subject: /^(?:re|fw|fwd)\s*:/i.test(message.subject || "") ? "" : message.subject,
+      sourceText: [body, pdfText].filter(Boolean).join("\n\n")
+    };
+    if (!sourceEvidence.sourceText.trim() || sourceEvidence.sourceText.length > 60000) {
+      return policyReview("Review the source manually: current source evidence is missing or exceeds the supported limit.");
+    }
+    const allowedIds = senderScopeRules.get(normalizeEmail(message.sender));
+    const holding = matchPolicyHolding({ source: sourceEvidence, investments, restrictedInvestments, allowedIds });
+    if (!holding) return policyReview("No single visible, permitted holding was explicitly named in the source. Inspect the original message.");
+    const sourceMessageKey = stateService.messageDedupeKey(message);
+    const updateResult = await analyzeSource({
+      source: {
+        ...prepared.source, ...sourceEvidence, subject: message.subject, matchSubject: sourceEvidence.subject || "",
+        originalText: sourceEvidence.sourceText, originalTextIsExcerpt: true,
+        emailBodyText: body, sentDateTime: message.sentDateTime, webLink: message.webLink || "",
+        analyzedAt, sourceMessageKey, opportunityName: holding.company,
+        opportunityId: (forwarded ? "forwarded-report-" : "sender-policy-report-") +
+          crypto.createHash("sha256").update(holding.id).digest("hex").slice(0, 24)
+      },
+      investments: [holding], entitiesForUser, documents: [], persistProposal: false,
+      requiredInvestmentId: holding.id,
+      forwardMatchReason: forwarded ? "The bounded forwarded report names this holding; source claims and original sender remain unverified." : ""
+    });
+    if (!updateResult.proposal) return policyReview(updateResult.reason);
+    const current = matchPolicyHolding({ source: sourceEvidence, ...readPolicyHoldings(user), allowedIds });
+    const entry = updateResult.proposal;
+    if (!current || current.id !== holding.id || current.entity !== holding.entity ||
+        entry.investmentId !== current.id || entry.proposalType !== "investment-update" || entry.status !== "pending") {
+      return policyReview("The reviewed holding identity changed before staging. No proposal was written.");
+    }
+    const proposal = deferProposalPersistence ? entry :
+      saveAiUpdateProposal(entry, { replacePendingSourceOpportunity: replacePendingSourceOpportunities });
+    return { proposals: [proposal], partitions: [], documents: [], attachmentHashes: [],
+      children: [{ type: "message", route: "existing-investment", status: "processed", proposalId: proposal.id }],
+      ...(forwarded ? { forwardedMatchId: holding.id } : {}) };
+  }
+
 
   async function prepareNewDealSource(message, bodyText) {
     const textParts = [
@@ -750,6 +841,7 @@ function createAiEmailIntakeService({
     restrictedInvestments = [],
     entitiesForUser,
     analyzedAt,
+    user,
     replacePendingSourceOpportunities = false,
     deferProposalPersistence = false,
     applyForwardedReviewPolicy = false,
@@ -769,14 +861,10 @@ function createAiEmailIntakeService({
     if (relevance.decision === "routine-correspondence") {
       return { proposals: [], partitions: [], documents: [], attachmentHashes: [], children: [{ type: "message", route: relevance.decision, status: "skipped", reason: relevance.reason }] };
     }
-    const senderScope = scopeInvestmentsForSender({ sender: message.sender, investments, rules: senderScopeRules });
-    if (senderScope.configured && !senderScope.investments.length) {
-      return { proposals: [], partitions: [], documents: [], attachmentHashes: [], children: [{
-        type: "message", route: "sender-scope-review", status: "skipped",
-        reason: "Sender is restricted to named existing investments, but no visible configured investment matched."
-      }] };
+    if (hasSenderPolicy(message.sender)) {
+      return processPolicySource({ message, bodyText, forward, investments, restrictedInvestments,
+        entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities });
     }
-    const analysisInvestments = senderScope.configured ? senderScope.investments : investments;
     const prepared = await prepareNewDealSource(message, bodyText);
     if (forward.mode === "existing-only") {
       const boundedSource = {...prepared.source,sourceText:forward.evidence};
@@ -803,7 +891,7 @@ function createAiEmailIntakeService({
           source,
           result: await analyzePotentialNewDeal({ source, investments: availableInvestments })
         }];
-    const partitions = await analyzeMany({ source: prepared.source, investments: analysisInvestments });
+    const partitions = await analyzeMany({ source: prepared.source, investments });
     // A visible investment cannot win solely because a competing holding is hidden.
     // Check before saving any proposal so a reviewer with broader access can retry.
     if (restrictedInvestments.length && partitions.some((partition) =>
@@ -840,7 +928,7 @@ function createAiEmailIntakeService({
             opportunityId: partition.opportunity.opportunityId,
             opportunityIdentityKeys: partition.opportunity.opportunityIdentityKeys
           },
-          investments: analysisInvestments,
+          investments,
           entitiesForUser,
           documents: opportunityDocuments,
           proposalSaveOptions: { replacePendingSourceOpportunity: replacePendingSourceOpportunities },
@@ -861,14 +949,6 @@ function createAiEmailIntakeService({
       }
       if (!partition.result.analysis || partition.result.route === "not-a-deal") {
         children.push({ type: "opportunity", opportunityId: partition.opportunity.opportunityId, opportunityName: partition.opportunity.name, route: partition.result.route, status: "skipped", reason: "Partition was not classified as an investment opportunity." });
-        continue;
-      }
-      if (senderScope.configured) {
-        children.push({
-          type: "opportunity", opportunityId: partition.opportunity.opportunityId,
-          opportunityName: partition.opportunity.name, route: "sender-scope-review", status: "skipped",
-          reason: "Scoped sender mail may update only its configured existing investments; unrelated or new opportunities are not staged."
-        });
         continue;
       }
       const analysis = partition.result.analysis;
@@ -927,7 +1007,7 @@ function createAiEmailIntakeService({
     });
     const analysis = finalizeAnalysisForResponse(result.analysis);
     if(requiredInvestmentId && analysis?.investmentMatch?.investmentId !== requiredInvestmentId) {
-      return {proposal:null,analysis,reason:"Forwarded report analysis did not retain the unique deterministic investment match."};
+      return {proposal:null,analysis,reason:"Source analysis did not retain the unique deterministic investment match."};
     }
     if(requiredInvestmentId && forwardMatchReason) {
       analysis.investmentMatch.reason = [analysis.investmentMatch.reason,forwardMatchReason].filter(Boolean).join(" ");
@@ -1151,9 +1231,9 @@ function createAiEmailIntakeService({
         const analysisAudits = [];
         const childResults = [];
 
-        if (typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
+        if (hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
-            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, applyForwardedReviewPolicy:true
+            message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, applyForwardedReviewPolicy:true
           });
           proposalIds.push(...newDealResult.proposals.map((proposal) => proposal.id));
           attachmentHashes.push(...newDealResult.attachmentHashes);
@@ -1466,7 +1546,7 @@ function createAiEmailIntakeService({
     const entitiesForUser=entities.filter(entity=>canViewEntity(user,entity));
     const analyzedAt=new Date().toISOString();
     const bodyText=normalizeEmailBody(message);
-    const processed=await processPotentialNewDeals({message,bodyText,investments,restrictedInvestments,entitiesForUser,analyzedAt,deferProposalPersistence:true,applyForwardedReviewPolicy:true,historicalForwardedReview:true});
+    const processed=await processPotentialNewDeals({message,bodyText,investments,restrictedInvestments,entitiesForUser,analyzedAt,user,deferProposalPersistence:true,applyForwardedReviewPolicy:true,historicalForwardedReview:true});
     // No prior proposal may be replaced, resurrected, or modified by recovery.
     if (!selectionMatches(message) || sourceProposalSnapshot(sourceMessageKey).length) throw reject("Source state changed during historical recovery.");
     if (processed.children.some(child=>child.status==="failed")) throw reject("Historical analysis did not complete; review before retrying.",502);
@@ -1573,6 +1653,9 @@ function createAiEmailIntakeService({
         const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(row=>row.id));
         let match;
         result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch:value=>{match=value;}});
+        if (match && !allowsHolding(message.sender, match.row.id)) {
+          result.investmentIdentity={status:"unresolved",reason:"The holding is outside this sender’s configured scope. Review the source manually."};
+        }
         if(result.investmentIdentity.status==="candidate"){
           result.recoveryPreview=historicalRecoveryPreview({message,match,readReportProposals});
           const preview=result.recoveryPreview;
@@ -1598,6 +1681,7 @@ function createAiEmailIntakeService({
       if(!recoveryContext||recoveryContext.preview.previewFingerprint!==stageFingerprint)throw reject("The exact reviewed source, holding, or report history changed. Run a fresh preview.");
       if(typeof sourceProposalSnapshot!=="function"||typeof reconcilePendingSourceOpportunities!=="function")throw reject("Controlled recovery is not configured.",400);
       const {match,preview}=recoveryContext;
+      if (!allowsHolding(message.sender, match.row.id)) throw reject("The holding is outside this sender’s configured scope.");
       const sourceMessageKey=stateService.messageDedupeKey(message);
       if(!sourceMessageKey||sourceProposalSnapshot(sourceMessageKey).length||!matches(message))throw reject("Prior source proposals prevent recovery.");
       const analyzedAt=now.toISOString();
@@ -1793,11 +1877,13 @@ function createAiEmailIntakeService({
       message,
       bodyText,
       investments,
+      ...((constrainedForward || hasSenderPolicy(message.sender)) ? { restrictedInvestments } : {}),
       entitiesForUser,
       analyzedAt,
+      user,
       replacePendingSourceOpportunities: true,
       deferProposalPersistence: true,
-      ...(constrainedForward?{restrictedInvestments,applyForwardedReviewPolicy:true,historicalForwardedReview:true}:{})
+      ...(constrainedForward?{applyForwardedReviewPolicy:true,historicalForwardedReview:true}:{})
     });
     if(constrainedForward) {
       const fresh=readInvestments(),freshVisible=filterInvestmentsForUser(fresh,user),freshIds=new Set(freshVisible.map(row=>row.id));

@@ -1,30 +1,37 @@
 "use strict";
-
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { parseSenderInvestmentScopes, scopeInvestmentsForSender } = require("../services/senderInvestmentScopeService");
+const { parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding } = require("../services/senderInvestmentScopeService");
 
-test("parses and normalizes explicit sender scopes", () => {
-  const rules = parseSenderInvestmentScopes(JSON.stringify({ " Advisor@Example.com ": ["Alpha Theory", "Alpha Theory", "On3"] }));
-  assert.deepEqual(rules.get("advisor@example.com"), ["alpha theory", "on3"]);
+const a = { id: "int-001", company: "North Star" };
+const sibling = { id: "int-001-longer", company: "North Star Growth" };
+const unrelated = { id: "else", company: "Unrelated Business" };
+
+test("scope config accepts exact holding IDs and rejects legacy labels and normalized duplicate sender rules", () => {
+  const rules = parseSenderInvestmentScopes('{" ADVISOR@example.test ":["int-001"]}');
+  assert.deepEqual([...rules.get("advisor@example.test")], ["int-001"]);
+  assert.throws(() => parseSenderInvestmentScopes("{bad"), /JSON/);
+  assert.throws(() => parseSenderInvestmentScopes('{"advisor@example.test":["North Star"]}'), /exact saved holding IDs/);
+  assert.throws(() => parseSenderInvestmentScopes('{"advisor@example.test":"int-001"}'), /exact saved holding IDs/);
+  assert.throws(() => parseSenderInvestmentScopes('{"advisor@example.test":["int-001"]," ADVISOR@example.test ":["other"]}'), /unique exact email/);
+  assert.deepEqual([...parseSharedAdvisorSenders(" ADVISOR@example.test,advisor@example.test ")], ["advisor@example.test"]);
+  assert.throws(() => parseSharedAdvisorSenders("example.test"), /exact email/);
 });
 
-test("filters a configured sender to named investments only", () => {
-  const rules = parseSenderInvestmentScopes('{"advisor@example.com":["Anthropic"]}');
-  const investments = [{ id: "a", company: "Anthropic" }, { id: "b", company: "Unrelated Opportunity" }];
-  const result = scopeInvestmentsForSender({ sender: "ADVISOR@example.com", investments, rules });
-  assert.equal(result.configured, true);
-  assert.deepEqual(result.investments.map(row => row.id), ["a"]);
+test("permission is exact ID membership and never overrides explicit or competing evidence", () => {
+  const allowedIds = new Set([a.id]);
+  const match = (sourceText, investments, restrictedInvestments = []) =>
+    matchPolicyHolding({source:{sourceText}, investments, restrictedInvestments, allowedIds});
+  assert.equal(match("North Star operating update", [a, unrelated]), a);
+  assert.equal(match("North Star Growth operating update", [sibling]), null);
+  assert.equal(match("North Star operating update", [{id:"int-001-longer",company:"North Star"}]), null);
+  assert.equal(match("North Star and Unrelated Business", [a], [unrelated]), null);
+  assert.equal(match("North Star operating update", [a], [{id:"int-002",company:"North Star"}]), null);
+  assert.equal(match("North Star operating update", [], [a]), null);
 });
 
-test("leaves unconfigured senders unchanged", () => {
-  const investments = [{ id: "a", company: "Anthropic" }];
-  const result = scopeInvestmentsForSender({ sender: "other@example.com", investments, rules: new Map() });
-  assert.equal(result.configured, false);
-  assert.equal(result.investments, investments);
-});
-
-test("fails closed for malformed scope configuration", () => {
-  assert.throws(() => parseSenderInvestmentScopes("{bad"), /valid JSON/);
-  assert.throws(() => parseSenderInvestmentScopes('{"bad-address":[]}'), /valid email/);
+test("shared advisors cannot be identified by contact metadata, URLs or a filename", () => {
+  const investments = [a, unrelated];
+  assert.equal(matchPolicyHolding({source:{sender:"advisor@northstar.test",filename:"North Star.pdf",sourceText:"Visit https://northstar.test or advisor@northstar.test."},investments}),null);
+  assert.equal(matchPolicyHolding({source:{subject:"Unrelated Business report",sourceText:"Quarterly results"},investments}),unrelated);
 });

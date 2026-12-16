@@ -1,43 +1,60 @@
 "use strict";
 
-function normalizeEmail(value) {
-  return String(value || "").trim().toLowerCase();
-}
+const { generateInvestmentMatchCandidates } = require("./investmentMatchService");
 
-function normalizeToken(value) {
-  return String(value || "").toLowerCase().replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
-}
+const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+const HOLDING_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
+const normalizeEmail = value => String(value || "").trim().toLowerCase();
 
 function parseSenderInvestmentScopes(value) {
   const raw = String(value || "").trim();
   if (!raw) return new Map();
   let parsed;
   try { parsed = JSON.parse(raw); } catch { throw new Error("AI_EMAIL_SENDER_INVESTMENT_SCOPES must be valid JSON."); }
-  if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("AI_EMAIL_SENDER_INVESTMENT_SCOPES must be a JSON object.");
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") {
+    throw new Error("AI_EMAIL_SENDER_INVESTMENT_SCOPES must be a JSON object.");
+  }
   const rules = new Map();
-  for (const [senderRaw, scopesRaw] of Object.entries(parsed)) {
-    const sender = normalizeEmail(senderRaw);
-    const scopes = (Array.isArray(scopesRaw) ? scopesRaw : [scopesRaw]).map(normalizeToken).filter(Boolean);
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(sender) || !scopes.length) throw new Error("Every sender scope rule requires a valid email and at least one investment name.");
-    rules.set(sender, Array.from(new Set(scopes)));
+  for (const [key, ids] of Object.entries(parsed)) {
+    const sender = normalizeEmail(key);
+    if (!EMAIL.test(sender) || rules.has(sender) || !Array.isArray(ids) || !ids.length ||
+        ids.some(id => typeof id !== "string" || !HOLDING_ID.test(id))) {
+      throw new Error("Each sender scope requires a unique exact email and an array of exact saved holding IDs.");
+    }
+    rules.set(sender, new Set(ids));
   }
   return rules;
 }
 
-function investmentIdentityText(investment) {
-  const aliases = Array.isArray(investment && investment.aliases) ? investment.aliases : [];
-  return normalizeToken([investment && investment.company, investment && investment.name, investment && investment.fundName, investment && investment.opportunityName, ...aliases].filter(Boolean).join(" "));
+function parseSharedAdvisorSenders(value) {
+  const senders = String(value || "").split(",").map(normalizeEmail).filter(Boolean);
+  if (senders.some(sender => !EMAIL.test(sender))) {
+    throw new Error("AI_EMAIL_SHARED_ADVISOR_SENDERS must contain only exact email addresses.");
+  }
+  return new Set(senders);
 }
 
-function scopeInvestmentsForSender({ sender, investments = [], rules = new Map() }) {
-  const normalizedSender = normalizeEmail(sender);
-  const scopes = rules.get(normalizedSender);
-  if (!scopes) return { configured: false, sender: normalizedSender, scopes: [], investments };
-  const matched = investments.filter((investment) => {
-    const identity = investmentIdentityText(investment);
-    return scopes.some((scope) => identity === scope || identity.includes(scope) || scope.includes(identity));
+// Remove address/domain strings before looking for independently named holdings.
+function identityText(value) {
+  return String(value || "").slice(0, 60000)
+    .replace(/(?:https?:\/\/|www\.)\S+|[^\s@<>]+@[^\s@<>]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\b/gi, " ");
+}
+
+function matchPolicyHolding({ source, investments, restrictedInvestments = [], allowedIds }) {
+  const match = generateInvestmentMatchCandidates({
+    source: {
+      sourceText: identityText(source.sourceText),
+      subject: identityText(source.subject)
+      // No envelope sender, quoted address, or filename-only evidence.
+    },
+    investments: [...investments, ...restrictedInvestments]
   });
-  return { configured: true, sender: normalizedSender, scopes: [...scopes], investments: matched };
+  if (match.explicitCandidates.length !== 1) return null;
+  const candidate = match.explicitCandidates[0];
+  const holding = candidate.investment;
+  if (!holding.id || !investments.includes(holding) ||
+      (allowedIds && !allowedIds.has(holding.id))) return null;
+  return holding;
 }
 
-module.exports = { normalizeToken, parseSenderInvestmentScopes, scopeInvestmentsForSender };
+module.exports = { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding };
