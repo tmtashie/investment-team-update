@@ -1,6 +1,7 @@
 const { generateInvestmentMatchCandidates, getInvestmentAliasValues, isHouseDomain } = require("./investmentMatchService");
 const crypto = require("crypto");
 const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
+const { parseSenderInvestmentScopes, scopeInvestmentsForSender } = require("./senderInvestmentScopeService");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -637,10 +638,12 @@ function createAiEmailIntakeService({
   saveUpload,
   houseDomains = [],
   allowedSenders = "",
-  allowedDomains = ""
+  allowedDomains = "",
+  senderInvestmentScopes = ""
 }) {
   const senderAllowlist = normalizeSenderList(allowedSenders);
   const domainAllowlist = normalizeSenderList(allowedDomains);
+  const senderScopeRules = parseSenderInvestmentScopes(senderInvestmentScopes);
 
   async function prepareNewDealSource(message, bodyText) {
     const textParts = [
@@ -766,6 +769,14 @@ function createAiEmailIntakeService({
     if (relevance.decision === "routine-correspondence") {
       return { proposals: [], partitions: [], documents: [], attachmentHashes: [], children: [{ type: "message", route: relevance.decision, status: "skipped", reason: relevance.reason }] };
     }
+    const senderScope = scopeInvestmentsForSender({ sender: message.sender, investments, rules: senderScopeRules });
+    if (senderScope.configured && !senderScope.investments.length) {
+      return { proposals: [], partitions: [], documents: [], attachmentHashes: [], children: [{
+        type: "message", route: "sender-scope-review", status: "skipped",
+        reason: "Sender is restricted to named existing investments, but no visible configured investment matched."
+      }] };
+    }
+    const analysisInvestments = senderScope.configured ? senderScope.investments : investments;
     const prepared = await prepareNewDealSource(message, bodyText);
     if (forward.mode === "existing-only") {
       const boundedSource = {...prepared.source,sourceText:forward.evidence};
@@ -792,7 +803,7 @@ function createAiEmailIntakeService({
           source,
           result: await analyzePotentialNewDeal({ source, investments: availableInvestments })
         }];
-    const partitions = await analyzeMany({ source: prepared.source, investments });
+    const partitions = await analyzeMany({ source: prepared.source, investments: analysisInvestments });
     // A visible investment cannot win solely because a competing holding is hidden.
     // Check before saving any proposal so a reviewer with broader access can retry.
     if (restrictedInvestments.length && partitions.some((partition) =>
@@ -829,7 +840,7 @@ function createAiEmailIntakeService({
             opportunityId: partition.opportunity.opportunityId,
             opportunityIdentityKeys: partition.opportunity.opportunityIdentityKeys
           },
-          investments,
+          investments: analysisInvestments,
           entitiesForUser,
           documents: opportunityDocuments,
           proposalSaveOptions: { replacePendingSourceOpportunity: replacePendingSourceOpportunities },
@@ -850,6 +861,14 @@ function createAiEmailIntakeService({
       }
       if (!partition.result.analysis || partition.result.route === "not-a-deal") {
         children.push({ type: "opportunity", opportunityId: partition.opportunity.opportunityId, opportunityName: partition.opportunity.name, route: partition.result.route, status: "skipped", reason: "Partition was not classified as an investment opportunity." });
+        continue;
+      }
+      if (senderScope.configured) {
+        children.push({
+          type: "opportunity", opportunityId: partition.opportunity.opportunityId,
+          opportunityName: partition.opportunity.name, route: "sender-scope-review", status: "skipped",
+          reason: "Scoped sender mail may update only its configured existing investments; unrelated or new opportunities are not staged."
+        });
         continue;
       }
       const analysis = partition.result.analysis;
