@@ -58,3 +58,22 @@ test("persisted poller locked, deferred, and catching-up states are not treated 
     assert.equal(await monitor.tick(),status);assert.deepEqual(outcomes,[status]);
   }
 });
+
+test("monitor health uses persistent state, omits private data, and does not invent counts", () => {
+  const {summarizeMonitorHealth}=require("../services/internalEmailMonitorService");
+  const result=summarizeMonitorHealth({state:{status:"catching-up",lastCompletedAt:"2026-12-16T01:00:00Z",lastResult:{checked:4,processed:2,skipped:2,failed:0,proposalsCreated:2,source:"PRIVATE"},lastError:"PRIVATE",continuationCursor:"PRIVATE",backlogRemaining:true},lock:{active:false}}, {enabled:true,configured:true});
+  assert.equal(result.status,"catching-up");
+  assert.equal(result.counts.checked,4);
+  assert.equal(result.backlogRemaining,true);
+  assert.equal(JSON.stringify(result).includes("PRIVATE"),false);
+  const fresh=summarizeMonitorHealth({state:{status:"idle",lastResult:{checked:0}}},{enabled:false,configured:false});
+  assert.equal(fresh.counts.checked,null);
+  assert.equal(fresh.lastCompletedAt,"");
+});
+test("automatic log reports bounded aggregate counts and excludes provider details", async()=>{
+  const {createInternalEmailMonitor,createIntakeCoordinator}=require("../services/internalEmailMonitorService");
+  const logs=[];
+  const monitor=createInternalEmailMonitor({config:()=>settings,coordinator:createIntakeCoordinator(),poll:async()=>({status:"completed",pagesProcessed:1,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},runId:"PRIVATE",error:"PRIVATE"}),onOutcome:(outcome,log)=>logs.push(log)});
+  assert.equal(await monitor.tick(),"completed");
+  assert.deepEqual(logs,[{outcome:"completed",pages:1,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},backlogRemaining:false}]);
+});

@@ -20,6 +20,40 @@ function createIntakeCoordinator() {
 }
 
 const INTERVAL_MS = 15 * 60 * 1000;
+const COUNT_KEYS = ["checked", "processed", "skipped", "failed", "proposalsCreated"];
+function safeCounts(value) {
+  return Object.fromEntries(COUNT_KEYS.map(key => [key,
+    Number.isSafeInteger(value?.[key]) && value[key] >= 0 ? value[key] : null]));
+}
+function safeTime(value) {
+  if (typeof value !== "string" || !value || !Number.isFinite(Date.parse(value))) return "";
+  return new Date(value).toISOString();
+}
+function summarizeMonitorHealth(polling, internal) {
+  const state = polling?.state || {};
+  const status = ["idle", "running", "catching-up", "error"].includes(state.status) ? state.status : "unknown";
+  return {
+    enabled: internal?.enabled === true,
+    configured: internal?.configured === true,
+    intervalMinutes: 15,
+    status,
+    lastAttemptAt: safeTime(state.lastAttemptAt),
+    lastCompletedAt: safeTime(state.lastCompletedAt),
+    checkpointAt: safeTime(state.checkpointAt),
+    lastSuccessAt: safeTime(state.lastSuccessAt),
+    nextRetryAt: safeTime(state.nextRetryAt),
+    counts: state.lastCompletedAt ? safeCounts(state.lastResult) : safeCounts(),
+    backlogRemaining: state.backlogRemaining === true,
+    lockActive: polling?.lock?.active === true
+  };
+}
+function monitorRunLog(outcome, result) {
+  const safeOutcome = ["completed", "catching-up", "deferred", "locked", "error"].includes(outcome) ? outcome : "unknown";
+  return { outcome: safeOutcome, counts: safeCounts(result?.counts),
+    pages: Number.isSafeInteger(result?.pagesProcessed) && result.pagesProcessed >= 0 ? result.pagesProcessed : null,
+    backlogRemaining: result?.backlogRemaining === true };
+}
+
 function createInternalEmailMonitor({ config, coordinator, poll, onOutcome = () => {} }) {
   function current() {
     const c = config();
@@ -36,17 +70,17 @@ function createInternalEmailMonitor({ config, coordinator, poll, onOutcome = () 
     const c = current();
     if (!c.enabled || !c.configured) return "disabled";
     if (coordinator.isBusy()) return "busy";
-    let outcome;
+    let outcome, result;
     try {
-      const result = await coordinator.run(() => poll({ user: c.user }));
+      result = await coordinator.run(() => poll({ user: c.user }));
       outcome = ["completed", "catching-up", "deferred", "locked", "error"].includes(result?.status) ? result.status : "error";
     } catch (error) {
       outcome = error?.statusCode === 409 ? "busy" : "error";
     }
-    if (outcome !== "busy") onOutcome(outcome);
+    if (outcome !== "busy") onOutcome(outcome, monitorRunLog(outcome, result));
     return outcome;
   }
   return { status, tick };
 }
 
-module.exports = { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS };
+module.exports = { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS, summarizeMonitorHealth, monitorRunLog };
