@@ -306,6 +306,12 @@ let latestBvManualRun;
 const aiUpdateInboxMessage = document.getElementById("aiUpdateInboxMessage");
 const checkAiEmailIntakeButton = document.getElementById("checkAiEmailIntakeButton");
 const previewAiEmailIntakeButton = document.getElementById("previewAiEmailIntakeButton");
+const bvHistoricalPreviewPanel=document.getElementById("bvHistoricalPreviewPanel");
+const bvHistoricalFrom=document.getElementById("bvHistoricalFrom");
+const bvHistoricalThrough=document.getElementById("bvHistoricalThrough");
+const bvHistoricalPreviewButton=document.getElementById("bvHistoricalPreviewButton");
+const bvHistoricalPreviewOutput=document.getElementById("bvHistoricalPreviewOutput");
+let bvHistoricalPreviewGeneration=0, bvHistoricalPreviewPending=false;
 const aiEmailIntakeResult = document.getElementById("aiEmailIntakeResult");
 const aiEmailIntakePreviewResult = document.getElementById("aiEmailIntakePreviewResult");
 const aiUpdateInboxList = document.getElementById("aiUpdateInboxList");
@@ -792,7 +798,7 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
-  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); if (bvIntelligenceStatus) bvIntelligenceStatus.textContent = ""; }
+  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); resetBvHistoricalPreview(); if (bvIntelligenceStatus) bvIntelligenceStatus.textContent = ""; }
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
     selectedAiUpdateProposalId = "";
@@ -821,6 +827,7 @@ function setSignedInState(user) {
   }
   if (user?.role !== "master-editor") clearSkippedSourceInspection();
   currentUser = user;
+  syncBvHistoricalPreviewControls();
   const isSignedIn = Boolean(user);
   const dashboardViewer = Boolean(user && user.role === "dashboard-viewer");
   const roleLabel = user && (user.roleLabel || getRoleLabel(user.role));
@@ -7845,9 +7852,82 @@ function renderBvIntelligenceStatus() {
   });
 }
 
+
+function resetBvHistoricalPreview() {
+  bvHistoricalPreviewGeneration++;
+  bvHistoricalPreviewPending=false;
+  if (bvHistoricalPreviewPanel) bvHistoricalPreviewPanel.open=false;
+  if (bvHistoricalPreviewOutput) bvHistoricalPreviewOutput.textContent="";
+  if (bvHistoricalFrom) bvHistoricalFrom.value="";
+  if (bvHistoricalThrough) bvHistoricalThrough.value="";
+}
+function syncBvHistoricalPreviewControls() {
+  if (!bvHistoricalPreviewPanel || !bvHistoricalPreviewButton || !bvHistoricalFrom || !bvHistoricalThrough) return;
+  const master=isMasterEditor();
+  bvHistoricalPreviewPanel.classList.toggle("hidden",!master);
+  if (!master) {resetBvHistoricalPreview();return;}
+  const today=getAiUpdateSafety().reportCalendarDate?.(new Date().toISOString());
+  if (today) {
+    const minimum=new Date(Date.parse(today+"T00:00:00Z")-365*86400000).toISOString().slice(0,10);
+    for (const input of [bvHistoricalFrom,bvHistoricalThrough]) {input.max=today;input.min=minimum;}
+    if (!bvHistoricalThrough.value) bvHistoricalThrough.value=today;
+    if (!bvHistoricalFrom.value) bvHistoricalFrom.value=new Date(Date.parse(today+"T00:00:00Z")-6*86400000).toISOString().slice(0,10);
+  }
+  const enabled=Boolean(aiEmailIntakeConfig.enabled && aiEmailIntakeConfig.configured);
+  bvHistoricalFrom.disabled=bvHistoricalThrough.disabled=bvHistoricalPreviewPending;
+  bvHistoricalPreviewButton.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning;
+}
+function renderBvHistoricalPreview(result) {
+  if (!bvHistoricalPreviewOutput) return;
+  bvHistoricalPreviewOutput.replaceChildren();
+  const append=(parent,value,cls)=>{
+    const p=document.createElement("p");p.className=cls||"update-meta";p.textContent=value;parent.append(p);
+  };
+  const messages=Array.isArray(result.messages)?result.messages:[];
+  append(bvHistoricalPreviewOutput,messages.length+" potential sources • "+result.configuredSenderCount+" configured exact addresses","highlight-value");
+  append(bvHistoricalPreviewOutput,result.window.fromDate+" through "+result.window.throughDate+" (Central) • "+result.folderName+" • "+result.pagesScanned+" routing pages, "+result.scannedMessages+" metadata rows examined.");
+  append(bvHistoricalPreviewOutput,result.scanLimitReached
+    ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
+    : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
+  append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed.");
+  const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
+  for (const message of messages) {
+    const row=document.createElement("article");row.className="digest-preview-item";
+    append(row,message.subject||"No subject","highlight-value");
+    append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
+    append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
+    bvHistoricalPreviewOutput.append(row);
+  }
+}
+addListener(bvHistoricalPreviewButton,"click",async()=>{
+  const scope=bvTaskScopeKey();
+  if (!scope || !isMasterEditor() || bvHistoricalPreviewPending || bvHistoricalPreviewButton.disabled) return;
+  const from=bvHistoricalFrom.value, through=bvHistoricalThrough.value;
+  if (!from || !through || from>through) {bvHistoricalPreviewOutput.textContent="Select a valid from and through date.";return;}
+  const generation=++bvHistoricalPreviewGeneration;
+  const current=()=>generation===bvHistoricalPreviewGeneration && scope===bvTaskScopeKey() && isMasterEditor();
+  bvHistoricalPreviewPending=true;
+  syncBvHistoricalPreviewControls();
+  bvHistoricalPreviewOutput.textContent="Reading bounded historical routing metadata…";
+  try {
+    const result=await fetchJson("/api/bv-intelligence/historical-preview?"+new URLSearchParams({from,through}).toString());
+    if (!current()) return;
+    if (result.source!=="historical-metadata-only" || !Array.isArray(result.messages) || !result.window) throw new Error("Historical preview unavailable.");
+    renderBvHistoricalPreview(result);
+  } catch(error) {
+    if (current()) bvHistoricalPreviewOutput.textContent=error.message||"Historical preview unavailable. No records changed.";
+  } finally {
+    if (current()) {bvHistoricalPreviewPending=false;syncBvHistoricalPreviewControls();}
+  }
+});
+for (const input of [bvHistoricalFrom,bvHistoricalThrough]) addListener(input,"change",()=>{
+  if (!bvHistoricalPreviewPending && bvHistoricalPreviewOutput) bvHistoricalPreviewOutput.textContent="";
+});
+
 function syncAiEmailIntakeControls(run) {
   if (arguments.length) latestBvManualRun = run;
   renderBvIntelligenceStatus();
+  syncBvHistoricalPreviewControls();
   if (arguments.length) renderBvDailyBrief();
   if (!checkAiEmailIntakeButton) {
     return;

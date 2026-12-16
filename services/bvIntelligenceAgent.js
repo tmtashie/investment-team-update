@@ -82,6 +82,7 @@ function createBvIntelligenceAgent({ intakeService }) {
   return Object.freeze({
     runIntake: options => intakeService.checkForNewEmails(options),
     previewIntake: options => intakeService.previewEmails(options),
+    previewHistorical: options => intakeService.previewHistoricalEmails(options),
     reanalyzeSource: options => intakeService.reanalyzeMessage(options),
     recoverSkippedSource: async ({ user, graphMessageId, onProgress = () => {} }) => {
       onProgress({ phase: "processing", totalMessages: 1, completedMessages: 0 });
