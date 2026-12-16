@@ -219,6 +219,38 @@
     return {day, newPending:sortNewest(newPending,"createdAt"), backlog:sortNewest(backlog,"createdAt"), approved:sortNewest(approved,"reviewedAt"), dismissedCount};
   }
 
+  // The 7 AM briefing must not lose activity after the previous morning's
+  // cutoff simply because midnight passed. Keep the previous Central calendar
+  // day's 07:00 cutoff through the snapshot; a delayed send can overlap the
+  // following briefing by up to the delay. Do not infer times for date-only
+  // legacy records or count future timestamps as newly recorded activity.
+  function buildBvRecentProposalActivity(proposals, now = new Date()) {
+    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) return null;
+    const day = reportCalendarDate(now.toISOString());
+    if (!day) return null;
+    const start = new Date(day+"T00:00:00Z");
+    start.setUTCDate(start.getUTCDate()-1);
+    const startDay = start.toISOString().slice(0,10);
+    const hourFormatter = new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",hour:"2-digit",hourCycle:"h23"});
+    function inWindow(value) {
+      if (typeof value!=="string" || !/^\d{4}-\d{2}-\d{2}T.+(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return false;
+      const date = new Date(value), recordedDay = reportCalendarDate(value);
+      if (!recordedDay || !Number.isFinite(date.getTime()) || date.getTime()>now.getTime()) return false;
+      if (recordedDay>startDay) return true;
+      if (recordedDay!==startDay) return false;
+      return Number(hourFormatter.formatToParts(date).find(part=>part.type==="hour")?.value)>=7;
+    }
+    const items = (Array.isArray(proposals) ? proposals : []).filter(Boolean);
+    const pending = items.filter(item=>item.status==="pending");
+    const newPending = pending.filter(item=>inWindow(item.createdAt));
+    const otherPending = pending.filter(item=>!inWindow(item.createdAt));
+    const approved = items.filter(item=>item.status==="approved" && inWindow(item.reviewedAt));
+    const dismissedCount = items.filter(item=>item.status==="rejected" && inWindow(item.reviewedAt)).length;
+    const newest = (rows,key)=>rows.slice().sort((a,b)=>(Date.parse(b[key])||0)-(Date.parse(a[key])||0));
+    return {startDay,newPending:newest(newPending,"createdAt"),otherPending:newest(otherPending,"createdAt"),
+      approved:newest(approved,"reviewedAt"),dismissedCount};
+  }
+
   // Coverage is about recorded dated reports, not real-time mailbox coverage.
   // Only explicitly funded/active private positions in the two target entities.
   function buildBvPortfolioCoverage(records, now = new Date()) {
@@ -300,9 +332,12 @@
       summary:clean(formatAiUpdateProposalSummary(item),360) || "No summary recorded"
     });
     const group = (items,limit) => ({count:items.length,items:items.slice(0,limit).map(proposalRow),omitted:Math.max(0,items.length-limit)});
+    const activity = brief ? buildBvRecentProposalActivity(proposals,now) : null;
     const proposalSummary = brief ? {
       newPending:group(brief.newPending,6),backlog:group(brief.backlog,4),
-      approved:group(brief.approved,6),dismissed:brief.dismissedCount
+      approved:group(brief.approved,6),dismissed:brief.dismissedCount,
+      reportingWindow:activity ? {startDay:activity.startDay,newPending:group(activity.newPending,6),
+        otherPending:group(activity.otherPending,4),approved:group(activity.approved,6),dismissed:activity.dismissedCount} : null
     } : null;
     const coverageSummary = coverage?.day === day && Array.isArray(coverage.rows) ? {
       count:coverage.rows.length,recent:coverage.recent,older:coverage.older,missing:coverage.missing,
@@ -349,12 +384,16 @@
     const p=brief.proposalSummary;
     if(!p) lines.push("Proposal queue unavailable.");
     else {
-      for(const [title,group] of [["Newly staged today (pending)",p.newPending],["Earlier pending proposals",p.backlog],["Approved today (recorded decisions)",p.approved]]) {
+      const window=p.reportingWindow;
+      if(window) lines.push("Reporting window: since "+window.startDay+" at 7 AM Central through this snapshot. Recent activity can overlap when a briefing is generated after 7 AM.");
+      const groups=window ? [["Newly staged in the reporting window (pending)",window.newPending],["Other pending proposals (older or unconfirmed date)",window.otherPending],["Approved in the reporting window (recorded decisions)",window.approved]] :
+        [["Newly staged today (pending)",p.newPending],["Earlier pending proposals",p.backlog],["Approved today (recorded decisions)",p.approved]];
+      for(const [title,group] of groups) {
         lines.push(title+" ("+group.count+")");
         for(const item of group.items) lines.push("- "+item.company+" / "+item.entity+" | "+item.type+" | Source "+(item.sourceDate||"date unknown")+" | "+item.subject+" — "+item.summary);
         if(group.omitted) lines.push("+"+group.omitted+" more in the full inbox/history.");
       }
-      lines.push(p.dismissed+" dismissed today.");
+      lines.push(window ? window.dismissed+" dismissed in the reporting window." : p.dismissed+" dismissed today.");
     }
     lines.push("", "RECORDED PRIVATE PORTFOLIO COVERAGE");
     const c=brief.coverageSummary;
@@ -658,6 +697,7 @@
     selectAiUpdateInboxProposals,
     buildBvIntelligenceStatus,
     buildBvDailyBrief,
+    buildBvRecentProposalActivity,
     buildBvPortfolioCoverage,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
