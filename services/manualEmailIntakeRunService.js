@@ -10,7 +10,7 @@ function summary(value = {}) {
   return result;
 }
 
-function createManualEmailIntakeRunService({ read, write, runCheck, now = () => new Date().toISOString(), makeId = () => crypto.randomUUID(), onError = () => {} }) {
+function createManualEmailIntakeRunService({ read, write, runCheck, now = () => new Date().toISOString(), makeId = () => crypto.randomUUID(), onError = () => {}, acquireIntake = () => () => {} }) {
   const records = new Map();
   const details = new Map();
   let active = null;
@@ -43,11 +43,14 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
       if (active.owner === owner && activeRequest === recoveryGraphMessageId) return get(user);
       throw Object.assign(new Error("Another manual email intake is already running."), { statusCode: 409 });
     }
+    const releaseIntake = acquireIntake();
+    if (!releaseIntake) throw Object.assign(new Error("Another investment email intake is running. Try again after it completes."), { statusCode: 409 });
     const prior = records.get(owner);
     const record = { id: makeId(), owner, kind: recoveryGraphMessageId ? "recovery" : "inbox-check", status: "running", phase: "scanning", startedAt: now(), updatedAt: now(), progress: summary() };
     records.set(owner, record);
     try { persist(); } catch (error) {
       if (prior) records.set(owner, prior); else records.delete(owner);
+      releaseIntake();
       throw error;
     }
     details.delete(owner);
@@ -75,6 +78,7 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
         record.finishedAt = record.updatedAt = now();
         active = null;
         activeRequest = "";
+        releaseIntake();
         safePersist();
       }
     });
