@@ -1,0 +1,70 @@
+const {reportCalendarDate}=require("../public/aiUpdateSafety");
+const clockFormatter=new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+
+function centralClock(date) {
+  const parts=Object.fromEntries(clockFormatter.formatToParts(date).map(p=>[p.type,p.value]));
+  return Number(parts.hour)*60+Number(parts.minute);
+}
+function parseTime(value) {
+  if (typeof value!=="string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return null;
+  const [hour,minute]=value.split(":").map(Number);
+  // No window crossing midnight: the reservation is scoped to a Central calendar day.
+  const minutes=hour*60+minute;
+  return minutes<=1425 ? minutes : null;
+}
+function createBvBriefSchedule({config,delivery,now=()=>new Date(),onOutcome=()=>{}}) {
+  let busy=false;
+  let lastOutcome=null;
+  let finishedDay="";
+  function current() {
+    const c=config();
+    const time=parseTime(c.time);
+    const recipient=String(c.recipient||"").trim().toLowerCase();
+    const approved=String(c.approvedRecipient||"").trim().toLowerCase();
+    const user=c.user;
+    const configured=Boolean(time!==null && recipient && recipient===approved && user?.email===recipient && user.role==="master-editor" && c.pilotEnabled===true && c.mailConfigured===true);
+    return {enabled:c.enabled===true,configured,time:time===null?"":c.time,minutes:time,user,recipient};
+  }
+  function status() {
+    const c=current();
+    return {enabled:c.enabled,configured:c.configured,time:c.time,timezone:"America/Chicago",windowMinutes:15,lastOutcome};
+  }
+  async function tick() {
+    if (busy) return "busy";
+    const c=current();
+    if (!c.enabled || !c.configured) return "disabled";
+    const date=now();
+    const day=reportCalendarDate(date.toISOString());
+    const minute=centralClock(date);
+    if (!day || minute<c.minutes || minute>=c.minutes+15 || day===finishedDay) return "outside-window";
+    busy=true;
+    const record=(outcome)=>{
+      lastOutcome={day,outcome,at:now().toISOString()};
+      onOutcome(outcome);
+      return outcome;
+    };
+    try {
+      const preview=delivery.preview(c.user);
+      if (preview.day!==day || preview.recipient!==c.recipient) return record("preview-unavailable");
+      if (!preview.available) {
+        if (["accepted","reserved-or-uncertain"].includes(preview.deliveryStatus)) {
+          finishedDay=day;
+          return record(preview.deliveryStatus==="accepted"?"already-accepted":"reserved-or-uncertain");
+        }
+        return record("preview-unavailable");
+      }
+      // This path is only available under the separately approved scheduling
+      // configuration. It uses the same exact-content and once-daily guards.
+      await delivery.deliver(c.user,preview.fingerprint);
+      finishedDay=day;
+      return record("accepted");
+    } catch {
+      // No automatic retry after an ambiguous provider call: the durable
+      // reservation blocks it even across a process restart. Preflight failure
+      // can be checked again inside the window without sending blindly.
+      return record("check-status");
+    } finally { busy=false; }
+  }
+  return {status,tick};
+}
+module.exports={createBvBriefSchedule,parseTime};
