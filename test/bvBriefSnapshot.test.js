@@ -21,13 +21,15 @@ test("authenticated server brief uses saved records only, respects role and filt
   process.env.TEAM_USERS="editor@example.test:test-pass:editor,master@example.test:test-pass:master-editor,viewer@example.test:test-pass:dashboard-viewer";
   process.env.AI_EMAIL_INTAKE_ENABLED="false";
   process.env.AI_EMAIL_AUTO_MONITOR_ENABLED="false";
+  process.env.AI_EMAIL_ALLOWED_SENDERS="approved@example.test,unrelated@example.test";
+  process.env.AI_EMAIL_ALLOWED_DOMAINS="";
   process.env.BV_BRIEF_DELIVERY_ENABLED="false";
   process.env.BV_BRIEF_SCHEDULE_ENABLED="false";
   process.env.BV_BRIEF_DELIVERY_RECIPIENT="master@example.test";
   const createdAt=new Date().toISOString();
   const inv=(id,company,entity,assetType="Private Investment",status="Approved")=>({id,company,entity,assetType,status,createdAt,reportUpdates:[]});
-  const investments=[inv("visible","Visible Company","Beaman Ventures"),inv("hidden","Restricted IRA","Lee Beaman IRA"),inv("public","Restricted public stock","Lee Beaman","Public Stock"),
-    {...inv("lee","Lee Company","Lee Beaman","Fund","funded"),reportUpdates:[{date:"2026-01-01",title:"Report"}]}];
+  const investments=[{...inv("visible","Visible Company","Beaman Ventures"),contactEmail:"Approved@Example.test"},inv("hidden","Restricted IRA","Lee Beaman IRA"),inv("public","Restricted public stock","Lee Beaman","Public Stock"),
+    {...inv("lee","Lee Company","Lee Beaman","Fund","funded"),contactEmail:"candidate@example.test",reportUpdates:[{date:"2026-01-01",title:"Report"}]}];
   const tasks=[{id:"task",company:"Visible Company",entity:"Beaman Ventures",title:"Request quarterly report",status:"Open",dueDate:"2000-01-01",createdAt},
     {id:"hidden-task",company:"Visible Company",entity:"Beaman Ventures",sourceInvestmentId:"hidden",title:"Restricted task",status:"Open",dueDate:"2000-01-01",createdAt}];
   const proposals=[{id:"visible-p",investmentId:"visible",status:"pending",subject:"Visible proposal",summary:"Review proposed update",createdAt,sourceDate:"2026-01-01"},
@@ -69,6 +71,17 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.doesNotMatch(JSON.stringify(body),/Restricted IRA|Restricted public|Restricted task|Hidden details/);
   assert.match(body.text,/no reminder synchronization, email check, or delivery was triggered/);
   const master=await login("master@example.test");
+  const senderAudit=base+"/api/bv-intelligence/sender-coverage";
+  assert.equal((await fetch(senderAudit)).status,401);
+  for(const cookie of [viewer,editor]) assert.equal((await fetch(senderAudit,{headers:{cookie}})).status,403);
+  const senderResponse=await fetch(senderAudit,{headers:{cookie:master}});
+  assert.equal(senderResponse.status,200);
+  assert.match(senderResponse.headers.get("cache-control"),/private, no-store/);
+  const senderCoverage=await senderResponse.json();
+  assert.equal(senderCoverage.total,2);
+  assert.equal(senderCoverage.counts["approved-contact"],1);
+  assert.equal(senderCoverage.counts["not-approved"],1);
+  assert.doesNotMatch(JSON.stringify(senderCoverage),/Restricted IRA|Restricted public|unrelated@example.test/);
   const delivery=base+"/api/bv-intelligence/delivery";
   assert.equal((await fetch(delivery)).status,401);
   assert.equal((await fetch(delivery,{headers:{cookie:editor}})).status,403);
@@ -99,6 +112,11 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.equal(failed.status,503);
   assert.equal((await failed.json()).brief,undefined);
   assert.equal(fs.readFileSync(path.join(dir,"tasks.json"),"utf8"),"{ invalid");
+  fs.writeFileSync(path.join(dir,"investments.json"),"{ invalid");
+  const badAudit=await fetch(senderAudit,{headers:{cookie:master}});
+  assert.equal(badAudit.status,503);
+  assert.equal((await badAudit.json()).rows,undefined);
+  assert.equal(fs.readFileSync(path.join(dir,"investments.json"),"utf8"),"{ invalid");
 });
 
 test("automatic briefing distinguishes current, stale, failed and incomplete mailbox checkpoints",()=>{
