@@ -1,6 +1,6 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {createAiEmailIntakeService,historicalAttentionForSubject,forwardedReviewPolicy}=require("../services/aiEmailIntakeService");
+const {createAiEmailIntakeService,historicalAttentionForSubject,forwardedReviewPolicy,resolveForwardedPortfolioMatch}=require("../services/aiEmailIntakeService");
 const {createHistoricalSelectionStore}=require("../services/historicalSelectionStore");
 const now=new Date("2026-12-16T06:00:00Z");
 const master={email:"master@example.test",role:"master-editor"};
@@ -81,7 +81,7 @@ test("Explicit forward policy retains funding notices as review only and bounds 
   assert.equal(forwardedReviewPolicy(html,{historical:true}).mode,"existing-only");
 });
 test("Selected historical forward cannot create a new-deal proposal; funding never reaches analysis",async()=>{
-  for(const [messageSubject,expectedAnalyses] of [[forwarded.subject,1],["Fwd: Capital call due 18-Dec-2026",0]]) {
+  for(const [messageSubject,expectedAnalyses] of [[forwarded.subject,0],["Fwd: Capital call due 18-Dec-2026",0]]) {
     const preserved=entry("source",messageSubject);
     const source={...preserved,...forwarded,subject:messageSubject,id:"source",attachments:[],pdfAttachments:[]};
     const forbidden=()=>{throw Error("Unexpected proposal or attachment write");};
@@ -99,5 +99,74 @@ test("Selected historical forward cannot create a new-deal proposal; funding nev
     });
     const result=await service.recoverHistoricalSource({user:master,candidate:{...preserved,eligibilityStatus:"previously-skipped"},now});
     assert.equal(result.status,"skipped");assert.equal(result.proposalsCreated,0);assert.equal(analyzed,expectedAnalyses);assert.equal(upserted,1);
+  }
+});
+
+const issuerReport={...forwarded,body:forwarded.body.replace("The company reports","To the Shareholders of Example Holdings, Inc.:\nThe company reports")};
+const company={id:"holding",company:"Legacy Science (formerly Old Corporation)",entity:"Owner",contactEmail:"ceo@example.test",investmentAliases:[],
+  reportUpdates:[{date:"2026-05-01",originalNotes:"To Shareholders of Example Holdings, Inc.:\nEarlier original report."}]};
+const reportPolicy=forwardedReviewPolicy(issuerReport,{historical:true});
+const matchSource={sourceText:reportPolicy.evidence,subject:issuerReport.subject,sender,sourceDate:"2026-12-12T12:00:00Z"};
+test("Unique prior source issuer plus exact contact domain is a transient alias, not a saved identity change",()=>{
+  assert.equal(reportPolicy.quotedDomain,"example.test");
+  assert.equal(reportPolicy.issuer,"Example Holdings, Inc.");
+  const original=JSON.stringify(company);
+  const matched=resolveForwardedPortfolioMatch({forward:reportPolicy,source:matchSource,investments:[company]});
+  assert.equal(matched.investmentId,company.id);assert.equal(matched.corroborated,true);
+  assert.deepEqual(matched.investments[0].investmentAliases,["Example Holdings, Inc."]);
+  assert.match(matched.reason,/Quoted sender and report claims remain unverified/);
+  assert.equal(JSON.stringify(company),original);
+  const html={...issuerReport,bodyContentType:"html",body:issuerReport.body.split("\n").map(line=>"<p>"+line.replace(/</g,"&lt;").replace(/>/g,"&gt;")+"</p>").join("")};
+  assert.equal(forwardedReviewPolicy(html,{historical:true}).quotedDomain,"example.test");
+  for(const options of [
+    {investments:[{...company,contactEmail:"ceo@sub.example.test"}]},
+    {investments:[{...company,reportUpdates:[{date:"2026-05-01",aiSummary:company.reportUpdates[0].originalNotes}]}]},
+    {investments:[{...company,reportUpdates:[{date:"2027-01-01",originalNotes:company.reportUpdates[0].originalNotes}]}]},
+    {investments:[company],houseDomains:["example.test"]},
+    {investments:[company],restrictedInvestments:[{...company,id:"hidden"}]},
+    {investments:[company,{id:"competitor",company:"Example Holdings, Inc."}]},
+    {investments:[],restrictedInvestments:[company]},
+    {investments:[company],forward:{...reportPolicy,quotedDomain:"other.test"}},
+    {investments:[company],forward:{...reportPolicy,issuer:"Another Holdings, Inc."}},
+  ]) assert.equal(resolveForwardedPortfolioMatch({forward:reportPolicy,source:matchSource,...options}),null);
+});
+test("Historical issuer recovery stages only a unique pending existing update; conflicts fail closed",async()=>{
+  for(const mode of ["match","wrong-id","stale","not-visible","unapproved"]) {
+    let rows=[structuredClone(company)], reads=0, analyzed=0, staged=0, stateWrites=0;
+    const preserved=entry("selected",issuerReport.subject);
+    const message={...preserved,...issuerReport,subject:issuerReport.subject,id:"selected",attachments:[],pdfAttachments:[]};
+    const forbidden=()=>{throw Error("Unexpected new deal, direct proposal or attachment write");};
+    const service=createAiEmailIntakeService({
+      graphMailService:{isConfigured:()=>true,fetchIntakeMessageById:async(id,{selectMessage})=>{
+        reads++;const actual=mode==="unapproved"?{...message,sender:"unapproved@example.test"}:message;
+        if(!selectMessage(actual))throw Object.assign(Error("Not eligible"),{statusCode:403});return actual;
+      }},
+      stateService:{findByMessage:()=>preserved,messageDedupeKey:m=>m.internetMessageId,upsertEntry:()=>{stateWrites++;}},
+      allowedSenders:sender,allowedDomains:"example.test",hasAnySourceProposal:()=>false,sourceProposalSnapshot:()=>[],
+      readInvestments:()=>rows,filterInvestmentsForUser:x=>mode==="not-visible"?[]:x,
+      saveUpload:forbidden,saveAiUpdateProposal:forbidden,analyzePotentialNewDeals:forbidden,
+      finalizeAnalysisForResponse:x=>x,enforceProposalSafetyInvariant:(p,investment)=>{assert.equal(investment.id,company.id);return p;},
+      analyzeInvestmentUpdate:async({source,investments})=>{
+        analyzed++;assert.equal(source.sender,sender);assert.equal(investments[0].investmentAliases[0],"Example Holdings, Inc.");assert.equal(source.originalTextIsExcerpt,true);
+        assert.doesNotMatch(source.sourceText,/Old unrelated|Please review/);
+        if(mode==="stale")rows=[{...company,contactEmail:"changed@other.test"}];
+        const id=mode==="wrong-id"?"wrong":company.id;
+        return {source,analysis:{investmentMatch:{investmentId:id,confidence:96,reason:"Exact alias"},deterministicEvidence:{investmentId:id,types:["sourceBody"]},materialDevelopments:[{summary:"Research milestone"}],warnings:[],whatChanged:["Research milestone"]}};
+      },
+      reconcilePendingSourceOpportunities:({canonicalEntries,expectedSnapshot})=>{
+        assert.deepEqual(expectedSnapshot,[]);assert.equal(canonicalEntries.length,1);
+        const p=canonicalEntries[0];assert.equal(p.status,"pending");assert.equal(p.proposalType,"investment-update");assert.equal(p.investmentId,company.id);
+        assert.match(p.matchReason,/prior original shareholder report/);assert.match(p.extractedData.warnings.join(" "),/require human verification/);
+        staged++;return {proposals:[{...p,id:"pending"}],supersededProposals:[]};
+      }
+    });
+    let run=()=>service.recoverHistoricalSource({user:master,candidate:{...preserved,eligibilityStatus:"previously-skipped"},now});
+    if(mode==="stale"||mode==="unapproved") {
+      await assert.rejects(run());assert.equal(stateWrites,0);
+    } else {
+      const actual=await run();assert.equal(actual.status,mode==="match"?"processed":"skipped");assert.equal(stateWrites,1);
+    }
+    assert.equal(reads,1);assert.equal(staged,mode==="match"?1:0);assert.equal(analyzed,["match","wrong-id","stale"].includes(mode)?1:0);
+    assert.deepEqual(company.investmentAliases,[]);
   }
 });
