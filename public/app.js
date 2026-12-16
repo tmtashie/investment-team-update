@@ -7945,7 +7945,26 @@ addListener(bvDeliveryPreviewButton,"click",async()=>{
       "monitor-stale-or-unconfirmed":"Automatic delivery will wait: the mailbox checkpoint is stale or unconfirmed."
     };
     const readinessText=readinessLabels[schedule?.monitorReadiness] || "";
-    const statusText=[bvDeliveryStatusText(preview.deliveryStatus),scheduleText,readinessText].filter(Boolean).join(" ");
+    const outcomeLabels={
+      accepted:"email provider accepted the scheduled briefing",
+      "already-accepted":"delivery was already accepted",
+      "reserved-or-uncertain":"delivery is reserved or uncertain — check your mailbox",
+      "preview-unavailable":"briefing preview was unavailable",
+      "monitor-not-ready":"automatic delivery waited for mailbox monitoring",
+      "check-status":"scheduler could not confirm delivery — check status"
+    };
+    const last=schedule?.lastOutcome;
+    const outcomeText=last && outcomeLabels[last.outcome] ? "Last recorded scheduled check ("+last.day+"): "+outcomeLabels[last.outcome]+"." : "";
+    const historicalReasons={
+      "monitor-unavailable":"monitoring unavailable",
+      "monitor-running":"monitoring still running",
+      "monitor-failed-or-unconfirmed":"failed or unconfirmed mailbox check",
+      "monitor-backlog":"mailbox backlog",
+      "monitor-stale-or-unconfirmed":"stale or unconfirmed checkpoint"
+    };
+    const lastReason=last?.outcome==="monitor-not-ready" && historicalReasons[last.monitorReadiness] ?
+      "Reason at that check: "+historicalReasons[last.monitorReadiness]+"." : "";
+    const statusText=[bvDeliveryStatusText(preview.deliveryStatus),scheduleText,readinessText,outcomeText,lastReason].filter(Boolean).join(" ");
     if (!preview.enabled || !preview.configured) {
       bvDeliveryMessage.textContent="Delivery pilot disabled or not configured for this account. "+statusText;
       return;
