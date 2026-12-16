@@ -352,8 +352,8 @@ function historicalReportPassages(text) {
   return evidence;
 }
 
-// This is a non-persisting, bounded recovery preview only. It deliberately
-// excludes financing, authorization, valuation writes and every staging path.
+// Non-persisting, bounded recovery preview. Used by inspection, and
+// revalidated independently by the explicit staging and approval paths.
 function historicalRecoveryPreview({message,match,readReportProposals}) {
   const blocked=reason=>({status:"blocked",reason});
   if(!match?.row||!match.document)return blocked("Only a uniquely matched quarterly report PDF is supported by this read-only recovery preview.");
@@ -1106,6 +1106,12 @@ function createAiEmailIntakeService({
           results.push({ ...base, status: "skipped", reason: "Sender is outside the configured intake allowlist." });
           continue;
         }
+        // A controlled historical report may have been persisted before its
+        // intake-state checkpoint. Never reprocess that exact source.
+        if(typeof readReportProposals==="function"&&readReportProposals().some(p=>String(p.opportunityId||"").startsWith("historical-report-")&&
+          ((message.id&&p.extractedData?.source?.graphMessageId===message.id)||(message.internetMessageId&&p.extractedData?.source?.internetMessageId===message.internetMessageId)))){
+          results.push({...base,status:"skipped",reason:"Controlled historical report already exists; no automatic reanalysis."});continue;
+        }
         const reservation = typeof stateService.claimMessage === "function"
           ? stateService.claimMessage(message)
           : { claimed: !stateService.findByMessage(message), entry: stateService.findByMessage(message) };
@@ -1427,6 +1433,9 @@ function createAiEmailIntakeService({
     };
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
     if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
+    if(historicalAttentionForSubject(message.subject)?.kind==="portfolio-report"&&
+      (historicalQuarterLabels(message.subject).length||(message.pdfAttachments||[]).length||message.hasAttachments))
+      throw reject("Quarterly or attached historical reports require the controlled source preview, not general analysis.");
     const sourceMessageKey=stateService.messageDedupeKey(message);
     const expectedSnapshot=sourceProposalSnapshot(sourceMessageKey);
     if (expectedSnapshot.length) throw reject("Prior source proposals prevent recovery.");
@@ -1471,6 +1480,15 @@ function createAiEmailIntakeService({
   // New, failed/stale and previously skipped sources can be inspected without
   // reserving a source, invoking AI, saving an attachment, or staging a proposal.
   async function inspectHistoricalSource({user,candidate,now=new Date(),attachmentSelection=null}={}) {
+    return inspectHistoricalSourceInternal({user,candidate,now,attachmentSelection});
+  }
+  async function stageHistoricalReportPreview({user,candidate,previewFingerprint,confirm,now=new Date()}={}) {
+    if(user?.role!=="master-editor")throw Object.assign(Error("Master Editor access is required."),{statusCode:403});
+    if(confirm!==true||typeof previewFingerprint!=="string"||!/^[a-f0-9]{64}$/.test(previewFingerprint))
+      throw Object.assign(Error("Explicit confirmation of the exact report preview is required."),{statusCode:400});
+    return inspectHistoricalSourceInternal({user,candidate,now,stageFingerprint:previewFingerprint});
+  }
+  async function inspectHistoricalSourceInternal({user,candidate,now=new Date(),attachmentSelection=null,stageFingerprint=null}={}) {
     const reject=(message,statusCode=409)=>Object.assign(new Error(message),{statusCode});
     if(user?.role!=="master-editor")throw reject("Master Editor access is required.",403);
     if(attachmentSelection!==null && (!attachmentSelection || typeof attachmentSelection!=="object" || Array.isArray(attachmentSelection) ||
@@ -1527,6 +1545,7 @@ function createAiEmailIntakeService({
     const result=formatSourceInspection({message,bodyText,prepared,current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
     // Use the same non-persisting investment snapshot as normal intake. A
     // denied/failed lookup must not prevent the selected document review.
+    let recoveryContext=null;
     if(result.attention?.kind==="portfolio-report"){
       try{
         if(typeof readInvestments!=="function" || typeof filterInvestmentsForUser!=="function")throw Error("Snapshot unavailable");
@@ -1537,12 +1556,62 @@ function createAiEmailIntakeService({
         result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch:value=>{match=value;}});
         if(result.investmentIdentity.status==="candidate"){
           result.recoveryPreview=historicalRecoveryPreview({message,match,readReportProposals});
+          const preview=result.recoveryPreview;
+          if(preview.status==="preview-only"){
+            const attachments=(message.pdfAttachments||[]).filter(a=>(a.id||a.name)===match.document.id && a.name===match.document.name);
+            if(attachments.length===1&&attachments[0].contentBytes&&attachmentHash(attachments[0].contentBytes)){
+              const pdfHash=pdfExcerptFingerprint(attachments[0],match.document.text);
+              const previewFingerprint=crypto.createHash("sha256").update(JSON.stringify([
+                user.email,id,message.internetMessageId,message.sender,message.receivedDateTime,message.subject,
+                fingerprint,match.row.id,match.row.company,match.row.entity,match.row.reportUpdates,pdfHash,preview
+              ])).digest("hex");
+              preview.previewFingerprint=previewFingerprint;
+              recoveryContext={match,preview,pdfHash};
+            }
+          }
         }
       }catch{
         result.investmentIdentity={status:"unresolved",reason:"Saved holdings could not be checked. Review the source manually."};
       }
     }
     if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
+    if(stageFingerprint!==null){
+      if(!recoveryContext||recoveryContext.preview.previewFingerprint!==stageFingerprint)throw reject("The exact reviewed source, holding, or report history changed. Run a fresh preview.");
+      if(typeof sourceProposalSnapshot!=="function"||typeof reconcilePendingSourceOpportunities!=="function")throw reject("Controlled recovery is not configured.",400);
+      const {match,preview}=recoveryContext;
+      const sourceMessageKey=stateService.messageDedupeKey(message);
+      if(!sourceMessageKey||sourceProposalSnapshot(sourceMessageKey).length||!matches(message))throw reject("Prior source proposals prevent recovery.");
+      const analyzedAt=now.toISOString();
+      const opportunityId="historical-report-"+crypto.createHash("sha256").update(JSON.stringify([match.row.id,preview.period,recoveryContext.pdfHash])).digest("hex").slice(0,24);
+      // Deliberately no analysis model, interpreted financial values, task,
+      // uploads, payment instructions or portfolio writes. Source excerpts are
+      // unverified and stored separately from structured facts.
+      const proposal={
+        proposalType:"investment-update",investmentId:match.row.id,entityId:match.row.entity,
+        sourceType:"Historical quarterly PDF",sourceIdentifier:["Microsoft 365",message.sender,message.subject,preview.filename].join(" | "),
+        sourceDate:message.receivedDateTime,sender:message.sender,subject:message.subject,
+        opportunityName:match.row.company+" "+preview.period+" investor report",opportunityId,
+        sourceMessageKey,sourceMessageKeys:[sourceMessageKey],confidenceScore:0,
+        matchReason:"Unique existing investment title, investor and quarterly PDF match; original issuer and source claims are not independently verified.",
+        summary:"Historical "+preview.period+" report — source passages only. No verified metrics or proposed financial record changes.",
+        extractedData:{facts:[],materialDevelopments:[],unverifiedClaims:[],candidates:[],warnings:["Review the original PDF, investor and reporting period; extracted text may omit tables or figures. No financial changes are proposed."],unresolved:[],
+          historicalReport:{company:preview.company,entity:preview.entity,period:preview.period,passages:preview.passages,previewFingerprint:stageFingerprint},
+          source:{filename:preview.filename,graphMessageId:message.id,internetMessageId:message.internetMessageId,
+            originalText:match.document.text,originalTextIsExcerpt:false,senderName:cleanString(message.senderName,320),sentDateTime:cleanString(message.sentDateTime,80)},
+          analyzedAt},
+        proposedChanges:[],documents:[],status:"pending"
+      };
+      const reconciled=reconcilePendingSourceOpportunities({sourceMessageKey,canonicalEntries:[proposal],expectedSnapshot:[],reviewer:user.email,reconciledAt:analyzedAt});
+      const pending=reconciled.proposals[0];
+      if(reconciled.proposals.length!==1||pending.status!=="pending"||pending.investmentId!==match.row.id||!pending.id)throw reject("Review the inbox before retrying; staging returned an unexpected result.",502);
+      let stateRecorded=true;
+      try{
+        stateService.upsertEntry({graphMessageId:message.id,internetMessageId:message.internetMessageId,conversationId:message.conversationId,mailbox:message.mailbox,folderId:message.folderId,
+          subject:message.subject,sender:message.sender,receivedDateTime:message.receivedDateTime,processedAt:analyzedAt,proposalIds:[pending.id],status:"processed",error:"",
+          dispositionReason:"One explicitly reviewed historical report staged as unverified source passages."});
+      }catch{stateRecorded=false;}
+      return {status:"pending",proposalsCreated:1,proposalId:pending.id,company:preview.company,entity:preview.entity,period:preview.period,stateRecorded};
+    }
     return result;
   }
 
@@ -1682,6 +1751,7 @@ function createAiEmailIntakeService({
     const expectedSnapshot = sourceProposalSnapshot(sourceMessageKey);
     if (recoverSkipped && expectedSnapshot.length) throw Object.assign(new Error("Prior source proposals prevent recovery."), { statusCode: 409 });
     const forward=forwardedReviewPolicy(message,{historical:true});
+    if(expectedSnapshot.some(row=>String(row.opportunityId||"").startsWith("historical-report-")))throw Object.assign(Error("Controlled historical reports cannot be reanalyzed."),{statusCode:409});
     const previousForward=expectedSnapshot.some(row=>String(row.opportunityId||"").startsWith("forwarded-report-"));
     const constrainedForward=previousForward||forward.mode!=="normal";
     let priorForward=null,initialMatch=null;
@@ -1793,6 +1863,7 @@ function createAiEmailIntakeService({
     listHistoricalAttention,
     recoverHistoricalSource,
     inspectHistoricalSource,
+    stageHistoricalReportPreview,
     inspectSkippedSource,
     reanalyzeMessage
   };

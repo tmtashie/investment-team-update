@@ -11,7 +11,7 @@ const { createAiUpdateProposalService } = require("./services/aiUpdateProposalSe
 const {
   applyApprovedAiUpdateProposalToInvestment
 } = require("./services/aiUpdateProposalApplyService");
-const { createAiEmailIntakeService, normalizeSenderList } = require("./services/aiEmailIntakeService");
+const { createAiEmailIntakeService, normalizeSenderList, historicalRecoveryPreview } = require("./services/aiEmailIntakeService");
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot, readSnapshotRows, buildBvPortfolioRecords, buildBvSenderCoverage } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
@@ -1554,13 +1554,15 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   sourceProposalSnapshot,
   hasAnySourceProposal: (entry) => {
     const key = aiEmailIntakeStateService.messageDedupeKey(entry);
-    return readAiUpdateProposals().some(p => p.sourceMessageKey === key || (p.sourceMessageKeys || []).includes(key) ||
+    // Historical source review must not run a migration or silently treat a
+    // damaged proposal file as empty.
+    return readSnapshotRows(AI_UPDATE_PROPOSALS_FILE).some(p => p.sourceMessageKey === key || (p.sourceMessageKeys || []).includes(key) ||
       p.extractedData?.source?.graphMessageId === entry.graphMessageId ||
       p.extractedData?.source?.internetMessageId === entry.internetMessageId);
   },
   reconcilePendingSourceOpportunities,
   readInvestments: readInvestmentSnapshot,
-  readReportProposals: readAiUpdateProposals,
+  readReportProposals: () => readSnapshotRows(AI_UPDATE_PROPOSALS_FILE),
   filterInvestmentsForUser,
   groupIntakePositions,
   entities: INVESTMENT_ENTITIES,
@@ -5458,6 +5460,33 @@ const server = http.createServer(async (request, response) => {
     }catch(error){sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Preserved source review unavailable."},headers);}
     return;
   }
+  // Separate explicit confirmation; the inspection route above never writes.
+  if(request.method==="POST"&&url.pathname==="/api/bv-intelligence/historical-stage-report"){
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user){sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if(user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor"){sendJson(response,403,{error:"Current individual Master Editor access is required."},headers);return;}
+    if(!AI_EMAIL_INTAKE_ENABLED){sendJson(response,400,{error:"Microsoft 365 intake is disabled."},headers);return;}
+    try{
+      const payload=await parseRequestBody(request);
+      if(!payload||typeof payload!=="object"||Array.isArray(payload)||Object.keys(payload).length!==4||
+        !["preview","attention"].includes(payload.source)||payload.confirm!==true||
+        typeof payload.inspectionToken!=="string"||!/^[a-f0-9]{64}$/.test(payload.inspectionToken)||
+        typeof payload.previewFingerprint!=="string"||!/^[a-f0-9]{64}$/.test(payload.previewFingerprint)){
+        sendJson(response,400,{error:"Confirm the exact historical report preview."},headers);return;
+      }
+      const selection=payload.source==="attention"?historicalAttentionSelections:historicalSelections;
+      const result=await intakeCoordinator.run(()=>{
+        const candidate=selection.resolve(user,payload.inspectionToken);
+        if(payload.source==="attention"&&candidate.eligibilityStatus!=="previously-skipped")throw Object.assign(Error("Source selection changed."),{statusCode:409});
+        return aiEmailIntakeService.stageHistoricalReportPreview({user,candidate,previewFingerprint:payload.previewFingerprint,confirm:payload.confirm});
+      });
+      selection.consume(user,payload.inspectionToken);
+      sendJson(response,201,result,headers);
+    }catch(error){sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Controlled staging unavailable. Check the pending inbox and run a fresh preview before retrying."},headers);}
+    return;
+  }
+
   if (request.method==="POST" && url.pathname==="/api/bv-intelligence/historical-inspect") {
     const headers={"Cache-Control":"private, no-store"};
     const user=getSessionUser(request);
@@ -5540,6 +5569,9 @@ const server = http.createServer(async (request, response) => {
           (existing.proposalType === "investment-update" && !existing.sourceMessageKey)) {
         sendJson(response, 404, { error: "Email intake proposal not found." });
         return;
+      }
+      if (String(existing.opportunityId||"").startsWith("historical-report-")){
+        sendJson(response,409,{error:"Controlled historical reports cannot be reanalyzed."});return;
       }
       if (existing.status !== "pending") {
         sendJson(response, 409, { error: "Only a pending source proposal can be reanalyzed." });
@@ -5809,6 +5841,9 @@ const server = http.createServer(async (request, response) => {
       const payload = await parseRequestBody(request);
       const investments = readInvestmentSnapshot();
       const normalizedProposal = normalizeAiUpdateProposal(payload || {});
+      if(String(normalizedProposal.opportunityId||"").startsWith("historical-report-")||normalizedProposal.extractedData?.historicalReport){
+        sendJson(response,400,{error:"Historical report proposals must originate from the controlled preview."});return;
+      }
       const matchedInvestment = investments.find((investment) => investment.id === normalizedProposal.investmentId) || null;
       const proposal = enforceProposalSafetyInvariant(normalizedProposal, matchedInvestment);
       if (!canReviewAiUpdateProposal(user, proposal, investments)) {
@@ -5977,7 +6012,23 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
+    if(String(existing.opportunityId||"").startsWith("historical-report-")&&
+      (user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor")){
+      sendJson(response,403,{error:"Current individual Master Editor access is required to archive a historical report."});return;
+    }
     try {
+      if(String(existing.opportunityId||"").startsWith("historical-report-")){
+        const row=investments.find(item=>item.id===existing.investmentId);
+        // Retry after a previously persisted report is idempotent. Otherwise
+        // re-screen the current report/proposal history before archival approval.
+        if(!row?.reportUpdates?.some(report=>report.aiProposalId===existing.id)){
+          const source=existing.extractedData?.source||{};
+          const preview=historicalRecoveryPreview({message:{subject:existing.subject,receivedDateTime:existing.sourceDate},
+            match:{row,document:{name:source.filename,text:source.originalText}},
+            readReportProposals:()=>readSnapshotRows(AI_UPDATE_PROPOSALS_FILE).filter(item=>item.id!==existing.id)});
+          if(preview.status!=="preview-only"){sendJson(response,409,{error:"A duplicate or changed historical report requires manual review."});return;}
+        }
+      }
       const result = approveAiUpdateProposal(proposalId, user.email);
       sendJson(response, 200, {
         proposal: serializeAiUpdateProposal(result.proposal, investments),

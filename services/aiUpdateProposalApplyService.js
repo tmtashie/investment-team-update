@@ -1,6 +1,8 @@
 const { formatReportDateTime, formatReportedMetricValue, reportCalendarDate, reportSourceUrl } = require("../public/aiUpdateSafety");
 const { appendCalculatedRunway, buildInvestorReportMetrics, expectedMoicFromMetrics, uniqueCurrentMetric } = require("./investorReportMetrics");
 
+const { historicalRecoveryPreview } = require("./aiEmailIntakeService");
+
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
 }
@@ -149,6 +151,33 @@ function buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, appro
   };
 }
 
+// A separately approved historical report is a source archive, not a
+// verified operating metric or authorization to change financial records.
+function buildApprovedHistoricalReport(proposal, investment, priorReports, approver, approvedAt) {
+  const data=proposal.extractedData||{}, report=data.historicalReport, source=data.source||{};
+  if(!report||proposal.proposalType!=="investment-update"||proposal.investmentId!==investment?.id||
+    report.company!==investment.company||report.entity!==investment.entity||proposal.entityId!==investment.entity||
+    !Array.isArray(proposal.proposedChanges)||proposal.proposedChanges.length||
+    ["facts","materialDevelopments"].some(key=>!Array.isArray(data[key])||data[key].length)||
+    !/^[a-f0-9]{64}$/.test(report.previewFingerprint||""))throw Error("Historical proposal identity or safety requirements changed.");
+  const row={...investment,reportUpdates:priorReports||investment.reportUpdates};
+  const preview=historicalRecoveryPreview({message:{subject:proposal.subject,receivedDateTime:proposal.sourceDate},
+    match:{row,document:{name:source.filename,text:source.originalText}},readReportProposals:()=>[]});
+  if(preview.status!=="preview-only"||preview.period!==report.period||JSON.stringify(preview.passages)!==JSON.stringify(report.passages))
+    throw Error("Historical source or saved report history changed. Review possible duplicates.");
+  const notes=report.passages.map(p=>p.topic+" — PDF page "+p.page+"\n"+p.text).join("\n\n");
+  const summary="Historical "+report.period+" investor report. Source excerpts reviewed for archiving; issuer claims and figures are not independently verified.";
+  return {
+    date:reportCalendarDate(proposal.sourceDate),type:"Historical Investor Report",title:proposal.subject,reportPeriod:report.period,
+    sourceType:proposal.sourceType,contactEmailed:proposal.sender,subjectLine:proposal.subject,
+    summary,aiSummary:summary,originalNotes:"Unverified extracted source passages (not portfolio metrics):\n\n"+notes,
+    keyWins:"",keyRisks:"",keyMetrics:"",aiMetrics:[],expectedMoic:null,aiMaterialDevelopments:[],
+    aiSourceDate:proposal.sourceDate,aiSourceSentAt:source.sentDateTime||"",aiSourceText:source.originalText,aiSourceTextIsExcerpt:false,
+    aiSourceMaterials:[],aiSourceFilename:source.filename,aiSourceIdentifier:proposal.sourceIdentifier,aiProposalId:proposal.id,
+    sourceUpdateId:proposal.id,aiApprovedBy:approver,aiApprovedAt:approvedAt
+  };
+}
+
 function applyApprovedAiUpdateProposalToInvestment({
   proposal,
   investment,
@@ -161,7 +190,10 @@ function applyApprovedAiUpdateProposalToInvestment({
   const existing = (Array.isArray(investment?.reportUpdates) ? investment.reportUpdates : [])
     .find((report) => proposal.id && report.aiProposalId === proposal.id);
   const reportContext = priorReports ? { ...investment, reportUpdates: priorReports } : investment || {};
-  const update = existing || buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt, reportContext);
+  const historical = /^historical-report-[a-f0-9]{24}$/.test(String(proposal.opportunityId||""));
+  const update = existing || (historical
+    ? buildApprovedHistoricalReport(proposal, investment, priorReports, approver, approvedAt)
+    : buildApprovedMaterialDevelopmentsReportUpdate(proposal, approver, approvedAt, reportContext));
   if (!update) {
     return {
       applied: false,
@@ -195,7 +227,7 @@ function applyApprovedAiUpdateProposalToInvestment({
   return {
     applied: Boolean(updated),
     message: updated
-      ? "Approval recorded. Verified evidence was saved in the company report."
+      ? (historical ? "Approval recorded. Historical source excerpts were archived as unverified report information; no financial fields changed." : "Approval recorded. Verified evidence was saved in the company report.")
       : "Approval recorded, but the live investment update could not be written.",
     investmentId: investment.id,
     appendedReportUpdate: update,
