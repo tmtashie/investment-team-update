@@ -7915,7 +7915,9 @@ function renderBvHistoricalPreview(result) {
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
     if(message.attention?.label)append(row,message.attention.label,"highlight-value");
     if(message.eligibilityStatus==="previously-skipped")addHistoricalInspectionButton(row,message.recoveryToken,"preview");
-    if (typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
+    const fundingReadOnly = message.attention?.kind === "funding-action";
+    if (fundingReadOnly) append(row,"Funding notice — source inspection only. No proposal, payment, or transaction action is available.");
+    if (!fundingReadOnly && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
@@ -7958,7 +7960,7 @@ addListener(bvHistoricalAttentionButton,"click",async()=>{
       add(row,message.attention?.label||"Review source",true);
       add(row,message.subject||"No subject",true);
       add(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime));
-      add(row,"Preserved skipped source; no prior proposal.");
+      add(row,message.attention?.kind === "funding-action" ? "Preserved funding notice — source inspection only. No proposal or transaction action is available." : "Preserved skipped source; no prior proposal.");
       addHistoricalInspectionButton(row,message.inspectionToken,"attention");
       bvHistoricalAttentionOutput.append(row);
     }
@@ -8496,6 +8498,41 @@ function renderAiUpdateInbox() {
   renderAiUpdateProposalDetail();
 }
 
+// Forwarded reports are explicitly matched existing-investment updates.
+// Only the Master Editor can open the saved, bounded quoted material; this
+// panel performs no mailbox read, reanalysis or portfolio mutation.
+function isExplicitForwardedReport(proposal) {
+  return proposal?.proposalType === "investment-update" &&
+    Boolean(proposal.investmentId) &&
+    /^forwarded-report-[a-f0-9]{24}$/.test(String(proposal.opportunityId || ""));
+}
+
+function renderForwardedReportSourceReview(proposal) {
+  if (!isMasterEditor() || !isExplicitForwardedReport(proposal)) return "";
+  const data = proposal.extractedData || {};
+  const source = data.source || {};
+  const original = typeof source.originalText === "string" ? source.originalText : "";
+  const limit = 16000;
+  const excerpt = original.slice(0, limit);
+  const warnings = [...(Array.isArray(data.warnings) ? data.warnings : []),
+    ...(Array.isArray(data.unresolved) ? data.unresolved : [])]
+    .map(getAiWarningMessage).filter(Boolean);
+  const distinctWarnings = [...new Set(warnings)];
+  const claims = Array.isArray(data.unverifiedClaims) ? data.unverifiedClaims.filter(claim => claim && typeof claim === "object") : [];
+  return `
+    <section class="ai-detail-section">
+      <h4>Review Preserved Source</h4>
+      <p class="update-meta">This is an explicitly matched, forwarded report. Quoted sender and report claims are not independently authenticated. Match confidence is not proof of the issuer's claims.</p>
+      ${data.analyzedAt ? `<p class="update-meta">Last analyzed: ${escapeHtml(formatDiagnosticDateTime(data.analyzedAt))}</p>` : ""}
+      ${excerpt ? `<details><summary>Read saved report excerpt</summary>
+        <p class="update-meta">Saved analysis evidence only; not the complete email or attachments.${original.length > limit ? " Display limited to 16,000 characters." : ""} No mailbox access occurs when opening this excerpt.</p>
+        <pre class="ai-json-block" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32rem;overflow:auto">${escapeHtml(excerpt)}</pre>
+      </details>` : '<p class="update-meta">No saved report excerpt is available. Review the original correspondence before approval.</p>'}
+      ${distinctWarnings.length ? `<details><summary>Analysis cautions (${distinctWarnings.length})</summary><ul>${distinctWarnings.slice(0, 20).map(warning => `<li>${escapeHtml(warning)}</li>`).join("")}</ul>${distinctWarnings.length > 20 ? '<p class="update-meta">Showing the first 20 cautions.</p>' : ""}</details>` : ""}
+      ${claims.length ? `<details><summary>Unverified claims — not staged as facts (${claims.length})</summary>${renderUnverifiedClaims(claims.slice(0, 20))}${claims.length > 20 ? '<p class="update-meta">Showing the first 20 claims.</p>' : ""}</details>` : ""}
+    </section>`;
+}
+
 function renderAiUpdateProposalDetail() {
   if (!aiUpdateProposalDetail) {
     return;
@@ -8550,6 +8587,8 @@ function renderAiUpdateProposalDetail() {
       }
     </section>
 
+    ${renderForwardedReportSourceReview(proposal)}
+
     <section class="ai-detail-section">
       <h4>What Changed</h4>
       <p class="update-notes ai-summary-note">${escapeHtml(proposal.summary || "No summary staged.")}</p>
@@ -8580,7 +8619,7 @@ function renderAiUpdateProposalDetail() {
       ${
         proposal.status === "pending" && canEditWorkspace()
           ? `<div class="card-actions">
-              ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">Reanalyze full source email</button>` : ""}
+              ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${isExplicitForwardedReport(proposal) ? "Refresh this pending report" : "Reanalyze full source email"}</button>` : ""}
               <button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">Approve</button>
               <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
               <button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>
@@ -12671,7 +12710,11 @@ addListener(aiUpdateProposalDetail, "click", async (event) => {
   }
 
   if (action === "reanalyze-source-message" && proposalId) {
-    const confirmed = window.confirm("Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
+    const pending = allAiUpdateProposals.find(item => item.id === proposalId);
+    if (!isMasterEditor() || !pending || pending.status !== "pending") return;
+    const confirmed = isExplicitForwardedReport(pending)
+      ? window.confirm("Refresh only this pending forwarded investment report? The exact source and existing investment match will be revalidated. No duplicate, investment approval, or external email is authorized.")
+      : window.confirm("Reanalyze this preserved source email? Pending proposals will be refreshed or reconciled. No investment will be created or approved.");
     if (!confirmed) return;
     target.disabled = true;
     try {
