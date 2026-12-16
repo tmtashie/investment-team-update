@@ -5471,8 +5471,8 @@ const server = http.createServer(async (request, response) => {
       }
       const selection=payload.source==="attention"?historicalAttentionSelections:historicalSelections;
       const candidate=selection.resolve(user,payload.inspectionToken);
-      if(candidate.eligibilityStatus!=="previously-skipped"){sendJson(response,409,{error:"Only preserved skipped sources can be inspected."},headers);return;}
-      const result=await intakeCoordinator.run(()=>aiEmailIntakeService.inspectSkippedSource({user,graphMessageId:candidate.graphMessageId,expectedCandidate:candidate}));
+      if(payload.source==="attention" && candidate.eligibilityStatus!=="previously-skipped"){sendJson(response,409,{error:"Only preserved skipped sources can be inspected from the attention list."},headers);return;}
+      const result=await intakeCoordinator.run(()=>aiEmailIntakeService.inspectHistoricalSource({user,candidate}));
       sendJson(response,200,result,headers);
     } catch(error) {sendJson(response,[400,403,409].includes(error.statusCode)?error.statusCode:502,{error:"Source inspection unavailable. Refresh the preserved source list or preview."},headers);}
     return;
