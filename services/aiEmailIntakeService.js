@@ -1,4 +1,4 @@
-const { generateInvestmentMatchCandidates, isHouseDomain } = require("./investmentMatchService");
+const { generateInvestmentMatchCandidates, getInvestmentAliasValues, isHouseDomain } = require("./investmentMatchService");
 const crypto = require("crypto");
 const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
 
@@ -245,6 +245,62 @@ function resolveForwardedPortfolioMatch({forward,source,investments=[],restricte
   return {investmentId:id,investments:visible,corroborated:Boolean(target),reason: target ?
     "Issuer exactly matches a prior original shareholder report and the quoted sender domain matches the saved contact domain. Quoted sender and report claims remain unverified." :
     "Explicit saved investment name or alias matched the bounded forwarded report. Quoted sender and claims remain unverified."};
+}
+
+// Identity evidence only. A unique saved position is not proof that the source
+// describes that investor, proves its metrics, or is safe to stage. Do not use
+// this diagnostic for automated intake, payment, approval or recovery.
+function historicalReportIdentity({message,bodyText,prepared,investments,visibleIds}) {
+  const unresolved=(reason)=>({status:"unresolved",reason});
+  const subject=cleanString(message?.subject,500);
+  if(historicalAttentionForSubject(subject)?.kind!=="portfolio-report"){
+    return {status:"not-applicable",reason:"This is not a recognized portfolio report. Inspect manually."};
+  }
+  const generic=new Set(["cash","fund","funds","company","companies","capital","portfolio","investment","investments","venture","ventures","holdings","partners","growth","equity","debt","stock","stocks","bond","bonds","asset","assets"]);
+  const normal=value=>cleanString(value,4000).normalize("NFKC").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const aliases=row=>getInvestmentAliasValues(row).map(normal).filter(a=>a.length>=4&&!generic.has(a));
+  const contains=(text,alias)=>(" "+normal(text)+" ").includes(" "+alias+" ");
+  const series=value=>{
+    const roman={i:1,ii:2,iii:3,iv:4,v:5,vi:6,vii:7,viii:8,ix:9,x:10,xi:11,xii:12,xiii:13,xiv:14,xv:15, xvi:16, xvii:17, xviii:18, xix:19, xx:20};
+    return [...new Set([...normal(value).matchAll(/\bfund\s+([ivx]+|[0-9]+)\b/g)].map(m=>roman[m[1]]||Number(m[1])||m[1]))];
+  };
+  const candidates=(investments||[]).filter(row=>aliases(row).some(alias=>contains(subject,alias)));
+  if(candidates.length>1)return unresolved("More than one saved position could match the report title. Confirm the exact company and investor manually.");
+  if(candidates.length!==1||!visibleIds.has(candidates[0].id))return unresolved("No unique visible saved position exactly matches the report title.");
+  const row=candidates[0], names=aliases(row);
+  if(!row.id || !cleanString(row.company,200) || !cleanString(row.entity,120))return unresolved("The saved position has incomplete company or investor identity.");
+  // Do not collapse Fund II and Fund III (or infer a series from a generic
+  // company name or old notes). A series in title evidence must be explicit
+  // in the saved name or alias.
+  const savedSeries=[...new Set(names.flatMap(series))];
+  const supportsSeries=text=>{
+    const reported=series(text);
+    return reported.length===0||(reported.length===1&&savedSeries.length===1&&savedSeries[0]===reported[0]);
+  };
+  if(!supportsSeries(subject))return unresolved("The report names a fund series that is not uniquely established by the saved position's name or aliases.");
+  const matchingNames=names.filter(alias=>contains(subject,alias));
+  // A report PDF must corroborate the same literal title alias in both its
+  // name and opening extracted text. A filename alone is not evidence.
+  const documents=(prepared?.source?.attachments||[]).filter(doc=>
+    historicalAttentionForSubject(doc.name)?.kind==="portfolio-report"&&supportsSeries(doc.name)&&supportsSeries(String(doc.text||"").slice(0,3000))&&
+    matchingNames.some(alias=>contains(doc.name,alias)&&contains(String(doc.text||"").slice(0,3000),alias)));
+  let evidence;
+  if(documents.length===1)evidence="Exact saved name appears in the selected report subject, PDF filename and opening extracted text.";
+  else if(documents.length>1)return unresolved("Multiple report attachments corroborate the title. Confirm the correct reporting document manually.");
+  else if((message.hasAttachments||(message.attachments||[]).length||(message.unresolvedAttachments||[]).length)){
+    return unresolved("The report has attachments but no single parsed report PDF corroborates the saved name and fund series.");
+  }else{
+    const isForward=/^(?:fw|fwd)\s*:/i.test(subject);
+    const isReply=/^re\s*:/i.test(subject);
+    const forward=isForward?forwardedReviewPolicy(message,{historical:true}):null;
+    const opening=isForward?(forward?.mode==="existing-only"?forward.evidence:""):isReply?"":bodyText;
+    if(!supportsSeries(String(opening||"").slice(0,3000))||!matchingNames.some(alias=>contains(String(opening||"").slice(0,3000),alias))){
+      return unresolved("The title alone is insufficient; the bounded current or forwarded report text must corroborate the exact saved name.");
+    }
+    evidence=isForward?"Exact saved name is in the report subject and bounded forwarded report text; quoted headers are unverified.":"Exact saved name is in the report subject and current report text.";
+  }
+  return {status:"candidate",company:cleanString(row.company,200),entity:cleanString(row.entity,120),evidence,
+    reason:"Identity candidate only. Verify the investor, reporting period, source facts and any fund series manually. No proposal or portfolio change was made."};
 }
 
 function senderAllowed(sender, allowedSenders, allowedDomains) {
@@ -1387,7 +1443,22 @@ function createAiEmailIntakeService({
     }
     const prepared=await prepareNewDealSource(message,bodyText);
     if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
-    return formatSourceInspection({message,bodyText,prepared,current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+    const result=formatSourceInspection({message,bodyText,prepared,current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+    // Use the same non-persisting investment snapshot as normal intake. A
+    // denied/failed lookup must not prevent the selected document review.
+    if(result.attention?.kind==="portfolio-report"){
+      try{
+        if(typeof readInvestments!=="function" || typeof filterInvestmentsForUser!=="function")throw Error("Snapshot unavailable");
+        const investments=readInvestments();
+        if(!Array.isArray(investments))throw Error("Invalid snapshot");
+        const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(row=>row.id));
+        result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds});
+      }catch{
+        result.investmentIdentity={status:"unresolved",reason:"Saved holdings could not be checked. Review the source manually."};
+      }
+    }
+    if(!matches(message))throw reject("Source state changed during inspection. Run a fresh preview.");
+    return result;
   }
 
   // Explicit master-editor inspection of a preserved skipped source. Read only:
@@ -1659,7 +1730,8 @@ module.exports = {
   historicalPreviewWindow,
   historicalAttentionForSubject,
   forwardedReviewPolicy,
-  resolveForwardedPortfolioMatch
+  resolveForwardedPortfolioMatch,
+  historicalReportIdentity
 };
 
 

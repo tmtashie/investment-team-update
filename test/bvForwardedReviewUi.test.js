@@ -97,6 +97,8 @@ test("historical inspection remains read-only and returns source text without a 
   assert.match(inspection,/output\.textContent = lines\.filter/);
   assert.match(inspection,/if \(historical\) \{/);
   assert.match(inspection,/attachmentSelection:selected/);
+  assert.match(inspection,/SAVED INVESTMENT IDENTITY — READ ONLY/);
+  assert.match(inspection,/No safe unique candidate established/);
   assert.match(inspection,/excerpt\.textContent=/);
   assert.match(inspection,/if \(\["funding-action","portal-notice"\]\.includes\(result\.attention\?\.kind\)\) return;/);
   assert.match(inspection,/this was inspection only/);
