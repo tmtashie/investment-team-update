@@ -2037,3 +2037,42 @@ test("PDF consolidation retains individually verified metrics from every extract
   assert.deepEqual(analysis.extractedFacts.map((fact) => [fact.field, fact.sourcePage, fact.evidenceStatus]),
     [["revenue", 1, "verified"], ["monthlyBurn", 2, "verified"]]);
 });
+
+
+test("explicit clinical research report preserves distinct source-backed milestones and conditional status", async ()=>{
+  const sourceText=[
+    "Northwind Ventures",
+    "The interim statistical analysis produced positive results for the program.",
+    "Based on interim results, we expect to begin algorithm development using data from the first 42 enrolled participants. We had previously anticipated needing data from 90–120 participants.",
+    "In light of the interim results, we expect to reduce the number of participants required for the validation study. We originally estimated 180–210 participants and now expect to need approximately 75–85.",
+    "We are submitting this revised approach as a protocol amendment. When approved, additional participants can remain blinded."
+  ].join("\n");
+  const {service}=createService({investmentMatch:{investmentId:"inv-1",confidence:95},entityMatch:{entityName:"Beaman Ventures",confidence:100},
+    materialDevelopments:[{category:"research",summary:"Protocol amendment submitted to streamline algorithm development.",sourceEvidence:"We are submitting this revised approach as a protocol amendment.",confidence:90}],
+    proposedChanges:[],extractedFacts:[]});
+  const {analysis}=await service.analyzeInvestmentUpdate({source:{sourceType:"Email",subject:"Northwind Ventures investor report",sourceText,sourceDate:"2026-12-12"},investments,entities});
+  const saved=analysis.materialDevelopments.filter(x=>x.category==="Clinical research");
+  assert.equal(saved.length,4);
+  assert.ok(saved.every(x=>x.evidenceStatus==="verified"&&x.sourceEvidence&&sourceText.replace(/\s+/g," ").includes(x.sourceEvidence)));
+  const summary=analysis.whatChanged.join(" ");
+  assert.match(summary,/favorable interim analysis/);
+  assert.match(summary,/first 42 enrolled participants; previous estimate was 90–120/);
+  assert.match(summary,/75–85 validation-study participants, down from the previous estimate of 180–210/);
+  assert.match(summary,/being submitted;.*conditional on approval/);
+  assert.doesNotMatch(summary,/amendment submitted|amendment approved/);
+  assert.deepEqual(analysis.proposedChanges,[]);
+});
+test("research milestones require exact local evidence, distinguish prior versus revised and reject hypothetical/conflicting claims",()=>{
+  const {inferResearchDevelopments}= _test;
+  const example="We expect to begin algorithm development using data from the first 42 enrolled participants. We had previously anticipated needing data from 90–120 participants.";
+  assert.equal(inferResearchDevelopments("Hypothetical example: "+example).length,0);
+  assert.equal(inferResearchDevelopments(example.replace("42","0")).length,0);
+  assert.equal(inferResearchDevelopments(example.replace("90–120","120–90")).length,0);
+  assert.equal(inferResearchDevelopments(example+" "+example.replace("42","45")).length,0);
+  assert.equal(inferResearchDevelopments("The protocol amendment was proposed but not yet approved.").length,0);
+  assert.equal(inferResearchDevelopments("The interim analysis did not produce favorable results.").length,0);
+  assert.equal(inferResearchDevelopments("The interim analysis produced positive results but they were not statistically significant.").length,0);
+  const result=inferResearchDevelopments("",[{pageNumber:4,text:example}]);
+  assert.equal(result.length,1);assert.equal(result[0].sourcePage,4);
+  assert.match(result[0].summary,/expects/);
+});
