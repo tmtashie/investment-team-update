@@ -128,8 +128,26 @@ function buildBvExpansionReview(rows) {
   return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,candidates};
 }
 
+// This section is metadata-only, limited to preserved skipped sources and
+// never treats a subject as an actual obligation, amount or portfolio fact.
+function formatPreservedSourceBrief(result) {
+  const lines = ["","PRESERVED CORRESPONDENCE — REVIEW REQUIRED"];
+  if (!result || !Array.isArray(result.messages)) return lines.concat("Source review availability unknown; do not infer that there are no notices.").join("\n");
+  const labels = {"funding-action":"Possible funding notice","fund-notice":"Possible fund notice","portfolio-report":"Possible portfolio report"};
+  const rows = result.messages.filter(row=>Object.hasOwn(labels,row?.attention?.kind)).slice(0,20);
+  if (!rows.length) lines.push("No matching preserved skipped notices in the available 30-day review list.");
+  for (const row of rows) {
+    const subject = String(row.subject||"").replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,220);
+    const date = Number.isFinite(Date.parse(row.receivedDateTime)) ? new Date(row.receivedDateTime).toISOString().slice(0,10) : "date unavailable";
+    lines.push(labels[row.attention.kind]+" ("+date+" UTC): "+(subject||"Untitled source"));
+  }
+  if (result.partial || result.messages.length>20) lines.push("Review list is bounded and may omit additional preserved sources.");
+  lines.push("Subject cues only; verify the original documents and claims in the AI Update Inbox. No payment, task or portfolio change is authorized.");
+  return lines.join("\n");
+}
+
 function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalizeTask, normalizeProposal,
-  filterInvestments, filterTasks, filterProposals, serializeProposal, positionKey, normalizeEntity, intakeConfig, getManualRun, getMonitorHealth,
+  filterInvestments, filterTasks, filterProposals, serializeProposal, positionKey, normalizeEntity, intakeConfig, getManualRun, getMonitorHealth, getHistoricalAttention,
   now = () => new Date() }) {
   return function snapshot(user) {
     if (!user?.email || !["editor","master-editor"].includes(user.role)) throw new Error("Operating editor required.");
@@ -158,8 +176,14 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
       try { health = getMonitorHealth(); } catch { health = null; }
       monitorText = "\n" + formatAutomaticMonitorBrief(health,generated);
     }
-    return { generatedAt:generated.toISOString(), source:"saved-records", brief, text:formatBvConsolidatedBriefText(brief) + monitorText +
+    let attentionText = "";
+    if (user.role === "master-editor" && typeof getHistoricalAttention === "function") {
+      let attention;
+      try { attention = getHistoricalAttention(user,generated); } catch { attention = null; }
+      attentionText = "\n" + formatPreservedSourceBrief(attention);
+    }
+    return { generatedAt:generated.toISOString(), source:"saved-records", brief, text:formatBvConsolidatedBriefText(brief) + monitorText + attentionText +
       "\n\nSaved-record snapshot. Includes existing saved tasks only; no reminder synchronization, email check, or delivery was triggered." };
   };
 }
-module.exports = {createBvBriefSnapshot,readSnapshotRows,formatAutomaticMonitorBrief,buildBvPortfolioRecords,buildBvSenderCoverage};
+module.exports = {createBvBriefSnapshot,readSnapshotRows,formatAutomaticMonitorBrief,buildBvPortfolioRecords,buildBvSenderCoverage,formatPreservedSourceBrief};
