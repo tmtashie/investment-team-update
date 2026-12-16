@@ -16,7 +16,7 @@ const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
 const { createBvBriefSchedule } = require("./services/bvBriefScheduleService");
-const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS } = require("./services/internalEmailMonitorService");
+const { createIntakeCoordinator, createInternalEmailMonitor, INTERVAL_MS, summarizeMonitorHealth } = require("./services/internalEmailMonitorService");
 const { createAiEmailIntakeStateService } = require("./services/aiEmailIntakeStateService");
 const { createManualEmailIntakeRunService } = require("./services/manualEmailIntakeRunService");
 const {
@@ -1618,7 +1618,7 @@ const internalEmailMonitor = createInternalEmailMonitor({
   }),
   coordinator: intakeCoordinator,
   poll: options => aiEmailPollingService.runScheduled(options),
-  onOutcome: outcome => console.log("BV Intelligence automatic intake: " + outcome)
+  onOutcome: (outcome, summary) => console.log("BV Intelligence automatic intake: " + JSON.stringify(summary))
 });
 
 function automaticEmailMonitorConfigured() {
@@ -5318,7 +5318,9 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/api/ai-email-intake/monitor-status") {
     const user = requireMasterEditor(request, response);
     if (!user) return;
-    sendJson(response, 200, { ...aiEmailPollingService.getStatus(), internal: internalEmailMonitor.status() });
+    const polling = aiEmailPollingService.getStatus();
+    const internal = internalEmailMonitor.status();
+    sendJson(response, 200, { ...polling, internal, health: summarizeMonitorHealth(polling, internal) }, { "Cache-Control": "no-store" });
     return;
   }
 
