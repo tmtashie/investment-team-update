@@ -10,6 +10,14 @@ test("Subject-only attention is conservative and does not infer amounts or oblig
   assert.equal(historicalAttentionForSubject("Fwd: ACTION REQUIRED: Capital Call Due on 18-Dec-2026").kind,"funding-action");
   assert.equal(historicalAttentionForSubject("Distribution notice").kind,"fund-notice");
   assert.equal(historicalAttentionForSubject("Company December newsletter").kind,"portfolio-report");
+  for(const subject of ["Fwd: 3Q26 Investor Letter", "Quarterly reports", "Annual updates", "Shareholder letter"]){
+    assert.equal(historicalAttentionForSubject(subject).kind,"portfolio-report");
+  }
+  for(const subject of ["Fwd: Updated Documents Available — Example fund","Financial statements are available"]){
+    assert.equal(historicalAttentionForSubject(subject).kind,"portal-notice");
+    assert.equal(forwardedReviewPolicy({subject}).mode,"review");
+    assert.equal(forwardedReviewPolicy({subject},{historical:true}).mode,"review");
+  }
   assert.equal(historicalAttentionForSubject("Re: Accountant"),null);
   assert.equal(historicalAttentionForSubject("Action required: password reset"),null);
   assert.ok(!Object.hasOwn(historicalAttentionForSubject("Capital call due Friday"),"dueDate"));

@@ -12,7 +12,7 @@ function setup({state=null,existing=false,changed={},race="",allowedSenders=send
   const msg={...candidate,id:candidate.graphMessageId,subject,body:"Current report.\nBegin forwarded message:\nOriginal shareholder letter.\n"+"x".repeat(14000),bodyContentType:"text",
     attachments:[],pdfAttachments:[],unresolvedAttachments:[],hasAttachments:withPdfs};
   if(withPdfs){
-    const pdfs=[{id:"p1",name:"first.pdf",isPdf:true,contentBytes:"a"},{id:"p2",name:"second.pdf",isPdf:true,contentBytes:"b"}];
+    const pdfs=[{id:"p1",name:"first.pdf",isPdf:true,contentBytes:"YQ=="},{id:"p2",name:"second.pdf",isPdf:true,contentBytes:"Yg=="}];
     msg.attachments=[...pdfs,{id:"doc",name:"statement.docx",isPdf:false}];msg.pdfAttachments=pdfs;
     msg.unresolvedAttachments=[{name:"locked.pdf"}];
   }
@@ -35,7 +35,7 @@ function setup({state=null,existing=false,changed={},race="",allowedSenders=send
     readInvestments:forbidden,
     extractPdfTextFromUpload:async()=>{pdfReads++;if(race==="during-pdf")change();return {combinedText:"PDF evidence "+ "z".repeat(15000)};}
   });
-  return {service,run:(selected=candidate,user=master)=>service.inspectHistoricalSource({user,candidate:selected,now}),
+  return {service,run:(selected=candidate,user=master,attachmentSelection=null)=>service.inspectHistoricalSource({user,candidate:selected,now,attachmentSelection}),
     counts:()=>({metadataReads,bodyReads,pdfReads,writeCalls})};
 }
 test("new selected source returns bounded body and parsed PDF excerpts without AI or state writes",async()=>{
@@ -92,6 +92,42 @@ test("source state changes before body or while reading or extracting prevent di
   for(const race of ["before-body","after-body","during-pdf"]){
     const s=setup({race,withPdfs:race==="during-pdf"});
     await assert.rejects(s.run(),{statusCode:race==="before-body"?403:409});
+    assert.equal(s.counts().writeCalls,0);
+  }
+});
+
+
+test("PDF continuation retrieves only the selected extraction using the same exact source, with no writes",async()=>{
+  const s=setup({withPdfs:true});
+  const initial=await s.run();
+  const selected=initial.attachments[0].continuation;
+  assert.equal(selected.index,0);assert.equal(selected.offset,12000);
+  assert.match(selected.fingerprint,/^[a-f0-9]{64}$/);
+  const part=(await s.run(candidate,master,selected)).attachmentExcerpt;
+  assert.equal(part.name,"first.pdf");
+  assert.equal(part.offset,12000);
+  assert.equal(part.nextOffset,null);
+  assert.equal(initial.attachments[0].text+part.text,"PDF evidence "+"z".repeat(15000));
+  assert.equal(part.characters,15013);
+  assert.notEqual(selected.fingerprint,initial.attachments[1].continuation.fingerprint);
+  assert.deepEqual(s.counts(),{metadataReads:2,bodyReads:2,pdfReads:3,writeCalls:0});
+});
+test("tampered fingerprint, wrong attachment, invalid offset, ineligible source and state race fail closed",async()=>{
+  const first=await setup({withPdfs:true}).run();
+  const selected=first.attachments[0].continuation;
+  for(const [opts,selection,code] of [
+    [{},{...selected,fingerprint:"a".repeat(64)},409],
+    [{},{...selected,index:1},409],
+    [{},{...selected,index:99},409],
+    [{},{...selected,offset:Infinity},400],
+    [{},{...selected,offset:-1},400],
+    [{},{...selected,offset:99999},409],
+    [{},{...selected,extra:true},400],
+    [{existing:true},selected,409],
+    [{race:"during-pdf"},selected,409]
+  ]){
+    const s=setup({withPdfs:true,...opts});
+    await assert.rejects(s.run(candidate,master,selection),{statusCode:code});
     assert.equal(s.counts().writeCalls,0);
   }
 });

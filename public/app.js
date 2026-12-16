@@ -7918,8 +7918,10 @@ function renderBvHistoricalPreview(result) {
       addHistoricalInspectionButton(row,message.recoveryToken,"preview");
     }
     const fundingReadOnly = message.attention?.kind === "funding-action";
+    const portalReadOnly = message.attention?.kind === "portal-notice";
     if (fundingReadOnly) append(row,"Funding notice — source inspection only. No proposal, payment, or transaction action is available.");
-    if (!fundingReadOnly && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
+    if (portalReadOnly) append(row,"Document availability notice — source inspection only. Review the underlying statement separately.");
+    if (!fundingReadOnly && !portalReadOnly && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
@@ -12253,7 +12255,46 @@ async function inspectSkippedSourceClick(event,historical=null) {
     output.textContent = lines.filter(Boolean).join("\n\n");
     // The historical audit is read-only even for newly discovered funding
     // notices. Do not offer task, approval, payment or recovery actions here.
-    if (historical || result.attention?.kind === "funding-action") return;
+    if (historical) {
+      for(const item of result.attachments||[]){
+        if(!item.continuation)continue;
+        const section=document.createElement("section");
+        const control=document.createElement("button");
+        control.type="button";control.className="secondary-button";
+        let selected={...item.continuation};
+        const label=()=> "Read next excerpt: "+item.name+" ("+(selected.offset+1).toLocaleString()+" of "+item.characters.toLocaleString()+" characters)";
+        control.textContent=label();
+        const excerpt=document.createElement("pre");
+        excerpt.style.whiteSpace="pre-wrap";excerpt.style.overflowWrap="anywhere";excerpt.style.maxHeight="32rem";excerpt.style.overflow="auto";
+        control.addEventListener("click",async()=>{
+          if(control.disabled || !panel.isConnected || !isMasterEditor() || currentUser.email!==email || manualIntakeRunning || manualIntakePolling)return;
+          control.disabled=true;
+          try{
+            const response=await fetchJson("/api/bv-intelligence/historical-inspect",{
+              method:"POST",headers:{"Content-Type":"application/json"},
+              body:JSON.stringify({inspectionToken:historical.token,source:historical.source,attachmentSelection:selected})
+            });
+            if(!panel.isConnected || !isMasterEditor() || currentUser.email!==email)return;
+            const part=response.attachmentExcerpt;
+            if(!part || part.name!==item.name || part.index!==selected.index || part.fingerprint!==selected.fingerprint ||
+              part.offset!==selected.offset || part.characters!==item.characters || typeof part.text!=="string" || !part.text.length ||
+              part.text.length>12000 || part.offset+part.text.length>part.characters ||
+              part.nextOffset!==(part.offset+part.text.length<part.characters?part.offset+part.text.length:null))throw Error("Invalid excerpt");
+            excerpt.textContent="ATTACHMENT: "+item.name+" — characters "+(part.offset+1).toLocaleString()+"–"+(part.offset+part.text.length).toLocaleString()+" of "+part.characters.toLocaleString()+"\n\n"+part.text;
+            if(part.nextOffset===null){control.textContent="End of extracted text: "+item.name;return;}
+            selected={...selected,offset:part.nextOffset};control.textContent=label();control.disabled=false;
+          }catch(error){
+            if(error.status===401 && currentUser?.email===email){setSignedInState(null);return;}
+            if(panel.isConnected && isMasterEditor() && currentUser.email===email){
+              excerpt.textContent="Excerpt unavailable. Refresh the historical preview and inspect the selected source again. No intake state was changed.";
+            }
+          }
+        });
+        section.append(control,excerpt);panel.append(section);
+      }
+      return;
+    }
+    if (["funding-action","portal-notice"].includes(result.attention?.kind)) return;
     const follow = document.createElement("button");
     follow.type = "button";
     follow.className = "secondary-button";
