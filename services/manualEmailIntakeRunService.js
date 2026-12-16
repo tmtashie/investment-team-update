@@ -36,17 +36,19 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
     const { owner, ...run } = record;
     return { ...run, ...(details.has(owner) ? { result: details.get(owner) } : {}) };
   }
-  function start(user, { recoveryGraphMessageId = "" } = {}) {
+  function start(user, { recoveryGraphMessageId = "", historicalCandidate = null, historicalRequestKey = "" } = {}) {
+    if (historicalCandidate && (recoveryGraphMessageId || !historicalRequestKey)) throw Object.assign(new Error("Invalid historical recovery."),{statusCode:400});
+    const requestKey=historicalCandidate?"historical:"+historicalRequestKey:"legacy:"+recoveryGraphMessageId;
     const owner = ownerKey(user);
     if (!owner) throw Object.assign(new Error("Authenticated editor required."), { statusCode: 403 });
     if (active) {
-      if (active.owner === owner && activeRequest === recoveryGraphMessageId) return get(user);
+      if (active.owner === owner && activeRequest === requestKey) return get(user);
       throw Object.assign(new Error("Another manual email intake is already running."), { statusCode: 409 });
     }
     const releaseIntake = acquireIntake();
     if (!releaseIntake) throw Object.assign(new Error("Another investment email intake is running. Try again after it completes."), { statusCode: 409 });
     const prior = records.get(owner);
-    const record = { id: makeId(), owner, kind: recoveryGraphMessageId ? "recovery" : "inbox-check", status: "running", phase: "scanning", startedAt: now(), updatedAt: now(), progress: summary() };
+    const record = { id: makeId(), owner, kind: recoveryGraphMessageId || historicalCandidate ? "recovery" : "inbox-check", status: "running", phase: "scanning", startedAt: now(), updatedAt: now(), progress: summary() };
     records.set(owner, record);
     try { persist(); } catch (error) {
       if (prior) records.set(owner, prior); else records.delete(owner);
@@ -55,11 +57,11 @@ function createManualEmailIntakeRunService({ read, write, runCheck, now = () => 
     }
     details.delete(owner);
     active = record;
-    activeRequest = recoveryGraphMessageId;
+    activeRequest = requestKey;
     // No HTTP request remains open while Graph and AI analysis run.
     Promise.resolve().then(async () => {
       try {
-        const result = await runCheck({ user, recoveryGraphMessageId, onProgress: (progress) => {
+        const result = await runCheck({ user, recoveryGraphMessageId, ...(historicalCandidate?{historicalCandidate}:{}), onProgress: (progress) => {
           record.phase = progress.phase === "processing" ? "processing" : "scanning";
           record.progress = summary(progress);
           record.updatedAt = now();
