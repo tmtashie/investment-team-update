@@ -1214,7 +1214,8 @@ module.exports = {
   isMeaningfulBody,
   normalizeEmailBody,
   previewMessageEligibility,
-  senderAllowlistOutcome
+  senderAllowlistOutcome,
+  normalizeSenderList
 };
 
 
