@@ -252,7 +252,7 @@ function createMicrosoftGraphMailService({
     }
   }
 
-  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false } = {}) {
+  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false, scheduledSince = "" } = {}) {
     const raw = String(value || "").trim();
     if (!raw) return "";
     const reject = (reason) => graphError(
@@ -287,7 +287,7 @@ function createMicrosoftGraphMailService({
 
     if (routingOnly) {
       const parameters = candidate.searchParams;
-      const allowed = new Set(["$select", "$top", "$orderby", "$skip", "$skiptoken"]);
+      const allowed = new Set(["$select", "$top", "$orderby", "$skip", "$skiptoken", ...(scheduledSince ? ["$filter"] : [])]);
       const seen = new Set();
       for (const [name] of parameters) {
         const normalized = name.toLowerCase();
@@ -303,6 +303,13 @@ function createMicrosoftGraphMailService({
         throw reject("page size");
       }
       if (!seen.has("$skip") && !seen.has("$skiptoken")) throw reject("paging token");
+      if (scheduledSince) {
+        const filter = [...parameters].find(([name]) => name.toLowerCase() === "$filter");
+        const order = [...parameters].find(([name]) => name.toLowerCase() === "$orderby");
+        const match = filter?.[1].match(/^receivedDateTime\s+ge\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)$/i);
+        if (!match || Date.parse(match[1]) !== Date.parse(scheduledSince) ||
+            order?.[1].trim().toLowerCase() !== "receiveddatetime asc") throw reject("scheduled checkpoint query");
+      }
     }
     return candidate.toString();
   }
@@ -428,46 +435,45 @@ function createMicrosoftGraphMailService({
     return message;
   }
 
-  async function listScheduledMessages(token, folderId, { since, continuationCursor, canonicalMailboxId } = {}) {
+  // Scheduled intake observes the same metadata-only selection boundary as
+  // manual intake, while preserving the chronological checkpoint and cursor.
+  async function listScheduledMessages(token, folderId, { since, continuationCursor, canonicalMailboxId, selectMessage } = {}) {
+    const sinceDate = new Date(since || "");
+    if (!Number.isFinite(sinceDate.getTime())) {
+      throw graphError("Scheduled intake requires a valid checkpoint timestamp.", 400);
+    }
+    const scheduledSince = sinceDate.toISOString();
+    const cursorOptions = { canonicalMailboxId, routingOnly: true, scheduledSince };
     let payload;
     if (continuationCursor) {
-      payload = await graphGetContinuation(continuationCursor, token, folderId, { canonicalMailboxId });
+      payload = await graphGetContinuation(continuationCursor, token, folderId, cursorOptions);
     } else {
-      const sinceDate = new Date(since || 0);
-      if (!Number.isFinite(sinceDate.getTime())) {
-        throw graphError("Scheduled intake requires a valid checkpoint timestamp.", 400);
-      }
-      const select = [
-        "id",
-        "internetMessageId",
-        "conversationId",
-        "subject",
-        "from",
-        "sender",
-        "receivedDateTime",
-        "sentDateTime",
-        "webLink",
-        "hasAttachments",
-        "body",
-        "bodyPreview"
-      ].join(",");
       const query = new URLSearchParams();
       query.set("$top", String(config.maxMessagesPerRun));
       query.set("$orderby", "receivedDateTime asc");
-      query.set("$filter", `receivedDateTime ge ${sinceDate.toISOString()}`);
-      query.set("$select", select);
+      query.set("$filter", `receivedDateTime ge ${scheduledSince}`);
+      query.set("$select", routingFields);
       payload = await graphGet(
-        `${mailboxMailApiPath()}/mailFolders/${encodeURIComponent(folderId)}/messages?${query.toString()}`,
-        token
+        `${mailboxMailApiPath()}/mailFolders/${encodeURIComponent(folderId)}/messages?${query.toString()}`, token
       );
     }
+    const raw = parseGraphCollection(payload);
+    const messages = [];
+    const seen = new Set();
+    for (const item of raw) {
+      const message = normalizeGraphMessage(item);
+      const key = message.internetMessageId || message.id;
+      if (!message.id || !key || seen.has(key)) continue;
+      seen.add(key);
+      if (selectMessage(message)) messages.push(message);
+    }
+    // Never truncate a page: advancing a cursor past eligible messages would
+    // lose coverage. A malformed oversized response fails closed.
+    if (messages.length > config.maxMessagesPerRun) throw graphError("Scheduled routing page exceeded the configured intake limit.", 502);
     const nextLink = payload && payload["@odata.nextLink"]
-      ? validateContinuationUrl(payload["@odata.nextLink"], folderId, { canonicalMailboxId })
+      ? validateContinuationUrl(payload["@odata.nextLink"], folderId, cursorOptions)
       : "";
-    return {
-      messages: parseGraphCollection(payload).map(normalizeGraphMessage),
-      continuationCursor: nextLink
-    };
+    return { messages, scannedMessages: raw.length, continuationCursor: nextLink };
   }
 
   async function listAttachments(token, messageId) {
@@ -595,10 +601,13 @@ function createMicrosoftGraphMailService({
   }
 
   async function fetchIntakeMessages({ since = "", continuationCursor = "", selectMessage } = {}) {
+    if ((since || continuationCursor) && typeof selectMessage !== "function") {
+      throw graphError("Scheduled intake requires a scoped message selector.", 400);
+    }
     const token = await getAccessToken();
     const { canonicalMailboxId, ...folder } = await resolveFolder(token);
     const scheduledPage = since || continuationCursor
-      ? await listScheduledMessages(token, folder.id, { since, continuationCursor, canonicalMailboxId })
+      ? await listScheduledMessages(token, folder.id, { since, continuationCursor, canonicalMailboxId, selectMessage })
       : null;
     const selection = !scheduledPage && selectMessage ? await listSelectedMessagesInFolder(token, folder.id, selectMessage, canonicalMailboxId) : null;
     const messages = scheduledPage
@@ -607,7 +616,7 @@ function createMicrosoftGraphMailService({
     const messagesWithAttachments = [];
     let runAttachmentBytes = 0;
     for (const candidate of messages) {
-      const message = selection ? await readSelectedMessage(token, folder.id, candidate, selectMessage, true) : candidate;
+      const message = selection || scheduledPage ? await readSelectedMessage(token, folder.id, candidate, selectMessage, true) : candidate;
       const attachments = message.hasAttachments ? await listAttachments(token, message.id) : [];
       const preservedAttachments = [];
       const pdfAttachments = [];
@@ -691,7 +700,7 @@ function createMicrosoftGraphMailService({
       mailbox: config.mailboxUser,
       folder,
       continuationCursor: scheduledPage ? scheduledPage.continuationCursor : "",
-      ...(selection ? { scannedMessages: selection.scannedMessages, scanLimitReached: selection.scanLimitReached } : {}),
+      ...(selection ? { scannedMessages: selection.scannedMessages, scanLimitReached: selection.scanLimitReached } : scheduledPage ? { scannedMessages: scheduledPage.scannedMessages, scanLimitReached: false } : {}),
       messages: messagesWithAttachments
     };
   }
