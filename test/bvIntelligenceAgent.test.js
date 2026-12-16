@@ -36,3 +36,31 @@ test("agent delegates manual, scheduled and reanalysis paths without giving itse
   assert.equal(agent.approveProposal,undefined);
   assert.equal(agent.writeInvestment,undefined);
 });
+
+test("a routine reply with wrapped generic security links and explicitly quoted thread is skipped", () => {
+  const redirect = "https://urldefense.proofpoint.com/v2/url?u=" + "A".repeat(900) + "\n" + "B".repeat(500);
+  const body = routine.replace("robotics company", "[robotics\ncompany](" + redirect + ")") +
+    "\n\nOn Mon, Jan 1, 2026 at 9:00 AM Person A\n<person@example.test> wrote:\n\n> We have investment opportunities to discuss.";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body }, bodyText: body }).decision, "routine-correspondence");
+});
+test("a real financing link remains in the analysis path", () => {
+  const body = routine + "\nHere is the [investment deck](https://urldefense.proofpoint.com/v2/url?u=" + "A".repeat(1300) + ").";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body }, bodyText: body }).decision, "analyze");
+});
+test("an actual update in the current reply is not hidden by link normalization", () => {
+  const body = routine + "\nWe signed a new commercial contract.\nOn Mon, Jan 1, 2026 at 9:00 AM Person A\n<person@example.test> wrote:\n> Thanks.";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body }, bodyText: body }).decision, "analyze");
+});
+test("unquoted content following a reply-like header is preserved for analysis", () => {
+  const body = routine + "\nOn Mon, Jan 1, 2026 at 9:00 AM Person A\n<person@example.test> wrote:\nWe are seeking investment.";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body }, bodyText: body }).decision, "analyze");
+});
+test("attachments still require analysis for a routine reply with a generic tracked link", () => {
+  const body = routine + "\n[website](https://urldefense.proofpoint.com/v2/url?u=" + "A".repeat(1300) + ")";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body, hasAttachments: true }, bodyText: body }).decision, "analyze");
+});
+
+test("unquoted addendum after an explicitly quoted reply remains analyzable", () => {
+  const body = routine + "\nOn Mon, Jan 1, 2026 at 9:00 AM Person A\n<person@example.test> wrote:\n> Thanks.\n\nOne more thing: we are raising capital.";
+  assert.equal(evaluateEmailRelevance({ message: { ...message, body }, bodyText: body }).decision, "analyze");
+});
