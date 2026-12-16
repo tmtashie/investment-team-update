@@ -144,6 +144,22 @@ function normalizeSenderList(value) {
     .filter(Boolean);
 }
 
+// Subject cues only: never infer funding, a due date, payment instructions,
+// investment identity or a material change from a heading alone.
+function historicalAttentionForSubject(subject) {
+  const value=cleanString(subject,500);
+  if (/\b(?:capital\s+call|capital contribution notice|drawdown notice|funding notice)\b/i.test(value)) {
+    return {kind:"funding-action",priority:1,label:"Possible funding action — verify the source"};
+  }
+  if (/\b(?:distribution notice|capital account statement|capital account report)\b/i.test(value)) {
+    return {kind:"fund-notice",priority:2,label:"Possible fund notice — review"};
+  }
+  if (/\b(?:investor update|portfolio update|quarterly (?:report|update|letter)|annual (?:report|update|letter)|newsletter)\b/i.test(value)) {
+    return {kind:"portfolio-report",priority:3,label:"Possible portfolio reporting — verify relevance"};
+  }
+  return null;
+}
+
 function senderAllowed(sender, allowedSenders, allowedDomains) {
   return senderAllowlistOutcome(sender, allowedSenders, allowedDomains).allowed;
 }
@@ -1091,11 +1107,38 @@ function createAiEmailIntakeService({
       seen.add(message.internetMessageId);
       messages.push({graphMessageId:message.graphMessageId,internetMessageId:message.internetMessageId,sender:message.sender,
         subject:cleanString(message.subject,500),receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments===true,
-        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason});
+        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason,attention:historicalAttentionForSubject(message.subject)});
     }
     return {configured:true,source:"historical-metadata-only",window,folderName:run.folderName,configuredSenderCount:exact.size,
       scannedMessages:run.scannedMessages,pagesScanned:run.pagesScanned,scanLimitReached:run.scanLimitReached===true,
       maxPages:run.maxPages,maxCandidates:run.maxCandidates,routingPageSize:run.routingPageSize,messages};
+  }
+
+  // Recent preserved source dispositions only. No Graph, AI, writes, or
+  // approval changes. Do not expose sources with any prior proposal.
+  function listHistoricalAttention({user,now=new Date()}={}) {
+    if(user?.role!=="master-editor")throw Object.assign(new Error("Master Editor access is required."),{statusCode:403});
+    if(!historicalExactSenders().size)throw Object.assign(new Error("Explicit approved sender addresses are required."),{statusCode:403});
+    if(typeof stateService.readState!=="function")throw Object.assign(new Error("Source history unavailable."),{statusCode:502});
+    const since=now.getTime()-30*86400000;
+    const candidates=stateService.readState().flatMap(entry=>{
+      const attention=historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
+      if(!attention || entry.status!=="skipped" || (entry.proposalIds||[]).length ||
+        !Number.isFinite(stamp)||stamp<since||stamp>now.getTime()||
+        !historicalExactSenders().has(cleanString(entry.sender,320).toLowerCase())||
+        !senderAllowed(entry.sender,senderAllowlist,domainAllowlist))return [];
+      return [{entry,attention,stamp}];
+    }).sort((a,b)=>a.attention.priority-b.attention.priority||b.stamp-a.stamp);
+    const rows=[],seen=new Set();
+    for(const {entry,attention} of candidates.slice(0,100)){
+      if(seen.has(entry.internetMessageId))continue;
+      const eligible=classifyHistoricalMessage(entry,now);
+      if(eligible?.status!=="previously-skipped")continue;
+      seen.add(entry.internetMessageId);
+      rows.push({graphMessageId:entry.graphMessageId,internetMessageId:entry.internetMessageId,sender:entry.sender,receivedDateTime:entry.receivedDateTime,
+        subject:entry.subject,hasAttachments:false,eligibilityStatus:eligible.status,eligibilityReason:"Preserved skipped source; no pending proposal. Inspection is optional and read-only.",attention});
+    }
+    return {source:"preserved-skipped-metadata",lookbackDays:30,partial:candidates.length>100||rows.length>20,messages:rows.slice(0,20)};
   }
 
   // Called only with a server-issued, authenticated preview selection. Revalidate
@@ -1150,12 +1193,13 @@ function createAiEmailIntakeService({
       mailbox:message.mailbox,folderId:message.folderId,subject:message.subject,sender:message.sender,receivedDateTime:message.receivedDateTime,
       attachmentHashes:processed.attachmentHashes,attachments:processed.documents,processedAt:analyzedAt,proposalIds,status,error:"",
       analysisAudits:processed.children.map(child=>child.audit).filter(Boolean),dispositionReason:reason});
-    return {...resultSkeleton(message),status,reason,proposalIds,proposalsCreated:proposalIds.length,children:processed.children};
+    return {...resultSkeleton(message),status,reason,proposalIds,proposalsCreated:proposalIds.length,children:processed.children,
+      ...(status==="skipped"&&historicalAttentionForSubject(message.subject)?{attention:historicalAttentionForSubject(message.subject)}:{})};
   }
 
   // Explicit master-editor inspection of a preserved skipped source. Read only:
   // no analysis call, proposal creation, state reservation, or attachment writes.
-  async function inspectSkippedSource({ user, graphMessageId } = {}) {
+  async function inspectSkippedSource({ user, graphMessageId, expectedCandidate = null } = {}) {
     const reject = (message, statusCode) => Object.assign(new Error(message), { statusCode });
     if (user?.role !== "master-editor") throw reject("Master Editor access is required.", 403);
     if (typeof graphMessageId !== "string" || !graphMessageId.trim() || graphMessageId.length > 500) {
@@ -1168,6 +1212,10 @@ function createAiEmailIntakeService({
           !senderAllowed(entry.sender, senderAllowlist, domainAllowlist) || hasAnySourceProposal(entry)) {
         throw reject("Only a preserved, allowed, skipped source without prior proposals may be inspected.", 409);
       }
+      if(expectedCandidate && (expectedCandidate.graphMessageId!==entry.graphMessageId || expectedCandidate.internetMessageId!==entry.internetMessageId ||
+        cleanString(expectedCandidate.sender,320).toLowerCase()!==cleanString(entry.sender,320).toLowerCase() ||
+        Date.parse(expectedCandidate.receivedDateTime)!==Date.parse(entry.receivedDateTime) ||
+        expectedCandidate.eligibilityStatus!=="previously-skipped" || !historicalExactSenders().has(cleanString(entry.sender,320).toLowerCase())))throw reject("The selected historical source has changed.",409);
       return entry;
     }
     if (!senderAllowlist.length && !domainAllowlist.length) throw reject("An explicit intake allowlist is required.", 403);
@@ -1178,11 +1226,13 @@ function createAiEmailIntakeService({
     const message = await graphMailService.fetchIntakeMessageById(graphMessageId, {
       expectedInternetMessageId: entry.internetMessageId,
       selectMessage: candidate => senderAllowed(candidate.sender, senderAllowlist, domainAllowlist) &&
-        candidate.sender.toLowerCase() === entry.sender.toLowerCase()
+        candidate.sender.toLowerCase() === entry.sender.toLowerCase() &&
+        (!expectedCandidate || Date.parse(candidate.receivedDateTime)===Date.parse(expectedCandidate.receivedDateTime))
     });
     if (message.id !== graphMessageId || message.internetMessageId !== entry.internetMessageId ||
         !senderAllowed(message.sender, senderAllowlist, domainAllowlist) ||
-        message.sender.toLowerCase() !== entry.sender.toLowerCase()) {
+        (message.sender.toLowerCase() !== entry.sender.toLowerCase() ||
+        (expectedCandidate && Date.parse(message.receivedDateTime)!==Date.parse(expectedCandidate.receivedDateTime)))) {
       throw reject("Fetched source does not match the preserved skipped message.", 409);
     }
     const bodyText = normalizeEmailBody(message);
@@ -1214,8 +1264,12 @@ function createAiEmailIntakeService({
       matchReason: cleanString(audit.matchReason,1000),
       analyzedAt: cleanString(audit.analyzedAt,80)
     }));
+    const raw=cleanString(message.body,60000);
+    const originalText=cleanString(message.bodyContentType,40).toLowerCase()==="html"||/<\/?[a-z][\s\S]*>/i.test(raw)?htmlToText(raw):raw;
     return { subject: cleanString(message.subject,500), receivedDateTime: cleanString(message.receivedDateTime,80),
-      body: excerpt(bodyText,12000), attachments: [...attachments,...notParsed,...unresolved], audits };
+      body: excerpt(bodyText,12000),
+      ...(expectedCandidate?{originalBody:excerpt(originalText,12000)}:{}),
+      attachments: [...attachments,...notParsed,...unresolved], audits };
   }
 
   async function reanalyzeMessage({ user, graphMessageId, expectedInternetMessageId = "", recoverSkipped = false }) {
@@ -1341,6 +1395,7 @@ function createAiEmailIntakeService({
     normalizeEmailBody,
     previewEmails,
     previewHistoricalEmails,
+    listHistoricalAttention,
     recoverHistoricalSource,
     inspectSkippedSource,
     reanalyzeMessage
@@ -1361,7 +1416,8 @@ module.exports = {
   previewMessageEligibility,
   senderAllowlistOutcome,
   normalizeSenderList,
-  historicalPreviewWindow
+  historicalPreviewWindow,
+  historicalAttentionForSubject
 };
 
 
