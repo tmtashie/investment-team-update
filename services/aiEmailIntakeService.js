@@ -339,6 +339,42 @@ function buildSkippedAnalysisAudit({ analysis, source, reason, shouldCreatePropo
   };
 }
 
+
+// Calendar days are America/Chicago (including the 23/25-hour DST days).
+const historicalDayFormatter = new Intl.DateTimeFormat("en-CA", {timeZone:"America/Chicago",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+function calendarParts(value) {
+  return Object.fromEntries(historicalDayFormatter.formatToParts(value).map(({type,value})=>[type,value]));
+}
+function calendarDay(value) {
+  const parts=calendarParts(value);
+  return parts.year+"-"+parts.month+"-"+parts.day;
+}
+function utcCalendarDay(value) {
+  if (typeof value!=="string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return NaN;
+  const stamp=Date.parse(value+"T00:00:00Z");
+  return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0,10)===value ? stamp : NaN;
+}
+function centralMidnight(day) {
+  const stamp=utcCalendarDay(day);
+  if (!Number.isFinite(stamp)) return NaN;
+  for (const offset of [5,6]) {
+    const candidate=stamp+offset*3600000, parts=calendarParts(new Date(candidate));
+    if (calendarDay(new Date(candidate))===day && parts.hour==="00" && parts.minute==="00" && parts.second==="00") return candidate;
+  }
+  return NaN;
+}
+function historicalPreviewWindow(fromDate,throughDate,now=new Date()) {
+  const reject=()=>Object.assign(new Error("Select a valid Central date range of up to 30 calendar days within the past year, ending no later than today."),{statusCode:400});
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) throw reject();
+  const from=utcCalendarDay(fromDate), through=utcCalendarDay(throughDate), today=utcCalendarDay(calendarDay(now));
+  if (!Number.isFinite(from) || !Number.isFinite(through) || through<from || through>today ||
+      through-from>=30*86400000 || today-from>365*86400000) throw reject();
+  const untilDay=new Date(through+86400000).toISOString().slice(0,10);
+  const start=centralMidnight(fromDate), end=Math.min(centralMidnight(untilDay),now.getTime());
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end<=start) throw reject();
+  return {fromDate,throughDate,since:new Date(start).toISOString(),until:new Date(end).toISOString()};
+}
+
 function createAiEmailIntakeService({
   graphMailService,
   stateService,
@@ -1010,6 +1046,56 @@ function createAiEmailIntakeService({
     };
   }
 
+
+  // Discover candidate metadata only. No AI, body/attachment fetch, state
+  // reservation, checkpoint, proposal, upload, email or live record write.
+  async function previewHistoricalEmails({user,fromDate,throughDate,now=new Date()}={}) {
+    const reject=(message,statusCode)=>Object.assign(new Error(message),{statusCode});
+    if (user?.role!=="master-editor") throw reject("Master Editor access is required.",403);
+    const window=historicalPreviewWindow(fromDate,throughDate,now);
+    const exact=new Set(senderAllowlist.filter(sender=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(sender)));
+    if (!exact.size) throw reject("Historical preview requires explicit approved sender addresses.",403);
+    if (!graphMailService?.isConfigured() || typeof graphMailService.previewHistoricalIntakeMessages!=="function") {
+      throw reject("Historical Microsoft 365 preview is not configured.",400);
+    }
+    const inWindow=message=>{
+      const stamp=Date.parse(message.receivedDateTime);
+      return Number.isFinite(stamp) && stamp>=Date.parse(window.since) && stamp<Date.parse(window.until);
+    };
+    function classify(message) {
+      const id=cleanString(message.id||message.graphMessageId,500);
+      const internetMessageId=cleanString(message.internetMessageId,500);
+      const sender=cleanString(message.sender,320).toLowerCase();
+      if (!id || !internetMessageId || !exact.has(sender) || !senderAllowed(sender,senderAllowlist,domainAllowlist) || !inWindow(message)) return null;
+      const identity={id,graphMessageId:id,internetMessageId};
+      const prior=stateService.findByMessage(identity);
+      // Never rediscover a source with any existing/previous staged proposal.
+      if ((prior?.proposalIds||[]).length || hasAnySourceProposal(prior||identity)) return null;
+      if (!prior) return {status:"not-yet-ingested",reason:"No prior intake state or source proposal was found."};
+      if (prior.graphMessageId!==id || prior.internetMessageId!==internetMessageId ||
+          cleanString(prior.sender,320).toLowerCase()!==sender) return null;
+      if (prior.status==="skipped") return {status:"previously-skipped",reason:"Preserved skipped source without a previous proposal; review before recovery."};
+      if (["failed","reserved"].includes(prior.status) && previewMessageEligibility(identity,prior,{allowed:true},now).status==="eligible") {
+        return {status:"retry-eligible",reason:"An earlier failed or stale attempt may be reviewed before retry."};
+      }
+      return null;
+    }
+    const run=await graphMailService.previewHistoricalIntakeMessages({since:window.since,until:window.until,selectMessage:message=>Boolean(classify(message))});
+    const seen=new Set();
+    const messages=[];
+    for (const message of run.messages||[]) {
+      const eligibility=classify(message);
+      if (!eligibility || seen.has(message.internetMessageId)) continue;
+      seen.add(message.internetMessageId);
+      messages.push({graphMessageId:message.graphMessageId,internetMessageId:message.internetMessageId,sender:message.sender,
+        subject:cleanString(message.subject,500),receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments===true,
+        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason});
+    }
+    return {configured:true,source:"historical-metadata-only",window,folderName:run.folderName,configuredSenderCount:exact.size,
+      scannedMessages:run.scannedMessages,pagesScanned:run.pagesScanned,scanLimitReached:run.scanLimitReached===true,
+      maxPages:run.maxPages,maxCandidates:run.maxCandidates,messages};
+  }
+
   // Explicit master-editor inspection of a preserved skipped source. Read only:
   // no analysis call, proposal creation, state reservation, or attachment writes.
   async function inspectSkippedSource({ user, graphMessageId } = {}) {
@@ -1197,6 +1283,7 @@ function createAiEmailIntakeService({
     isMeaningfulBody,
     normalizeEmailBody,
     previewEmails,
+    previewHistoricalEmails,
     inspectSkippedSource,
     reanalyzeMessage
   };
@@ -1215,7 +1302,8 @@ module.exports = {
   normalizeEmailBody,
   previewMessageEligibility,
   senderAllowlistOutcome,
-  normalizeSenderList
+  normalizeSenderList,
+  historicalPreviewWindow
 };
 
 
