@@ -8119,12 +8119,26 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         summary.textContent="Review unique sender candidates ("+review.candidateCount+")";
         details.append(summary);
-        appendText(details,"Ordered by missing and older recorded reports, not investment urgency. A candidate is a saved contact, not independently verified authorization. "+review.domainHeldCount+" unique unapproved contacts fail the existing domain rule; "+review.internalHeldCount+" internal contacts are held for separate review. Verify shared contacts cover each linked position before approval.");
-        const chosen=new Set(), copy=document.createElement("button"), feedback=document.createElement("p");
+        appendText(details,"Ordered by missing and older recorded reports, not investment urgency. A candidate is a saved contact, not independently verified authorization. "+review.domainHeldCount+" unique unapproved contacts fail the existing domain rule; "+review.internalHeldCount+" internal contacts and "+review.consumerHeldCount+" consumer-email addresses are held for separate review. Verify shared contacts cover each linked position before approval.");
+        const chosen=new Set(), copy=document.createElement("button"), packetCopy=document.createElement("button"), feedback=document.createElement("p"), projection=document.createElement("p");
         copy.type="button"; copy.className="secondary-button"; copy.disabled=true;
         copy.textContent="Copy selected addresses for review";
+        packetCopy.type="button"; packetCopy.className="secondary-button"; packetCopy.disabled=true;
+        packetCopy.textContent="Copy exact batch for approval";
+        projection.className="update-meta"; projection.setAttribute("aria-live","polite");
         feedback.className="update-meta"; feedback.setAttribute("aria-live","polite");
-        const updateSelection=()=>{copy.disabled=!chosen.size || !navigator.clipboard?.writeText; feedback.textContent=chosen.size+" selected. Copying does not approve a sender.";};
+        const packet=()=>{
+          const builder=getAiUpdateSafety().buildBvSenderExpansionPacket;
+          return typeof builder==="function" ? builder(data,[...chosen]) : {ready:false,reason:"Refresh this page to load the latest batch review."};
+        };
+        const updateSelection=()=>{
+          const result=packet(), clipboard=Boolean(navigator.clipboard?.writeText);
+          copy.disabled=packetCopy.disabled=!result.ready || !clipboard;
+          feedback.textContent=chosen.size+" selected. Copying does not approve a sender.";
+          projection.textContent=result.ready
+            ? "If explicitly approved: "+result.currentSenders+" → "+result.projectedSenders+" exact monitored senders; "+result.currentMatches+" → "+result.projectedMatches+" of "+result.total+" saved contact matches. "+result.linkedCount+" linked positions; "+result.missing+" missing dated reports; "+result.older+" older than 90 days. "+(result.sharedCount?result.sharedCount+" shared contacts need scope verification. ":"")+"Projected contact matches, not reports received."
+            : result.reason;
+        };
         for (const candidate of review.candidates) {
           const row=document.createElement("div"); row.className="digest-preview-item";
           const label=document.createElement("label"), checkbox=document.createElement("input");
@@ -8142,13 +8156,22 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
           details.append(row);
         }
         copy.addEventListener("click",async()=>{
-          if (!current() || !chosen.size || copy.disabled) return;
+          if (!current() || copy.disabled) return;
+          const result=packet(); if (!result.ready) return;
           try {
-            await navigator.clipboard.writeText([...chosen].sort().join("\n"));
+            await navigator.clipboard.writeText(result.emails.join("\n"));
             if (current()) feedback.textContent="Copied "+chosen.size+" addresses for manual review only. No sender rule changed.";
           } catch { if (current()) feedback.textContent="Clipboard unavailable; review the selected addresses manually."; }
         });
-        details.append(copy,feedback); updateSelection();
+        packetCopy.addEventListener("click",async()=>{
+          if (!current() || packetCopy.disabled) return;
+          const result=packet(); if (!result.ready) return;
+          try {
+            await navigator.clipboard.writeText(result.text);
+            if (current()) feedback.textContent="Copied the exact proposed batch for manual review. No sender rule changed.";
+          } catch { if (current()) feedback.textContent="Clipboard unavailable; review the selected addresses manually."; }
+        });
+        details.append(projection,copy,packetCopy,feedback); updateSelection();
         output.append(details);
       }
       const groups=[
@@ -8162,7 +8185,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         summary.textContent=label+" ("+rows.length+")";
         details.append(summary);
-        for (const row of rows) appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:"")+(row.internalContact?" • Internal contact":""));
+        for (const row of rows) appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:"")+(row.internalContact?" • Internal contact":"")+(row.consumerEmailContact?" • Consumer email — verify separately":""));
         output.append(details);
       }
     } catch {
