@@ -93,3 +93,19 @@ test("one recovery runs in background and overlapping distinct requests are reje
   finish({checked:1,processed:1,proposalsCreated:1}); await tick();
   assert.equal(service.get(user).status,"completed");
 });
+test("Historical selection uses single-source recovery job and persists counts only",async()=>{
+ let records=[],actual,finish;
+ const service=createManualEmailIntakeRunService({read:()=>records,write:v=>{records=structuredClone(v)},runCheck:async opts=>{actual=opts;return new Promise(r=>{finish=r})}});
+ const candidate={graphMessageId:"private-id",internetMessageId:"private-internet-id"};
+ const started=service.start(user,{historicalCandidate:candidate,historicalRequestKey:"token"});
+ assert.equal(started.kind,"recovery");
+ assert.throws(()=>service.start(user,{historicalCandidate:candidate,historicalRequestKey:"different"}),{statusCode:409});
+ assert.throws(()=>service.start(user),{statusCode:409});
+ await tick();
+ assert.deepEqual(actual.historicalCandidate,candidate);
+ finish({checked:1,processed:1,failed:0,proposalsCreated:1,results:[]});
+ await tick();
+ assert.equal(service.get(user).progress.proposalsCreated,1);
+ assert.ok(!JSON.stringify(records).includes("private-id"));
+ assert.ok(!JSON.stringify(records).includes("token"));
+});
