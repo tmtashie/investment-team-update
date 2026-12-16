@@ -136,3 +136,14 @@ test("automatic briefing distinguishes current, stale, failed and incomplete mai
   assert.match(formatAutomaticMonitorBrief({...health,checkpointAt:"2026-12-16T02:30:00Z"},now),/No confirmed current checkpoint/);
   assert.match(formatAutomaticMonitorBrief(null,now),/unavailable/);
 });
+
+test("briefing distinguishes current sender count from a previous run's scope count",()=>{
+  const now=new Date("2026-12-16T02:00:00Z");
+  const health={enabled:true,configured:true,status:"idle",checkpointAt:"2026-12-16T01:45:00Z",lastCompletedAt:"2026-12-16T01:46:00Z",configuredSenderCount:12,lastFinishedSenderCount:4,counts:{}};
+  let text=formatAutomaticMonitorBrief(health,now);
+  assert.match(text,/Configured exact senders: 12/);
+  assert.match(text,/Last finished run sender count: 4/);
+  assert.match(text,/Sender count changed since the last finished run/);
+  assert.match(formatAutomaticMonitorBrief({...health,lastFinishedSenderCount:null},now),/Last finished run sender count unavailable/);
+  assert.doesNotMatch(formatAutomaticMonitorBrief({...health,lastFinishedSenderCount:12},now),/Sender count changed/);
+});

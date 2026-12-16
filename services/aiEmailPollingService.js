@@ -51,6 +51,11 @@ function addCounts(left, right) {
   return result;
 }
 
+// The count is evidence of the configured exact-sender scope, not of delivery or sender identity.
+function safeSenderScopeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function defaultState() {
   return {
     version: STATE_VERSION,
@@ -61,6 +66,7 @@ function defaultState() {
     lastAttemptAt: "",
     lastSuccessAt: "",
     lastCompletedAt: "",
+    lastFinishedSenderCount: null,
     lastRunId: "",
     consecutiveFailures: 0,
     nextRetryAt: "",
@@ -83,6 +89,7 @@ function normalizeState(value) {
     lastAttemptAt: cleanString(source.lastAttemptAt, 80),
     lastSuccessAt: cleanString(source.lastSuccessAt, 80),
     lastCompletedAt: cleanString(source.lastCompletedAt, 80),
+    lastFinishedSenderCount: safeSenderScopeCount(source.lastFinishedSenderCount),
     lastRunId: cleanString(source.lastRunId, 120),
     consecutiveFailures: Math.max(0, Number(source.consecutiveFailures) || 0),
     nextRetryAt: cleanString(source.nextRetryAt, 80),
@@ -105,6 +112,7 @@ function createAiEmailPollingService({
   readJsonFile,
   writeJsonFile,
   enabled = false,
+  configuredSenderCount = null,
   initialLookbackMinutes = 1440,
   overlapMinutes = 5,
   maxPagesPerRun = 10,
@@ -122,6 +130,7 @@ function createAiEmailPollingService({
   }
   const config = {
     enabled: Boolean(enabled),
+    configuredSenderCount: safeSenderScopeCount(configuredSenderCount),
     initialLookbackMinutes: boundedInteger(initialLookbackMinutes, 1440, 1, 60 * 24 * 30),
     overlapMinutes: boundedInteger(overlapMinutes, 5, 0, 60),
     maxPagesPerRun: boundedInteger(maxPagesPerRun, 10, 1, 100),
@@ -503,6 +512,7 @@ function createAiEmailPollingService({
         continuationCursor: cursor,
         lastSuccessAt: completedAt.toISOString(),
         lastCompletedAt: completedAt.toISOString(),
+        lastFinishedSenderCount: config.configuredSenderCount,
         consecutiveFailures: 0,
         nextRetryAt: "",
         lastError: "",
@@ -514,6 +524,7 @@ function createAiEmailPollingService({
         httpStatus: backlogRemaining ? 202 : 200,
         runId,
         pagesProcessed: pageCount,
+        senderScopeCount: config.configuredSenderCount,
         backlogRemaining,
         checkpointAt: state.checkpointAt,
         counts: totals
@@ -529,6 +540,7 @@ function createAiEmailPollingService({
           status: "error",
           httpStatus: 503,
           runId,
+          senderScopeCount: config.configuredSenderCount,
           error: message,
           nextRetryAt: "",
           counts: totals
@@ -538,6 +550,7 @@ function createAiEmailPollingService({
         ...state,
         status: "error",
         lastCompletedAt: failedAt.toISOString(),
+        lastFinishedSenderCount: config.configuredSenderCount,
         consecutiveFailures,
         nextRetryAt: new Date(failedAt.getTime() + retryDelay).toISOString(),
         lastError: message,
@@ -549,6 +562,7 @@ function createAiEmailPollingService({
         status: "error",
         httpStatus: 503,
         runId,
+        senderScopeCount: config.configuredSenderCount,
         error: message,
         nextRetryAt: state.nextRetryAt,
         counts: totals

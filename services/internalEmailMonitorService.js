@@ -25,6 +25,9 @@ function safeCounts(value) {
   return Object.fromEntries(COUNT_KEYS.map(key => [key,
     Number.isSafeInteger(value?.[key]) && value[key] >= 0 ? value[key] : null]));
 }
+function safeScopeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 function safeTime(value) {
   if (typeof value !== "string" || !value || !Number.isFinite(Date.parse(value))) return "";
   return new Date(value).toISOString();
@@ -36,6 +39,8 @@ function summarizeMonitorHealth(polling, internal) {
     enabled: internal?.enabled === true,
     configured: internal?.configured === true,
     intervalMinutes: 15,
+    configuredSenderCount: safeScopeCount(polling?.config?.configuredSenderCount),
+    lastFinishedSenderCount: state.lastCompletedAt ? safeScopeCount(state.lastFinishedSenderCount) : null,
     status,
     lastAttemptAt: safeTime(state.lastAttemptAt),
     lastCompletedAt: safeTime(state.lastCompletedAt),
@@ -50,6 +55,7 @@ function summarizeMonitorHealth(polling, internal) {
 function monitorRunLog(outcome, result) {
   const safeOutcome = ["completed", "catching-up", "deferred", "locked", "error"].includes(outcome) ? outcome : "unknown";
   return { outcome: safeOutcome, counts: safeCounts(result?.counts),
+    senderScopeCount: ["completed", "catching-up", "error"].includes(safeOutcome) ? safeScopeCount(result?.senderScopeCount) : null,
     pages: Number.isSafeInteger(result?.pagesProcessed) && result.pagesProcessed >= 0 ? result.pagesProcessed : null,
     backlogRemaining: result?.backlogRemaining === true };
 }

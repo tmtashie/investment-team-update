@@ -11,7 +11,7 @@ const { createAiUpdateProposalService } = require("./services/aiUpdateProposalSe
 const {
   applyApprovedAiUpdateProposalToInvestment
 } = require("./services/aiUpdateProposalApplyService");
-const { createAiEmailIntakeService } = require("./services/aiEmailIntakeService");
+const { createAiEmailIntakeService, normalizeSenderList } = require("./services/aiEmailIntakeService");
 const { createBvIntelligenceAgent } = require("./services/bvIntelligenceAgent");
 const { createBvBriefSnapshot, readSnapshotRows, buildBvPortfolioRecords, buildBvSenderCoverage } = require("./services/bvBriefSnapshotService");
 const { createBvBriefDelivery, DeliveryError } = require("./services/bvBriefDeliveryService");
@@ -1589,6 +1589,8 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
   onError: () => console.error("Manual email intake job or status persistence failed.")
 });
 
+// Count the normalized exact addresses without logging the addresses.
+const configuredAutomaticSenderCount = new Set(normalizeSenderList(process.env.AI_EMAIL_ALLOWED_SENDERS || "").filter(sender=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(sender))).size;
 const aiEmailPollingService = createAiEmailPollingService({
   stateFile: AI_EMAIL_POLLING_STATE_FILE,
   lockFile: AI_EMAIL_POLLING_LOCK_FILE,
@@ -1596,6 +1598,7 @@ const aiEmailPollingService = createAiEmailPollingService({
   readJsonFile,
   writeJsonFile,
   enabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
+  configuredSenderCount: configuredAutomaticSenderCount,
   initialLookbackMinutes: process.env.AI_EMAIL_POLL_INITIAL_LOOKBACK_MINUTES,
   overlapMinutes: process.env.AI_EMAIL_POLL_OVERLAP_MINUTES,
   maxPagesPerRun: process.env.AI_EMAIL_POLL_MAX_PAGES_PER_RUN,

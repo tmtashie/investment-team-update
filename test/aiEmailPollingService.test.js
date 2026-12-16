@@ -1141,3 +1141,29 @@ test("lease release serializes with competing stale recovery", (t) => {
 
 
 
+
+test("scope count is persisted only on a finished run and is not retroactively inferred",async(t)=>{
+  const h=createHarness(t,{configuredSenderCount:12,checkForNewEmails:async()=>({configured:true,checked:0,processed:0,failed:0})});
+  h.writeJsonFile(h.stateFile,{status:"idle",lastCompletedAt:"2026-10-29T11:00:00.000Z",checkpointAt:"2026-10-29T11:00:00.000Z"});
+  assert.equal(h.service.getStatus().config.configuredSenderCount,12);
+  assert.equal(h.service.readState().lastFinishedSenderCount,null);
+  const result=await h.service.runScheduled({user:monitorUser});
+  assert.equal(result.status,"completed");
+  assert.equal(result.senderScopeCount,12);
+  assert.equal(h.service.readState().lastFinishedSenderCount,12);
+});
+test("scope count reports the finished run even when catching up or failing without advancing checkpoint",async(t)=>{
+  const h=createHarness(t,{configuredSenderCount:12,maxPagesPerRun:1,checkForNewEmails:async()=>({configured:true,checked:0,failed:0,continuationCursor:"next"})});
+  h.writeJsonFile(h.stateFile,{status:"idle",checkpointAt:"2026-10-29T11:00:00.000Z",lastFinishedSenderCount:4});
+  const r=await h.service.runScheduled({user:monitorUser});
+  assert.equal(r.status,"catching-up");
+  assert.equal(r.senderScopeCount,12);
+  assert.equal(h.service.readState().checkpointAt,"2026-10-29T11:00:00.000Z");
+  assert.equal(h.service.readState().lastFinishedSenderCount,12);
+  const failing=createHarness(t,{configuredSenderCount:12,checkForNewEmails:async()=>{throw Error("provider failure");}});
+  failing.writeJsonFile(failing.stateFile,{status:"idle",checkpointAt:"2026-10-29T11:00:00.000Z",lastFinishedSenderCount:4});
+  const failed=await failing.service.runScheduled({user:monitorUser});
+  assert.equal(failed.status,"error");assert.equal(failed.senderScopeCount,12);
+  assert.equal(failing.service.readState().lastFinishedSenderCount,12);
+  assert.equal(failing.service.readState().checkpointAt,"2026-10-29T11:00:00.000Z");
+});

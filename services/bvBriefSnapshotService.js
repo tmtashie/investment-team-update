@@ -37,6 +37,13 @@ function formatAutomaticMonitorBrief(health, now = new Date()) {
     "No confirmed current checkpoint";
   lines.push("15-minute restricted sender monitoring • " + state + ".");
   if (checkpoint) lines.push("Last completed coverage checkpoint (UTC): " + checkpoint + ".");
+  if (Number.isSafeInteger(health.configuredSenderCount) && health.configuredSenderCount >= 0) {
+    lines.push("Configured exact senders: " + health.configuredSenderCount + ".");
+    if (completed && Number.isSafeInteger(health.lastFinishedSenderCount) && health.lastFinishedSenderCount >= 0) {
+      lines.push("Last finished run sender count: " + health.lastFinishedSenderCount + ".");
+      if (health.configuredSenderCount !== health.lastFinishedSenderCount) lines.push("Sender count changed since the last finished run. Await a new run; no historical coverage is inferred.");
+    } else lines.push("Last finished run sender count unavailable.");
+  }
   if (completed && !health.lockActive && health.status !== "running") {
     const count = key => Number.isSafeInteger(health.counts?.[key]) && health.counts[key] >= 0 ? health.counts[key] : "unknown";
     lines.push("Last finished run (UTC): " + completed + " — checked " + count("checked") + "; processed " + count("processed") + "; skipped " + count("skipped") + "; failed " + count("failed") + "; proposals staged " + count("proposalsCreated") + ".");

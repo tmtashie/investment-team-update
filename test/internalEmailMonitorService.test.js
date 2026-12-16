@@ -73,7 +73,19 @@ test("monitor health uses persistent state, omits private data, and does not inv
 test("automatic log reports bounded aggregate counts and excludes provider details", async()=>{
   const {createInternalEmailMonitor,createIntakeCoordinator}=require("../services/internalEmailMonitorService");
   const logs=[];
-  const monitor=createInternalEmailMonitor({config:()=>settings,coordinator:createIntakeCoordinator(),poll:async()=>({status:"completed",pagesProcessed:1,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},runId:"PRIVATE",error:"PRIVATE"}),onOutcome:(outcome,log)=>logs.push(log)});
+  const monitor=createInternalEmailMonitor({config:()=>settings,coordinator:createIntakeCoordinator(),poll:async()=>({status:"completed",pagesProcessed:1,senderScopeCount:12,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},runId:"PRIVATE",error:"PRIVATE"}),onOutcome:(outcome,log)=>logs.push(log)});
   assert.equal(await monitor.tick(),"completed");
-  assert.deepEqual(logs,[{outcome:"completed",pages:1,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},backlogRemaining:false}]);
+  assert.deepEqual(logs,[{outcome:"completed",pages:1,senderScopeCount:12,counts:{checked:5,processed:2,skipped:3,failed:0,proposalsCreated:1},backlogRemaining:false}]);
+});
+
+test("scope count never exposes sender identities and does not fill in historical scope",()=>{
+  const {summarizeMonitorHealth,monitorRunLog}=require("../services/internalEmailMonitorService");
+  const polling={config:{configuredSenderCount:12,privateSenders:"PRIVATE"},state:{status:"idle",lastCompletedAt:"2026-12-16T01:00:00Z",lastFinishedSenderCount:4,rawSenders:"PRIVATE"}};
+  const health=summarizeMonitorHealth(polling,{enabled:true,configured:true});
+  assert.equal(health.configuredSenderCount,12);assert.equal(health.lastFinishedSenderCount,4);
+  assert.doesNotMatch(JSON.stringify(health),/PRIVATE/);
+  assert.equal(summarizeMonitorHealth({...polling,state:{status:"idle",lastCompletedAt:"2026-12-16T01:00:00Z"}},{enabled:true,configured:true}).lastFinishedSenderCount,null);
+  assert.equal(monitorRunLog("deferred",{senderScopeCount:12}).senderScopeCount,null);
+  assert.equal(monitorRunLog("completed",{senderScopeCount:12}).senderScopeCount,12);
+  assert.equal(monitorRunLog("completed",{senderScopeCount:"12"}).senderScopeCount,null);
 });
