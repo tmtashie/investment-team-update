@@ -1648,7 +1648,8 @@ const bvBriefSnapshot = createBvBriefSnapshot({
     automaticMonitoring:{enabled:AI_EMAIL_AUTO_MONITOR_ENABLED,configured:automaticEmailMonitorConfigured()}
   }),
   getManualRun:user=>AI_EMAIL_INTAKE_ENABLED ? manualEmailIntakeRuns.get(user) : undefined,
-  getMonitorHealth:()=>summarizeMonitorHealth(aiEmailPollingService.getStatus(), internalEmailMonitor.status())
+  getMonitorHealth:()=>summarizeMonitorHealth(aiEmailPollingService.getStatus(), internalEmailMonitor.status()),
+  getHistoricalAttention:(user,now)=>aiEmailIntakeService.listHistoricalAttention({user,now})
 });
 
 // This pilot cannot send unless an operator explicitly enables it and names an
