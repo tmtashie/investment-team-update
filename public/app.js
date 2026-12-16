@@ -12262,6 +12262,32 @@ async function inspectSkippedSourceClick(event,historical=null) {
     // The historical audit is read-only even for newly discovered funding
     // notices. Do not offer task, approval, payment or recovery actions here.
     if (historical) {
+      if(result.recoveryPreview){
+        const preview=result.recoveryPreview;
+        const details=document.createElement("details");
+        details.className="digest-preview-item";
+        const heading=document.createElement("summary");
+        heading.textContent=preview.status==="preview-only"?"Historical update recovery preview (read only)":"Historical report recovery — needs review";
+        details.append(heading);
+        const summary=document.createElement("p");
+        summary.textContent=preview.status==="preview-only"?
+          preview.company+" • "+preview.entity+" • "+preview.period+" • "+preview.filename:
+          "No recovery preview was prepared.";
+        details.append(summary);
+        const caution=document.createElement("p");
+        caution.textContent=preview.reason||"Review the source manually. No records were changed.";
+        details.append(caution);
+        if(preview.status==="preview-only"){
+          const label=document.createElement("h4");label.textContent="Source passages to verify";details.append(label);
+          for(const item of preview.passages||[]){
+            const evidence=document.createElement("article");
+            const name=document.createElement("p");name.textContent=item.topic+" • PDF page "+item.page;
+            const quote=document.createElement("blockquote");quote.style.whiteSpace="pre-wrap";quote.textContent=item.text;
+            evidence.append(name,quote);details.append(evidence);
+          }
+        }
+        panel.insertBefore(details,output);
+      }
       for(const item of result.attachments||[]){
         if(!item.continuation)continue;
         const section=document.createElement("section");

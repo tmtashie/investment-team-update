@@ -1,12 +1,12 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {createAiEmailIntakeService,historicalReportIdentity}=require("../services/aiEmailIntakeService");
+const {createAiEmailIntakeService,historicalReportIdentity,historicalQuarterLabels,historicalRecoveryPreview,historicalReportPassages}=require("../services/aiEmailIntakeService");
 const master={email:"master@example.test",role:"master-editor"};
 const now=new Date("2026-12-16T06:00:00Z");
 const sender="approved@example.test";
 const candidate={graphMessageId:"source",internetMessageId:"<source@example.test>",sender,
   receivedDateTime:"2026-12-02T12:00:00Z",eligibilityStatus:"not-yet-ingested"};
-function setup({state=null,existing=false,changed={},race="",allowedSenders=sender,withPdfs=false,subject="Quarterly investor report",investments=[],visible=investments,extractedText="PDF evidence "+"z".repeat(15000)}={}){
+function setup({state=null,existing=false,changed={},race="",allowedSenders=sender,withPdfs=false,subject="Quarterly investor report",investments=[],visible=investments,reportProposals=[],extractedText="PDF evidence "+"z".repeat(15000)}={}){
   let prior=state,hasProposal=existing,metadataReads=0,bodyReads=0,pdfReads=0,writeCalls=0;
   const forbidden=()=>{writeCalls++;throw Error("Unexpected analysis, communication or persistence");};
   const msg={...candidate,id:candidate.graphMessageId,subject,body:"Current report.\nBegin forwarded message:\nOriginal shareholder letter.\n"+"x".repeat(14000),bodyContentType:"text",
@@ -32,7 +32,7 @@ function setup({state=null,existing=false,changed={},race="",allowedSenders=send
     hasAnySourceProposal:()=>hasProposal,sourceProposalSnapshot:forbidden,
     saveAiUpdateProposal:forbidden,saveUpload:forbidden,reconcilePendingSourceOpportunities:forbidden,
     analyzeAiUpdate:forbidden,analyzePotentialNewDeals:forbidden,
-    readInvestments:()=>investments,filterInvestmentsForUser:()=>visible,
+    readInvestments:()=>investments,readReportProposals:()=>reportProposals,filterInvestmentsForUser:()=>visible,
     extractPdfTextFromUpload:async()=>{pdfReads++;if(race==="during-pdf")change();return {combinedText:extractedText};}
   });
   return {service,run:(selected=candidate,user=master,attachmentSelection=null)=>service.inspectHistoricalSource({user,candidate:selected,now,attachmentSelection}),
@@ -194,4 +194,75 @@ test("historical inspection exposes a candidate without AI, persistence, or port
   assert.equal(initial.investmentIdentity.entity,holding.entity);
   assert.equal((await s.run(candidate,master,initial.attachments[0].continuation)).investmentIdentity,undefined);
   assert.equal(s.counts().writeCalls,0);
+});
+
+const quarterlyText=[
+  "Page 1:\nExample Theory investor letter 3Q26. Revenue and assets under management are discussed. Run rate revenue was reported as $1.4 million.",
+  "Page 2:\nThe proposed bridge is not funded. See the liquidity section later. Customer count was 43 and new customers increased.",
+  "Page 3:\nCash flow and liquidity. Recurring cash burn rate was reported at approximately $20K per month. Total liquidity was $521K as of quarter end. Customer churn increased."
+].join("\n\n");
+const quarterlyHolding={...holding,reportUpdates:[]};
+const quarterlyDocument={name:reportName,text:quarterlyText};
+const recovery=({row=quarterlyHolding,document=quarterlyDocument,subject=reportSubject,date="2026-12-02T12:00:00Z",proposals=[]}={})=>
+  historicalRecoveryPreview({message:{subject,receivedDateTime:date},match:{row,document},readReportProposals:()=>proposals});
+
+test("quarterly labels are explicit, consistent and recognize reversed and abbreviated years",()=>{
+  for(const label of ["3Q26 Investor Letter","2026 Q3 quarterly report","Q3 2026","Q3-26","Q3'26","Q32026"]){
+    assert.deepEqual(historicalQuarterLabels(label),["Q3 2026"]);
+  }
+  assert.deepEqual(historicalQuarterLabels("as of 9/30/2026"),[]);
+  assert.deepEqual(historicalQuarterLabels("Q3 2026 and Q4 2026"),["Q3 2026","Q4 2026"]);
+  assert.deepEqual(historicalQuarterLabels("Q326v"),[]);
+});
+test("preview locates exact bounded passages and labels the reporting period without creating facts",()=>{
+  const result=recovery();
+  assert.equal(result.status,"preview-only");assert.equal(result.period,"Q3 2026");
+  assert.equal(result.company,holding.company);assert.equal(result.entity,holding.entity);
+  assert.match(result.reason,/not proof of no duplicate/);
+  assert.equal(result.proposedChanges,undefined);assert.equal(result.proposalId,undefined);
+  assert.ok(result.passages.length>=5);assert.ok(result.passages.length<=6);
+  const cash=result.passages.find(item=>item.topic==="Cash burn");
+  const liquid=result.passages.find(item=>item.topic==="Liquidity");
+  assert.equal(cash.page,3);assert.equal(liquid.page,3);assert.match(liquid.text,/Total liquidity was/);
+  for(const item of result.passages){
+    assert.equal(item.text,quarterlyText.slice(item.start,item.end));assert.ok(item.text.length<=370);
+  }
+  assert.deepEqual(historicalReportPassages("Page 2:\nRevenue reported"),[]);
+});
+test("duplicate screening includes alternate-source saved reports and all proposal states",()=>{
+  for(const options of [
+    {row:{...quarterlyHolding,reportUpdates:[{title:"Previous Q3 2026 report"}]}},
+    {row:{...quarterlyHolding,reportUpdates:[{aiSourceFilename:reportName.toUpperCase()}]}},
+    {proposals:[{investmentId:holding.id,status:"rejected",subject:"Fwd: Example Theory Q3 2026 update"}]},
+    {proposals:[{investmentId:holding.id,status:"pending",extractedData:{source:{filename:reportName}}}]},
+    {proposals:[{investmentId:holding.id,status:"approved",subject:"Earlier 3Q26 report"}]}
+  ])assert.equal(recovery(options).status,"blocked");
+  assert.equal(recovery({proposals:[{investmentId:"another",subject:"Q3 2026 quarterly report"}]}).status,"preview-only");
+  assert.equal(recovery({row:{...quarterlyHolding,reportUpdates:[{title:"Q2 2026 report"}]}}).status,"preview-only");
+});
+test("recovery preview refuses missing history, mismatched/future periods, unsupported or truncated documents",()=>{
+  for(const options of [
+    {row:holding},{proposals:null},{document:null},
+    {document:{...quarterlyDocument,name:"Q4 2026 report.pdf"}},
+    {subject:"Example Theory quarterly report"},
+    {date:"2026-08-01T00:00:00Z"},
+    {document:{...quarterlyDocument,text:"x".repeat(60000)}},
+    {document:{...quarterlyDocument,text:"unlabeled revenue ".repeat(100)}}
+  ])assert.equal(recovery(options).status,"blocked");
+  assert.equal(historicalRecoveryPreview({message:{subject:reportSubject,receivedDateTime:"2026-12-02"},match:{row:quarterlyHolding,document:quarterlyDocument},readReportProposals:()=>{throw Error("unavailable")}}).status,"blocked");
+});
+test("production inspection exposes only a non-persisting matched PDF recovery preview and checks prior proposals",async()=>{
+  const pdf={id:"quarterly",name:reportName,isPdf:true,contentBytes:"YQ=="};
+  const parameters={subject:reportSubject,changed:{hasAttachments:true,attachments:[pdf],pdfAttachments:[pdf]},
+    investments:[quarterlyHolding],extractedText:quarterlyText};
+  const s=setup(parameters);const result=await s.run();
+  assert.equal(result.recoveryPreview.status,"preview-only");
+  assert.equal(result.recoveryPreview.entity,holding.entity);
+  assert.equal(s.counts().writeCalls,0);
+  const duplicated=setup({...parameters,reportProposals:[{investmentId:holding.id,subject:"Q3 2026 prior report"}]});
+  assert.equal((await duplicated.run()).recoveryPreview.status,"blocked");
+  assert.equal(duplicated.counts().writeCalls,0);
+  const hidden=setup({...parameters,visible:[]});
+  assert.equal((await hidden.run()).recoveryPreview,undefined);
+  assert.equal(hidden.counts().writeCalls,0);
 });

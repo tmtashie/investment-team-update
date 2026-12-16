@@ -250,7 +250,7 @@ function resolveForwardedPortfolioMatch({forward,source,investments=[],restricte
 // Identity evidence only. A unique saved position is not proof that the source
 // describes that investor, proves its metrics, or is safe to stage. Do not use
 // this diagnostic for automated intake, payment, approval or recovery.
-function historicalReportIdentity({message,bodyText,prepared,investments,visibleIds}) {
+function historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch=()=>{}}) {
   const unresolved=(reason)=>({status:"unresolved",reason});
   const subject=cleanString(message?.subject,500);
   if(historicalAttentionForSubject(subject)?.kind!=="portfolio-report"){
@@ -299,8 +299,88 @@ function historicalReportIdentity({message,bodyText,prepared,investments,visible
     }
     evidence=isForward?"Exact saved name is in the report subject and bounded forwarded report text; quoted headers are unverified.":"Exact saved name is in the report subject and current report text.";
   }
+  onMatch({row,document:documents[0]||null});
   return {status:"candidate",company:cleanString(row.company,200),entity:cleanString(row.entity,120),evidence,
     reason:"Identity candidate only. Verify the investor, reporting period, source facts and any fund series manually. No proposal or portfolio change was made."};
+}
+
+// Only explicit calendar-quarter labels. Do not infer reporting periods from
+// an email receipt date, an arbitrary date in a source, or a financial amount.
+function historicalQuarterLabels(value) {
+  const text=cleanString(value,2000);
+  const periods=new Set();
+  const add=(q,y)=>{const year=Number(y)+(String(y).length===2?2000:0);if(year>=2000&&year<=2099)periods.add("Q"+q+" "+year);};
+  for(const m of text.matchAll(/\bQ([1-4])\s*[-']?\s*(20\d{2}|\d{2})\b/gi))add(m[1],m[2]);
+  for(const m of text.matchAll(/\b([1-4])Q\s*[-']?\s*(20\d{2}|\d{2})\b/gi))add(m[1],m[2]);
+  for(const m of text.matchAll(/\b(20\d{2})\s*[- ]?\s*Q([1-4])\b/gi))add(m[2],m[1]);
+  return [...periods];
+}
+
+function historicalReportPassages(text) {
+  // Preserve verbatim extracted text and page/offset provenance. These are
+  // review excerpts, not extracted facts, proposed field values or advice.
+  const markers=[...text.matchAll(/(?:^|\n)Page\s+(\d+):[ \t]*\r?\n/g)];
+  if(!markers.length || markers.length>200 || markers.some((m,i)=>Number(m[1])!==i+1))return [];
+  const pages=markers.map((m,i)=>({page:Number(m[1]),start:m.index+m[0].length,
+    end:i+1<markers.length?markers[i+1].index:text.length}));
+  const topics=[
+    ["Revenue",[/\brun[ -]+rate revenue\b/i,/\b(?:annual|monthly) recurring revenue\b/i,/\b(?:revenue growth|recurring revenue|revenue)\b/i]],
+    ["Customers",[/\bcustomer count\b/i,/\bnew customers\b/i,/\b(?:customer growth|customer teams|customers)\b/i]],
+    ["Cash burn",[/\brecurring cash burn rate\b/i,/\b(?:cash burn rate|cash burn|monthly burn)\b/i]],
+    ["Liquidity",[/\btotal liquidity\b/i,/\b(?:cash on hand|cash balance|cash runway)\b/i,/\b(?:liquidity position|liquidity)\b/i]],
+    ["Assets under management",[/\bassets under management\b/i,/\bfirm[ -]+wide AUM\b/i,/\bAUM\b/i]],
+    ["Operating risks",[/\bcustomer churn\b/i,/\b(?:churn|headwinds|cash flow challenges|underperformance|operating risks)\b/i]]
+  ];
+  const evidence=[];
+  for(const [topic,patterns] of topics){
+    // Prefer a specific phrase anywhere in the PDF over an early generic
+    // mention. Keep surrounding exact text; never normalize it into a claim.
+    let found=false;
+    for(const pattern of patterns){
+      for(const page of pages){
+        const body=text.slice(page.start,page.end);
+        const match=pattern.exec(body);
+        if(!match)continue;
+        const before=Math.max(0,match.index-105),after=Math.min(body.length,match.index+match[0].length+220);
+        const start=page.start+before,end=page.start+after;
+        evidence.push({topic,page:page.page,start,end,text:text.slice(start,end)});
+        found=true;break;
+      }
+      if(found)break;
+    }
+  }
+  return evidence;
+}
+
+// This is a non-persisting, bounded recovery preview only. It deliberately
+// excludes financing, authorization, valuation writes and every staging path.
+function historicalRecoveryPreview({message,match,readReportProposals}) {
+  const blocked=reason=>({status:"blocked",reason});
+  if(!match?.row||!match.document)return blocked("Only a uniquely matched quarterly report PDF is supported by this read-only recovery preview.");
+  const {row,document}=match;
+  const subjectPeriods=historicalQuarterLabels(message.subject),filePeriods=historicalQuarterLabels(document.name);
+  if(subjectPeriods.length!==1||filePeriods.length!==1||subjectPeriods[0]!==filePeriods[0])return blocked("The report subject and PDF filename must specify the same single calendar quarter.");
+  const period=subjectPeriods[0],q=Number(period[1]),year=Number(period.slice(3));
+  if(!Number.isFinite(Date.parse(message.receivedDateTime))||Date.UTC(year,q*3,1)>Date.parse(message.receivedDateTime))return blocked("The named quarter must have ended before the selected email was received.");
+  const text=document.text;
+  if(typeof text!=="string"||text.length<80||text.length>=60000)return blocked("The PDF extraction is empty, too short, or reaches the extraction limit. Review the underlying document manually.");
+  if(!Array.isArray(row.reportUpdates)||typeof readReportProposals!=="function")return blocked("Saved report/proposal history is unavailable for duplicate screening.");
+  const fileKey=value=>cleanString(value,2000).toLowerCase().replace(/\s+/g," ");
+  const filename=fileKey(document.name);
+  const sameReport=values=>values.some(value=>fileKey(value)===filename||historicalQuarterLabels(value).includes(period));
+  let pending;
+  try{pending=readReportProposals();}catch{return blocked("Saved report/proposal history is unavailable for duplicate screening.");}
+  if(!Array.isArray(pending))return blocked("Saved report/proposal history is unavailable for duplicate screening.");
+  if(row.reportUpdates.some(report=>report&&sameReport([report.title,report.reportPeriod,report.subjectLine,report.aiSourceFilename,report.aiSourceIdentifier]))||
+     pending.some(proposal=>proposal&&proposal.investmentId===row.id&&sameReport([proposal.subject,proposal.reportPeriod,proposal.sourceIdentifier,proposal.extractedData?.source?.filename]))) {
+    return blocked("A saved report or prior proposal may cover the same reporting quarter or document. Reconcile it before considering recovery.");
+  }
+  const passages=historicalReportPassages(text);
+  if(!passages.length)return blocked("No bounded page-labeled operational passages could be located. Review the source PDF manually.");
+  return {status:"preview-only",company:cleanString(row.company,200),entity:cleanString(row.entity,120),period,
+    filename:cleanString(document.name,500),receivedDateTime:cleanString(message.receivedDateTime,80),
+    extractedCharacters:text.length,passages,
+    reason:"No explicit same-quarter or filename match was found in this holding's saved report or proposal history. This is not proof of no duplicate. All passages are unverified extracted source text, not facts or authorization. No proposal, report, task or portfolio record was saved."};
 }
 
 function senderAllowed(sender, allowedSenders, allowedDomains) {
@@ -548,6 +628,7 @@ function createAiEmailIntakeService({
   hasAnySourceProposal = () => true,
   reconcilePendingSourceOpportunities,
   readInvestments,
+  readReportProposals,
   filterInvestmentsForUser,
   groupIntakePositions = (investments) => investments,
   entities = [],
@@ -1452,7 +1533,11 @@ function createAiEmailIntakeService({
         const investments=readInvestments();
         if(!Array.isArray(investments))throw Error("Invalid snapshot");
         const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(row=>row.id));
-        result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds});
+        let match;
+        result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch:value=>{match=value;}});
+        if(result.investmentIdentity.status==="candidate"){
+          result.recoveryPreview=historicalRecoveryPreview({message,match,readReportProposals});
+        }
       }catch{
         result.investmentIdentity={status:"unresolved",reason:"Saved holdings could not be checked. Review the source manually."};
       }
@@ -1731,7 +1816,10 @@ module.exports = {
   historicalAttentionForSubject,
   forwardedReviewPolicy,
   resolveForwardedPortfolioMatch,
-  historicalReportIdentity
+  historicalReportIdentity,
+  historicalQuarterLabels,
+  historicalReportPassages,
+  historicalRecoveryPreview
 };
 
 
