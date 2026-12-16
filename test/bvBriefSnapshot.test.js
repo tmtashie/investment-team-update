@@ -81,6 +81,8 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.equal(senderCoverage.total,2);
   assert.equal(senderCoverage.counts["approved-contact"],1);
   assert.equal(senderCoverage.counts["not-approved"],1);
+  assert.equal(senderCoverage.expansionReview.candidateCount,1);
+  assert.equal(senderCoverage.expansionReview.candidates[0].email,"candidate@example.test");
   assert.doesNotMatch(JSON.stringify(senderCoverage),/Restricted IRA|Restricted public|unrelated@example.test/);
   const delivery=base+"/api/bv-intelligence/delivery";
   assert.equal((await fetch(delivery)).status,401);
