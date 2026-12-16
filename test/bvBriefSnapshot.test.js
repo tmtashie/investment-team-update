@@ -63,6 +63,9 @@ test("authenticated server brief uses saved records only, respects role and filt
   assert.equal(body.brief.taskSummary.open,1);
   assert.equal(body.brief.proposalSummary.newPending.count,1);
   assert.equal(body.brief.proposalSummary.backlog.count,1);
+  assert.equal(body.brief.proposalSummary.reportingWindow.newPending.count,1);
+  assert.equal(body.brief.proposalSummary.reportingWindow.otherPending.count,1);
+  assert.match(body.text,/Reporting window: since .* at 7 AM Central/);
   assert.doesNotMatch(JSON.stringify(body),/Restricted IRA|Restricted public|Restricted task|Hidden details/);
   assert.match(body.text,/no reminder synchronization, email check, or delivery was triggered/);
   const master=await login("master@example.test");
