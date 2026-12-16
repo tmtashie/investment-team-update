@@ -600,6 +600,58 @@ function createMicrosoftGraphMailService({
     };
   }
 
+
+  // Bounded historical discovery. Reuse the validated chronological routing
+  // cursor in memory only; never hand a historical cursor to the live poller.
+  async function previewHistoricalIntakeMessages({ since, until, selectMessage } = {}) {
+    const start=Date.parse(since), end=Date.parse(until);
+    if (typeof selectMessage!=="function" || !Number.isFinite(start) || !Number.isFinite(end) ||
+        end<=start || end-start>31*86400000) throw graphError("A bounded historical window and scoped selector are required.",400);
+    const token=await getAccessToken();
+    const {canonicalMailboxId,...folder}=await resolveFolder(token);
+    const selected=[],seen=new Set(),seenCursors=new Set();
+    const maxPages=12,maxCandidates=20;
+    let continuationCursor="",scannedMessages=0,pagesScanned=0,scanLimitReached=false,reachedEnd=false;
+    const inWindow=message=>{
+      const stamp=Date.parse(message.receivedDateTime);
+      return Number.isFinite(stamp) && stamp>=start && stamp<end &&
+        Boolean(message.id && message.internetMessageId);
+    };
+    const eligible=message=>inWindow(message) && selectMessage(message);
+    for (let index=0;index<maxPages;index++) {
+      const page=await listScheduledMessages(token,folder.id,{since:new Date(start).toISOString(),continuationCursor,canonicalMailboxId,
+        selectMessage:message=>{
+          const stamp=Date.parse(message.receivedDateTime);
+          if (Number.isFinite(stamp) && stamp>=end) reachedEnd=true;
+          return eligible(message);
+        }});
+      if (page.scannedMessages>config.maxMessagesPerRun) throw graphError("Historical routing page exceeded its configured limit.",502);
+      pagesScanned++;
+      scannedMessages+=page.scannedMessages;
+      for (const candidate of page.messages) {
+        if (seen.has(candidate.internetMessageId)) continue;
+        seen.add(candidate.internetMessageId);
+        if (selected.length>=maxCandidates) {scanLimitReached=true;break;}
+        selected.push(candidate);
+      }
+      continuationCursor=page.continuationCursor;
+      // Ascending Graph query: the end of the chosen window has been reached.
+      if (scanLimitReached || !continuationCursor || reachedEnd) break;
+      if (selected.length>=maxCandidates || index===maxPages-1) {scanLimitReached=true;break;}
+      if (seenCursors.has(continuationCursor)) throw graphError("Historical routing returned a repeated cursor.",502);
+      seenCursors.add(continuationCursor);
+    }
+    const messages=[];
+    for (const candidate of selected) {
+      // Revalidate folder, both identities, sender, date, and current state.
+      // The detail request explicitly excludes body and attachment contents.
+      const message=await readSelectedMessage(token,folder.id,candidate,eligible,false);
+      messages.push({graphMessageId:message.id,internetMessageId:message.internetMessageId,sender:message.sender,
+        subject:message.subject,receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments});
+    }
+    return {folderName:folder.displayName,scannedMessages,pagesScanned,scanLimitReached,maxPages,maxCandidates,messages};
+  }
+
   async function fetchIntakeMessages({ since = "", continuationCursor = "", selectMessage } = {}) {
     if ((since || continuationCursor) && typeof selectMessage !== "function") {
       throw graphError("Scheduled intake requires a scoped message selector.", 400);
@@ -801,6 +853,7 @@ function createMicrosoftGraphMailService({
     listMessagesInFolder,
     listScheduledMessages,
     previewIntakeMessages,
+    previewHistoricalIntakeMessages,
     resolveFolder
   };
 }
