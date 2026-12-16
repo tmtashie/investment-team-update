@@ -5228,7 +5228,10 @@ const server = http.createServer(async (request, response) => {
       if (raw.some(row=>!row.createdAt || !Number.isFinite(Date.parse(row.createdAt)))) throw new Error("Investment chronology unavailable.");
       const investments=filterInvestmentsForUser(raw.map(normalizeInvestment),user);
       const records=buildBvPortfolioRecords(investments,{positionKey:getInvestmentPositionKey,normalizeEntity:normalizeEntityName});
-      const result=buildBvSenderCoverage(records,{allowedSenders:process.env.AI_EMAIL_ALLOWED_SENDERS,allowedDomains:process.env.AI_EMAIL_ALLOWED_DOMAINS,houseDomains:AI_EMAIL_HOUSE_DOMAINS});
+      const result=buildBvSenderCoverage(records,{
+        allowedSenders:process.env.AI_EMAIL_ALLOWED_SENDERS,allowedDomains:process.env.AI_EMAIL_ALLOWED_DOMAINS,houseDomains:AI_EMAIL_HOUSE_DOMAINS,
+        senderInvestmentScopes:process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES,sharedAdvisorSenders:process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS
+      });
       sendJson(response,200,result,headers);
     } catch {
       console.error("BV Intelligence saved-contact coverage unavailable.");
