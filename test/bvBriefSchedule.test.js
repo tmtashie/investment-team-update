@@ -3,7 +3,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const os=require("node:os");
 const path=require("node:path");
-const {createBvBriefSchedule,parseTime}=require("../services/bvBriefScheduleService");
+const {createBvBriefSchedule,parseTime,monitorReadiness}=require("../services/bvBriefScheduleService");
 const {createBvBriefDelivery}=require("../services/bvBriefDeliveryService");
 const {reportCalendarDate}=require("../public/aiUpdateSafety");
 const user={email:"master@example.test",role:"master-editor"};
@@ -18,9 +18,11 @@ function fixture(t) {
     now:()=>clock,snapshot:()=>({brief:{day:reportCalendarDate(clock.toISOString()),ready:true},text:"Fictional INTERNAL brief"}),
     send:async()=>{calls++;return provider();}};
   const delivery=createBvBriefDelivery(options);
-  const schedulerOptions={config:()=>config,delivery,now:()=>clock};
+  let healthOverrides={};
+  const getMonitorHealth=()=>({enabled:true,configured:true,status:"idle",counts:{failed:0},checkpointAt:clock.toISOString(),lastCompletedAt:clock.toISOString(),...healthOverrides});
+  const schedulerOptions={config:()=>config,delivery,now:()=>clock,getMonitorHealth};
   return {config,delivery,options,schedulerOptions,scheduler:createBvBriefSchedule(schedulerOptions),calls:()=>calls,
-    advance:value=>clock=new Date(value),provider:value=>provider=value};
+    advance:value=>clock=new Date(value),provider:value=>provider=value,health:value=>healthOverrides=value};
 }
 test("requires explicit schedule enablement, matching approved mailbox, master role and valid time",async t=>{
   const f=fixture(t);
@@ -79,4 +81,58 @@ test("overlapping scheduler ticks do not initiate additional attempts",async t=>
   finish({sent:true,id:"fake"});
   assert.equal(await pending,"accepted");
   assert.equal(f.calls(),1);
+});
+
+test("automatic delivery waits for a healthy checkpoint without reserving or sending",async t=>{
+  const f=fixture(t); f.config.enabled=true;
+  for(const [health,expected] of [
+    [{enabled:false},"monitor-unavailable"],
+    [{configured:false},"monitor-unavailable"],
+    [{lockActive:true},"monitor-running"],
+    [{status:"running"},"monitor-running"],
+    [{status:"error"},"monitor-failed-or-unconfirmed"],
+    [{counts:{failed:1}},"monitor-failed-or-unconfirmed"],
+    [{counts:{failed:null}},"monitor-failed-or-unconfirmed"],
+    [{backlogRemaining:true},"monitor-backlog"],
+    [{status:"catching-up"},"monitor-backlog"],
+    [{status:"unknown"},"monitor-unavailable"],
+    [{checkpointAt:"2026-12-16T12:14:00Z"},"monitor-stale-or-unconfirmed"],
+    [{checkpointAt:"2026-12-16T13:01:00Z"},"monitor-stale-or-unconfirmed"],
+    [{lastCompletedAt:""},"monitor-stale-or-unconfirmed"]
+  ]) {
+    f.health(health);
+    assert.equal(f.scheduler.status().monitorReadiness,expected);
+    assert.equal(await f.scheduler.tick(),"monitor-not-ready");
+    assert.equal(f.delivery.preview(user).deliveryStatus,"not-attempted");
+    assert.equal(f.calls(),0);
+  }
+  f.health({});
+  f.advance("2026-12-16T13:10:00Z");
+  assert.equal(await f.scheduler.tick(),"accepted");
+  assert.equal(f.calls(),1);
+});
+test("monitor readiness exceptions or absent health fail closed; manual delivery is unchanged",async t=>{
+  const f=fixture(t); f.config.enabled=true;
+  const missing=createBvBriefSchedule({...f.schedulerOptions,getMonitorHealth:undefined});
+  const broken=createBvBriefSchedule({...f.schedulerOptions,getMonitorHealth:()=>{throw Error("private");}});
+  assert.equal(await missing.tick(),"monitor-not-ready");
+  assert.equal(await broken.tick(),"monitor-not-ready");
+  assert.equal(f.calls(),0);
+  await f.delivery.deliver(user,f.delivery.preview(user).fingerprint);
+  assert.equal(f.calls(),1);
+});
+test("missed readiness window cannot lead to late automatic delivery",async t=>{
+  const f=fixture(t); f.config.enabled=true; f.health({status:"error"});
+  assert.equal(await f.scheduler.tick(),"monitor-not-ready");
+  f.advance("2026-12-16T13:15:00Z"); f.health({});
+  assert.equal(await f.scheduler.tick(),"outside-window");
+  assert.equal(f.calls(),0);
+  assert.equal(f.delivery.preview(user).deliveryStatus,"not-attempted");
+});
+test("45-minute readiness limit is inclusive and excludes invalid dates",()=>{
+  const date=new Date("2026-12-16T13:00:00Z"), at="2026-12-16T12:15:00Z";
+  const health={enabled:true,configured:true,status:"idle",checkpointAt:at,lastCompletedAt:at,counts:{failed:0}};
+  assert.equal(monitorReadiness(health,date),"ready");
+  assert.equal(monitorReadiness(health,new Date(date.getTime()+1)),"monitor-stale-or-unconfirmed");
+  assert.equal(monitorReadiness({...health,lastCompletedAt:"not-a-date"},date),"monitor-stale-or-unconfirmed");
 });

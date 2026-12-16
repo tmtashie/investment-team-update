@@ -7936,7 +7936,16 @@ addListener(bvDeliveryPreviewButton,"click",async()=>{
     const scheduleText=!schedule?.enabled ? "Scheduled delivery disabled." :
       schedule.configured ? "Scheduled delivery at "+schedule.time+" Central time (15-minute window)." :
       "Scheduled delivery is enabled but not configured; no scheduled send can occur.";
-    const statusText=bvDeliveryStatusText(preview.deliveryStatus)+" "+scheduleText;
+    const readinessLabels={
+      ready:"Mailbox monitoring is ready for automatic delivery.",
+      "monitor-unavailable":"Automatic delivery will wait: mailbox monitoring is unavailable.",
+      "monitor-running":"Automatic delivery will wait: mailbox monitoring is in progress.",
+      "monitor-failed-or-unconfirmed":"Automatic delivery will wait: the last mailbox check failed or is unconfirmed.",
+      "monitor-backlog":"Automatic delivery will wait: mailbox backlog remains.",
+      "monitor-stale-or-unconfirmed":"Automatic delivery will wait: the mailbox checkpoint is stale or unconfirmed."
+    };
+    const readinessText=readinessLabels[schedule?.monitorReadiness] || "";
+    const statusText=[bvDeliveryStatusText(preview.deliveryStatus),scheduleText,readinessText].filter(Boolean).join(" ");
     if (!preview.enabled || !preview.configured) {
       bvDeliveryMessage.textContent="Delivery pilot disabled or not configured for this account. "+statusText;
       return;

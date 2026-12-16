@@ -12,7 +12,22 @@ function parseTime(value) {
   const minutes=hour*60+minute;
   return minutes<=1425 ? minutes : null;
 }
-function createBvBriefSchedule({config,delivery,now=()=>new Date(),onOutcome=()=>{}}) {
+// No automatic delivery when the mailbox checkpoint cannot support a current
+// briefing. This is deliberately stricter than the manual reviewed-send path.
+function monitorReadiness(health, date) {
+  if (!health || health.enabled!==true || health.configured!==true) return "monitor-unavailable";
+  if (health.lockActive || health.status==="running") return "monitor-running";
+  if (health.status==="error" || health.counts?.failed!==0) return "monitor-failed-or-unconfirmed";
+  if (health.backlogRemaining || health.status==="catching-up") return "monitor-backlog";
+  if (health.status!=="idle") return "monitor-unavailable";
+  const timestamp=value=>typeof value==="string" ? Date.parse(value) : NaN;
+  const nowMs=date.getTime(), checkpoint=timestamp(health.checkpointAt), completed=timestamp(health.lastCompletedAt);
+  if (!Number.isFinite(nowMs) || !Number.isFinite(checkpoint) || !Number.isFinite(completed) ||
+      checkpoint>nowMs || completed>nowMs || nowMs-checkpoint>45*60000 || nowMs-completed>45*60000) return "monitor-stale-or-unconfirmed";
+  return "ready";
+}
+
+function createBvBriefSchedule({config,delivery,getMonitorHealth,now=()=>new Date(),onOutcome=()=>{}}) {
   let busy=false;
   let lastOutcome=null;
   let finishedDay="";
@@ -25,9 +40,13 @@ function createBvBriefSchedule({config,delivery,now=()=>new Date(),onOutcome=()=
     const configured=Boolean(time!==null && recipient && recipient===approved && user?.email===recipient && user.role==="master-editor" && c.pilotEnabled===true && c.mailConfigured===true);
     return {enabled:c.enabled===true,configured,time:time===null?"":c.time,minutes:time,user,recipient};
   }
+  function readiness() {
+    try { return monitorReadiness(typeof getMonitorHealth==="function" ? getMonitorHealth() : null,now()); }
+    catch { return "monitor-unavailable"; }
+  }
   function status() {
     const c=current();
-    return {enabled:c.enabled,configured:c.configured,time:c.time,timezone:"America/Chicago",windowMinutes:15,lastOutcome};
+    return {enabled:c.enabled,configured:c.configured,time:c.time,timezone:"America/Chicago",windowMinutes:15,monitorReadiness:readiness(),lastOutcome};
   }
   async function tick() {
     if (busy) return "busy";
@@ -53,6 +72,9 @@ function createBvBriefSchedule({config,delivery,now=()=>new Date(),onOutcome=()=
         }
         return record("preview-unavailable");
       }
+      // Wait for a current, complete checkpoint inside the scheduled window.
+      // Do not reserve a delivery or call the provider while monitoring is unhealthy.
+      if (readiness()!=="ready") return record("monitor-not-ready");
       // This path is only available under the separately approved scheduling
       // configuration. It uses the same exact-content and once-daily guards.
       await delivery.deliver(c.user,preview.fingerprint);
@@ -67,4 +89,4 @@ function createBvBriefSchedule({config,delivery,now=()=>new Date(),onOutcome=()=
   }
   return {status,tick};
 }
-module.exports={createBvBriefSchedule,parseTime};
+module.exports={createBvBriefSchedule,parseTime,monitorReadiness};
