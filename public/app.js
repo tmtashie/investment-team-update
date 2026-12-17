@@ -8255,6 +8255,17 @@ function getBvVisibleCoverage() {
   return safety.buildBvPortfolioCoverage(records);
 }
 
+function createPsqIssuerLookup() {
+  const block = document.createElement("p");
+  const link = document.createElement("a");
+  link.href = "https://www.sec.gov/edgar/browse/?CIK=1847064";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "Public Square — PSQ Holdings SEC filings";
+  block.append(link, " · Issuer reference only. Use a brokerage statement to verify ownership and share class.");
+  return block;
+}
+
 function renderBvPublicStockReporting() {
   if (!bvPublicStockReportingContent) return;
   const build = getAiUpdateSafety().buildBvPublicStockReporting;
@@ -8264,8 +8275,9 @@ function renderBvPublicStockReporting() {
   }
   const rows = build(allInvestments.map(row => ({ ...row, entity: normalizeEntityName(row.entity), status: normalizeStatusName(row.status) })));
   bvPublicStockReportingContent.replaceChildren();
+  bvPublicStockReportingContent.append(createPsqIssuerLookup());
   if (!rows.length) {
-    bvPublicStockReportingContent.textContent = "No visible public stock positions in Beaman Ventures or Lee Beaman.";
+    bvPublicStockReportingContent.append("No visible public stock positions in Beaman Ventures or Lee Beaman.");
     return;
   }
   const addText = (parent, className, text) => {
