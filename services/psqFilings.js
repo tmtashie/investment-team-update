@@ -34,7 +34,9 @@ function filings(payload,symbol="PSQH") {
       throw new Error("Invalid SEC filing metadata");
     if (seen.has(id)) return;
     seen.add(id);
-    rows.push({form,date,id,topics:filingTopics(r,i),url:"https://www.sec.gov/Archives/edgar/data/"+Number(expected)+"/"+id.replaceAll("-","")+"/"+id+"-index.html"});
+    const end=Array.isArray(r.reportDate) && r.reportDate.length===r.form.length &&
+      typeof r.reportDate[i]==="string" && /^\d{4}-\d{2}-\d{2}$/.test(r.reportDate[i]) ? r.reportDate[i] : "";
+    rows.push({form,date,id,end,topics:filingTopics(r,i),url:"https://www.sec.gov/Archives/edgar/data/"+Number(expected)+"/"+id.replaceAll("-","")+"/"+id+"-index.html"});
   });
   return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
@@ -59,6 +61,11 @@ function createReader({userAgent,request=globalThis.fetch,now=Date.now,symbol="P
       });
       if (!response.ok) throw new Error("SEC temporarily unavailable");
       const rows = filings(await response.json(),symbol);
+      await require("./earningsReview").enrich(rows,expected,async url=>{
+        const result=await request(url,{headers:{"User-Agent":userAgent},redirect:"error",signal:AbortSignal.timeout(8000)});
+        if(!result.ok) throw new Error("Concept unavailable");
+        return result.json();
+      });
       snapshot = {checkedAt:new Date(now()).toISOString(),rows};
       next = now()+900000;
       return snapshot;
@@ -81,7 +88,7 @@ function filingBrief(snapshot, now = Date.now(), symbol="PSQH") {
   if (!rows.length) return "";
   const labels = {"10-Q":"Quarterly report","10-K":"Annual report","8-K":"Current report"};
   return [heading+" · "+date,"Review the filing before drawing conclusions about the business.",
-    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+")"+(r.topics || "")+" "+r.url)
+    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+")"+(r.topics || "")+(r.analysis?" · "+r.analysis:"")+" "+r.url)
   ].join("\n");
 }
 module.exports.filingBrief = filingBrief;
