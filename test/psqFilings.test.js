@@ -29,3 +29,15 @@ test("coalesce, cache and fail closed on upstream errors",async()=>{
   await Promise.all([read(),read()]); await read(); assert.equal(calls,1);
   time=900001; await assert.rejects(read()); await assert.rejects(read()); assert.equal(calls,2);
 });
+test("Chicago previous calendar day includes amendments and excludes stale results",()=>{
+  const {filingBrief}=require("../services/psqFilings");
+  const checkedAt="2026-11-12T13:00:00Z";
+  const snapshot={checkedAt,rows:filings(fixture())};
+  const report=filingBrief(snapshot,Date.parse(checkedAt));
+  assert.match(report,/Current report amendment/);
+  assert.doesNotMatch(report,/Quarterly/);
+  assert.match(filingBrief(snapshot,Date.parse(checkedAt)+7200000),/stale/);
+  assert.match(filingBrief(undefined),/unavailable/);
+  const early="2026-11-12T04:00:00Z";
+  assert.equal(filingBrief({...snapshot,checkedAt:early},Date.parse(early)),"");
+});
