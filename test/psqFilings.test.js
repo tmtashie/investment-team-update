@@ -52,3 +52,16 @@ test("8-K topics use aligned SEC codes only, never untrusted text or duplicate l
   data.filings.recent.items.pop();
   assert.equal(filings(data)[0].topics,"");
 });
+test("compare only unique same-accession quarterly results, not YTD or other issuers",()=>{
+  const {compareIncome}=require("../services/psqFilings");
+  const rows=[2025,2026].map(year=>({accn:id,form:"10-Q",start:year+"-07-01",end:year+"-09-30",val:year===2025?-50:-20}));
+  const payload={cik:1847064,facts:{"us-gaap":{NetIncomeLoss:{units:{USD:rows}}}}};
+  const read=()=>compareIncome(payload,{id,form:"10-Q"},"2026-09-30");
+  assert.deepEqual(read(),{current:-20,prior:-50,delta:30,change:"loss narrowed"});
+  rows[1].val=5;
+  assert.equal(read().change,"loss to profit");
+  rows.push(rows[1]); assert.equal(read(),null); rows.pop();
+  rows[1].start="2026-01-01"; assert.equal(read(),null);
+  rows[1].start="2026-07-01"; rows[1].accn="other"; assert.equal(read(),null);
+  rows[1].accn=id; payload.cik=1; assert.equal(read(),null);
+});
