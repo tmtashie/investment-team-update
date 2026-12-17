@@ -298,6 +298,8 @@ let bvBriefLoadedFor = "";
 let bvCoverageLoadedFor = "";
 const bvCoveragePanel = document.getElementById("bvCoveragePanel");
 const bvCoverageContent = document.getElementById("bvCoverageContent");
+const bvPublicStockReportingPanel = document.getElementById("bvPublicStockReportingPanel");
+const bvPublicStockReportingContent = document.getElementById("bvPublicStockReportingContent");
 let bvTasksLoadedFor = "";
 let bvTaskDraftScope = "";
 const bvFollowUpPanel = document.getElementById("bvFollowUpPanel");
@@ -801,6 +803,10 @@ function addListener(element, eventName, handler, options) {
 }
 
 function setSignedInState(user) {
+  if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) {
+    if (bvPublicStockReportingPanel) bvPublicStockReportingPanel.open = false;
+    if (bvPublicStockReportingContent) bvPublicStockReportingContent.textContent = "";
+  }
   if (!user || currentUser?.email !== user.email || currentUser?.role !== user.role) { resetBvServerBrief(); resetBvDelivery(); resetBvHistoricalPreview(); if (bvIntelligenceStatus) bvIntelligenceStatus.textContent = ""; }
   if (!user || currentUser?.email !== user.email) {
     aiUpdateInboxShowHistory = false;
@@ -8245,6 +8251,46 @@ function getBvVisibleCoverage() {
   return safety.buildBvPortfolioCoverage(records);
 }
 
+function renderBvPublicStockReporting() {
+  if (!bvPublicStockReportingContent) return;
+  const build = getAiUpdateSafety().buildBvPublicStockReporting;
+  if (!currentUser || bvCoverageLoadedFor !== bvTaskScopeKey() || typeof build !== "function") {
+    bvPublicStockReportingContent.textContent = "Public stock reporting is unavailable until the current portfolio loads.";
+    return;
+  }
+  const rows = build(allInvestments.map(row => ({ ...row, entity: normalizeEntityName(row.entity), status: normalizeStatusName(row.status) })));
+  bvPublicStockReportingContent.replaceChildren();
+  if (!rows.length) {
+    bvPublicStockReportingContent.textContent = "No visible public stock positions in Beaman Ventures or Lee Beaman.";
+    return;
+  }
+  const addText = (parent, className, text) => {
+    const p = document.createElement("p");
+    p.className = className;
+    p.textContent = text;
+    parent.append(p);
+  };
+  addText(bvPublicStockReportingContent, "update-meta", "Review public filings and issuer earnings releases instead of private-sender coverage. This list uses saved classifications; it does not fetch, monitor, or verify filings.");
+  const edgar = document.createElement("a");
+  edgar.href = "https://www.sec.gov/search-filings";
+  edgar.target = "_blank";
+  edgar.rel = "noopener noreferrer";
+  edgar.textContent = "Search SEC EDGAR by company or ticker";
+  bvPublicStockReportingContent.append(edgar);
+  const list = document.createElement("div");
+  list.className = "digest-preview-list";
+  for (const row of rows) {
+    const item = document.createElement("article");
+    item.className = "digest-preview-item";
+    addText(item, "highlight-value", row.company + " • " + row.entity);
+    const listing = row.ticker ? (row.exchange ? row.exchange + ": " : "") + row.ticker : "No valid ticker on file";
+    addText(item, "update-meta", listing + " • " + (row.status === "Approved" ? "Approved — funding not inferred" : row.status));
+    if (row.similarPrivateRecord) addText(item, "update-meta", "A similarly named private record exists in this entity. Verify the instrument before reclassifying it.");
+    list.append(item);
+  }
+  bvPublicStockReportingContent.append(list);
+}
+
 function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   if (!bvCoverageContent) return;
   if (!coverage) {
@@ -8463,6 +8509,7 @@ function renderAiUpdateInbox() {
   const coverage = getBvVisibleCoverage();
   renderBvDailyBrief(coverage);
   renderBvPortfolioCoverage(coverage);
+  renderBvPublicStockReporting();
   renderBvFollowUp(coverage);
 
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
@@ -10352,6 +10399,7 @@ async function loadUpdates() {
     if (bvTaskScopeKey() !== requestEmail) return;
     bvCoverageLoadedFor = "";
     renderBvPortfolioCoverage();
+    renderBvPublicStockReporting();
     renderBvFollowUp();
     renderBvDailyBrief();
     if (error.status === 401) {
