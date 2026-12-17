@@ -436,6 +436,20 @@ const REPORT_UPDATE_TYPES = [
 ];
 
 const REPORT_SOURCE_TYPES = ["PDF", "Email", "Call", "Manual Note", "Other"];
+// Class A common stock only. The issuer reported the NYSE suspension and OTC
+// trading in its Nov. 13, 2026 Form 8-K (CIK 1847064). Keep the venue at OTC
+// rather than hard-coding a market tier that may change.
+const PUBLIC_SQUARE_STOCK_PRESET = Object.freeze({
+  company: "PublicSquare",
+  entity: "Beaman Ventures",
+  assetType: "Public Stock",
+  ticker: "PSQH",
+  exchange: "OTC",
+  currency: "USD",
+  stage: "Public Equity",
+  status: "Active",
+  notes: "PSQ Holdings Class A common stock (PSQH). Confirm the instrument and owning entity before saving; this preset does not cover warrants."
+});
 const PUBLIC_STOCK_PRESETS = [
   {
     company: "SpaceX",
@@ -448,17 +462,7 @@ const PUBLIC_STOCK_PRESETS = [
     status: "Active",
     notes: "SpaceX public stock position."
   },
-  {
-    company: "PublicSquare",
-    entity: "Beaman Ventures",
-    assetType: "Public Stock",
-    ticker: "PSQH",
-    exchange: "NYSE",
-    currency: "USD",
-    stage: "Public Equity",
-    status: "Active",
-    notes: "PublicSquare public stock position."
-  }
+  PUBLIC_SQUARE_STOCK_PRESET
 ];
 const UPDATE_REQUEST_MATERIALS = [
   "Latest investor update",
@@ -11373,12 +11377,7 @@ addListener(fetchStockQuoteButton, "click", () => {
 });
 
 addListener(addPublicSquareStockButton, "click", () => {
-  prefillStockPosition({
-    company: "PublicSquare",
-    ticker: "PSQH",
-    exchange: "NYSE",
-    notes: "PublicSquare public stock position."
-  });
+  prefillStockPosition(PUBLIC_SQUARE_STOCK_PRESET);
 });
 
 addListener(addSpaceXStockButton, "click", () => {
