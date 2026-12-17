@@ -8263,6 +8263,34 @@ function createPsqIssuerLookup() {
   link.rel = "noopener noreferrer";
   link.textContent = "Public Square — PSQ Holdings SEC filings";
   block.append(link, " · Issuer reference only. Use a brokerage statement to verify ownership and share class.");
+  if (typeof currentUser !== "undefined" && currentUser?.role === "master-editor") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Show recent filings";
+    const result = document.createElement("span");
+    result.setAttribute("aria-live","polite");
+    block.append(" ",button,result);
+    button.addEventListener("click",async () => {
+      button.disabled = true;
+      result.textContent = " Checking SEC…";
+      try {
+        const {rows,checkedAt} = await fetchJson("/api/bv-intelligence/psq-filings");
+        result.textContent = rows.length ? " Checked "+new Date(checkedAt).toLocaleString() : " No recent 10-K, 10-Q or 8-K filings found.";
+        for (const row of rows) {
+          const filing = document.createElement("a");
+          filing.href = row.url;
+          filing.target = "_blank";
+          filing.rel = "noopener noreferrer";
+          filing.textContent = row.date+" · "+row.form;
+          result.append(document.createElement("br"),filing);
+        }
+      } catch {
+        result.textContent = " Preview unavailable. Use the SEC link above.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
   return block;
 }
 
