@@ -244,3 +244,15 @@ test("PublicSquare stock watchlist and quick-add share the OTC common-stock pres
   assert.match(observed.watch.notes,/does not cover warrants/);
   assert.doesNotMatch(app,/ticker:\s*"PSQH"\s*,\s*exchange:\s*"NYSE"/);
 });
+
+test("PSQ issuer reference works without a classified holding and shares no account data",()=>{
+  const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
+  const code=app.match(/function createPsqIssuerLookup\(\) \{[\s\S]*?\n\}/)[0];
+  const document={createElement:tag=>({tag,append(...children){this.children=children;}})};
+  const [link,note]=require("node:vm").runInNewContext(code+"\ncreatePsqIssuerLookup()",{document}).children;
+  assert.equal(link.tag,"a");
+  assert.equal(link.href,"https://www.sec.gov/edgar/browse/?CIK=1847064");
+  assert.equal(link.rel,"noopener noreferrer");
+  assert.match(note,/Issuer reference only/);
+  assert.match(app,/bvPublicStockReportingContent.append\(createPsqIssuerLookup\(\)\);\s*if \(!rows.length\)/);
+});
