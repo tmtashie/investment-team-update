@@ -41,3 +41,14 @@ test("Chicago previous calendar day includes amendments and excludes stale resul
   const early="2026-11-12T04:00:00Z";
   assert.equal(filingBrief({...snapshot,checkedAt:early},Date.parse(early)),"");
 });
+test("8-K topics use aligned SEC codes only, never untrusted text or duplicate labels",()=>{
+  const data=fixture();
+  data.filings.recent.items=["2.02","","","2.02, 3.01,2.02,unknown"];
+  const rows=filings(data);
+  assert.equal(rows[0].topics," · Topics: financial results; exchange listing status");
+  assert.equal(rows[1].topics,"");
+  const checkedAt="2026-11-12T13:00:00Z";
+  assert.match(require("../services/psqFilings").filingBrief({checkedAt,rows},Date.parse(checkedAt)),/Topics: financial results/);
+  data.filings.recent.items.pop();
+  assert.equal(filings(data)[0].topics,"");
+});
