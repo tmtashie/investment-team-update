@@ -80,3 +80,26 @@ function filingBrief(snapshot, now = Date.now()) {
   ].join("\n");
 }
 module.exports.filingBrief = filingBrief;
+
+// Compare only same-filing USD facts for calendar quarters or years.
+function compareIncome(payload, filing, end) {
+  if (![cik,"1847064",1847064].includes(payload?.cik) ||
+      !/^10-(Q|K)$/.test(filing.form) || !/^\d{10}-\d{2}-\d{6}$/.test(filing.id) ||
+      !/^\d{4}-(03-31|06-30|09-30|12-31)$/.test(end) ||
+      (filing.form==="10-K") !== end.endsWith("12-31")) return null;
+  const facts=payload.facts?.["us-gaap"]?.NetIncomeLoss?.units?.USD;
+  if (!Array.isArray(facts)) return null;
+  const start={"03-31":"01-01","06-30":"04-01","09-30":"07-01","12-31":"01-01"}[end.slice(5)];
+  function value(year) {
+    const matches=facts.filter(f=>f?.accn===filing.id && f.form===filing.form &&
+      f.start===year+"-"+start && f.end===year+"-"+end.slice(5));
+    return matches.length===1 && Number.isSafeInteger(matches[0].val) ? matches[0].val : null;
+  }
+  const year=Number(end.slice(0,4)), current=value(year), prior=value(year-1);
+  if (current===null || prior===null || !Number.isSafeInteger(current-prior)) return null;
+  const change=current===prior?"unchanged":current>0 && prior<0?"loss to profit":
+    current<0 && prior>0?"profit to loss":current<0 && prior<0?
+    (current>prior?"loss narrowed":"loss widened"):(current>prior?"net income increased":"net income decreased");
+  return {current,prior,delta:current-prior,change};
+}
+module.exports.compareIncome=compareIncome;
