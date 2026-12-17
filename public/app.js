@@ -8255,6 +8255,13 @@ function getBvVisibleCoverage() {
   return safety.buildBvPortfolioCoverage(records);
 }
 
+function publicIssuerCik(row) {
+  const name = String(row.company || "").trim().toLowerCase();
+  if (row.ticker === "AAPL" && ["apple","apple inc","apple inc."].includes(name)) return "320193";
+  if (row.ticker === "MSFT" && ["microsoft","microsoft corporation","microsoft corp."].includes(name)) return "789019";
+  return null;
+}
+
 function createPsqIssuerLookup() {
   const block = document.createElement("p");
   const link = document.createElement("a");
@@ -8314,12 +8321,15 @@ function renderBvPublicStockReporting() {
     p.textContent = text;
     parent.append(p);
   };
-  addText(bvPublicStockReportingContent, "update-meta", "Review public filings and issuer earnings releases instead of private-sender coverage. This list uses saved classifications; it does not fetch, monitor, or verify filings.");
+  addText(bvPublicStockReportingContent, "update-meta", "Review public filings and issuer earnings releases instead of private-sender coverage. Issuer links are for manual review. They do not enable monitoring or confirm ownership.");
   const edgar = document.createElement("a");
   edgar.href = "https://www.sec.gov/search-filings";
   edgar.target = "_blank";
   edgar.rel = "noopener noreferrer";
   edgar.textContent = "Search SEC EDGAR by company or ticker";
+  const entities = new Map();
+  for (const row of rows) entities.set(row.entity,(entities.get(row.entity) || 0)+1);
+  addText(bvPublicStockReportingContent,"update-meta","Saved positions: "+Array.from(entities,([name,count])=>name+" "+count).join(" • "));
   bvPublicStockReportingContent.append(edgar);
   const list = document.createElement("div");
   list.className = "digest-preview-list";
@@ -8329,6 +8339,15 @@ function renderBvPublicStockReporting() {
     addText(item, "highlight-value", row.company + " • " + row.entity);
     const listing = row.ticker ? (row.exchange ? row.exchange + ": " : "") + row.ticker : "No valid ticker on file";
     addText(item, "update-meta", listing + " • " + (row.status === "Approved" ? "Approved — funding not inferred" : row.status));
+    const cik = publicIssuerCik(row);
+    if (cik) {
+      const link = document.createElement("a");
+      link.href = "https://www.sec.gov/edgar/browse/?CIK="+cik;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "View "+row.ticker+" issuer filings";
+      item.append(link);
+    }
     if (row.similarPrivateRecord) addText(item, "update-meta", "A similarly named private record exists in this entity. Verify the instrument before reclassifying it.");
     list.append(item);
   }
