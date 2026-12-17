@@ -1644,6 +1644,11 @@ function automaticEmailMonitorConfigured() {
 
 const psqEnabled = process.env.BV_PSQ_MONITOR_ENABLED === "true" && Boolean(process.env.BV_SEC_USER_AGENT);
 let psqSnapshot;
+const additionalIssuers = psqEnabled && process.env.BV_ADDITIONAL_ISSUERS === "true" ?
+  require("./services/issuerMonitor").monitor({
+    userAgent:process.env.BV_SEC_USER_AGENT,
+    records:()=>readSnapshotRows(DATA_FILE)
+  }) : null;
 function readPsq() {
   psqReader ??= require("./services/psqFilings").createReader({userAgent:process.env.BV_SEC_USER_AGENT});
   return psqReader();
@@ -1652,6 +1657,10 @@ function bvBriefSnapshot(user) {
   const snapshot = savedBriefSnapshot(user);
   if (psqEnabled && user.role === "master-editor" && user.email?.toLowerCase() === "tyler@beamanventures.com") {
     snapshot.text += require("./services/psqFilings").filingBrief(psqSnapshot);
+    if (additionalIssuers) {
+      try { snapshot.text += additionalIssuers.brief(Date.now()); }
+      catch { snapshot.text += "\nAdditional SEC coverage unavailable."; }
+    }
   }
   return snapshot;
 }
@@ -6915,11 +6924,21 @@ if (require.main === module) {
             throw new Error("Expected issuer reports missing");
           }
           if (psqEnabled) psqSnapshot = snapshot;
-          console.log("PSQ SEC verified: "+JSON.stringify({mode:psqEnabled?"monitor":"validation",cik:"1847064",count:snapshot.rows.length,latest:snapshot.rows[0].date}));
+          console.log("PSQ SEC verified: "+JSON.stringify({mode:psqEnabled?"monitor":"validation",cik:"1847064",count:snapshot.rows.length,comparisons:snapshot.rows.filter(r=>r.analysis?.includes("a year earlier")).length,latest:snapshot.rows[0].date}));
         }
         catch { console.error("PSQ SEC refresh unavailable."); }
       };
       void refresh();
+      if (additionalIssuers) {
+        const pollIssuers=async()=>{
+          try { console.log("Additional SEC coverage: "+JSON.stringify(await additionalIssuers.refresh())); }
+          catch { console.error("Additional SEC coverage unavailable."); }
+        };
+        void pollIssuers();
+        const issuerTimer=setInterval(pollIssuers,3600000);
+        issuerTimer.unref();
+        server.once("close",()=>clearInterval(issuerTimer));
+      }
       if (psqEnabled) {
         const timer = setInterval(refresh,3600000);
         timer.unref();

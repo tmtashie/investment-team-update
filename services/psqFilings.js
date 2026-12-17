@@ -15,9 +15,12 @@ function filingTopics(r,i) {
   const labels = r.items[i].split(",").map(code=>topics.get(code.trim())).filter(Boolean);
   return labels.length ? " · Topics: "+[...new Set(labels)].join("; ") : "";
 }
-function filings(payload) {
+const issuers = new Map([["PSQH",cik],["AAPL","0000320193"],["MSFT","0000789019"]]);
+function filings(payload,symbol="PSQH") {
+  const expected=issuers.get(symbol);
+  if (!expected) throw new Error("Unknown issuer");
   const r = payload?.filings?.recent;
-  if (![cik,"1847064",1847064].includes(payload?.cik) || !Array.isArray(r?.form) ||
+  if (![expected,String(Number(expected)),Number(expected)].includes(payload?.cik) || !Array.isArray(r?.form) ||
       !["filingDate","accessionNumber"].every(k => Array.isArray(r[k]) && r[k].length === r.form.length))
     throw new Error("Unexpected SEC issuer or filing data");
   const seen = new Set();
@@ -31,12 +34,16 @@ function filings(payload) {
       throw new Error("Invalid SEC filing metadata");
     if (seen.has(id)) return;
     seen.add(id);
-    rows.push({form,date,id,topics:filingTopics(r,i),url:"https://www.sec.gov/Archives/edgar/data/1847064/"+id.replaceAll("-","")+"/"+id+"-index.html"});
+    const end=Array.isArray(r.reportDate) && r.reportDate.length===r.form.length &&
+      typeof r.reportDate[i]==="string" && /^\d{4}-\d{2}-\d{2}$/.test(r.reportDate[i]) ? r.reportDate[i] : "";
+    rows.push({form,date,id,end,topics:filingTopics(r,i),url:"https://www.sec.gov/Archives/edgar/data/"+Number(expected)+"/"+id.replaceAll("-","")+"/"+id+"-index.html"});
   });
   return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
 
-function createReader({userAgent,request=globalThis.fetch,now=Date.now}) {
+function createReader({userAgent,request=globalThis.fetch,now=Date.now,symbol="PSQH"}) {
+  const expected=issuers.get(symbol);
+  if (!expected) throw new Error("Unknown issuer");
   if (!/^[- .a-zA-Z0-9]+ [\w.+-]+@[\w.-]+\.[a-zA-Z]+$/.test(userAgent))
     throw new Error("An approved SEC organization and contact are required");
   let pending, snapshot, next = 0;
@@ -49,11 +56,16 @@ function createReader({userAgent,request=globalThis.fetch,now=Date.now}) {
     snapshot = undefined;
     next = now()+60000;
     pending = (async () => {
-      const response = await request("https://data.sec.gov/submissions/CIK"+cik+".json",{
+      const response = await request("https://data.sec.gov/submissions/CIK"+expected+".json",{
         headers:{"User-Agent":userAgent},redirect:"error",signal:AbortSignal.timeout(8000)
       });
       if (!response.ok) throw new Error("SEC temporarily unavailable");
-      const rows = filings(await response.json());
+      const rows = filings(await response.json(),symbol);
+      await require("./earningsReview").enrich(rows,expected,async url=>{
+        const result=await request(url,{headers:{"User-Agent":userAgent},redirect:"error",signal:AbortSignal.timeout(8000)});
+        if(!result.ok) throw new Error("Concept unavailable");
+        return result.json();
+      });
       snapshot = {checkedAt:new Date(now()).toISOString(),rows};
       next = now()+900000;
       return snapshot;
@@ -64,9 +76,9 @@ function createReader({userAgent,request=globalThis.fetch,now=Date.now}) {
 module.exports = {filings,createReader};
 
 // Same calendar window for every preview and delivery on a Chicago day.
-function filingBrief(snapshot, now = Date.now()) {
+function filingBrief(snapshot, now = Date.now(), symbol="PSQH") {
   const age = now - Date.parse(snapshot?.checkedAt);
-  const heading = "\n\nPSQ Holdings — issuer filings only";
+  const heading = "\n\n" + (symbol==="PSQH"?"PSQ Holdings":symbol) + " — issuer filings only";
   if (!Number.isFinite(age) || age < 0 || age > 90*60000)
     return heading+"\nSEC data unavailable or stale. Check EDGAR.";
   const parts = new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",year:"numeric",month:"numeric",day:"numeric"}).formatToParts(now);
@@ -76,7 +88,7 @@ function filingBrief(snapshot, now = Date.now()) {
   if (!rows.length) return "";
   const labels = {"10-Q":"Quarterly report","10-K":"Annual report","8-K":"Current report"};
   return [heading+" · "+date,"Review the filing before drawing conclusions about the business.",
-    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+")"+(r.topics || "")+" "+r.url)
+    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+")"+(r.topics || "")+(r.analysis?" · "+r.analysis:"")+" "+r.url)
   ].join("\n");
 }
 module.exports.filingBrief = filingBrief;
