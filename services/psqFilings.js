@@ -19,7 +19,7 @@ function filings(payload) {
     seen.add(id);
     rows.push({form,date,id,url:"https://www.sec.gov/Archives/edgar/data/1847064/"+id.replaceAll("-","")+"/"+id+"-index.html"});
   });
-  return rows.sort((a,b)=>b.date.localeCompare(a.date)).slice(0,10);
+  return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
 
 function createReader({userAgent,request=globalThis.fetch,now=Date.now}) {
@@ -48,3 +48,21 @@ function createReader({userAgent,request=globalThis.fetch,now=Date.now}) {
   };
 }
 module.exports = {filings,createReader};
+
+// Same calendar window for every preview and delivery on a Chicago day.
+function filingBrief(snapshot, now = Date.now()) {
+  const age = now - Date.parse(snapshot?.checkedAt);
+  const heading = "\n\nPSQ Holdings — issuer filings only";
+  if (!Number.isFinite(age) || age < 0 || age > 90*60000)
+    return heading+"\nSEC data unavailable or stale. Check EDGAR.";
+  const parts = new Intl.DateTimeFormat("en-US",{timeZone:"America/Chicago",year:"numeric",month:"numeric",day:"numeric"}).formatToParts(now);
+  const {year,month,day} = Object.fromEntries(parts.map(p=>[p.type,Number(p.value)]));
+  const date = new Date(Date.UTC(year,month-1,day-1)).toISOString().slice(0,10);
+  const rows = snapshot.rows.filter(r=>r.date===date);
+  if (!rows.length) return "";
+  const labels = {"10-Q":"Quarterly report","10-K":"Annual report","8-K":"Current report"};
+  return [heading+" · "+date,"Review the filing before drawing conclusions about the business.",
+    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+") "+r.url)
+  ].join("\n");
+}
+module.exports.filingBrief = filingBrief;
