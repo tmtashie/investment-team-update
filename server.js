@@ -6924,7 +6924,7 @@ if (require.main === module) {
             throw new Error("Expected issuer reports missing");
           }
           if (psqEnabled) psqSnapshot = snapshot;
-          console.log("PSQ SEC verified: "+JSON.stringify({mode:psqEnabled?"monitor":"validation",cik:"1847064",count:snapshot.rows.length,latest:snapshot.rows[0].date}));
+          console.log("PSQ SEC verified: "+JSON.stringify({mode:psqEnabled?"monitor":"validation",cik:"1847064",count:snapshot.rows.length,comparisons:snapshot.rows.filter(r=>r.analysis?.includes("a year earlier")).length,latest:snapshot.rows[0].date}));
         }
         catch { console.error("PSQ SEC refresh unavailable."); }
       };
