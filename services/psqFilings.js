@@ -1,6 +1,20 @@
 "use strict";
 // Issuer-level only: never infer a position or send portfolio data.
 const cik = "0001847064";
+const topics = new Map([
+  ["1.01","a significant agreement"],["1.02","termination of a significant agreement"],
+  ["2.01","an acquisition or sale of assets"],["2.02","financial results"],
+  ["2.03","a financial obligation"],["2.06","a material impairment"],
+  ["3.01","exchange listing status"],["3.02","an unregistered sale of equity"],
+  ["4.01","a change in auditors"],["4.02","a warning about reliance on prior financial reports"],
+  ["5.02","directors, executives or compensation"],["7.01","a Regulation FD disclosure"]
+]);
+function filingTopics(r,i) {
+  if (!r.form[i].startsWith("8-K") || !Array.isArray(r.items) ||
+      r.items.length !== r.form.length || typeof r.items[i] !== "string") return "";
+  const labels = r.items[i].split(",").map(code=>topics.get(code.trim())).filter(Boolean);
+  return labels.length ? " · Topics: "+[...new Set(labels)].join("; ") : "";
+}
 function filings(payload) {
   const r = payload?.filings?.recent;
   if (![cik,"1847064",1847064].includes(payload?.cik) || !Array.isArray(r?.form) ||
@@ -17,7 +31,7 @@ function filings(payload) {
       throw new Error("Invalid SEC filing metadata");
     if (seen.has(id)) return;
     seen.add(id);
-    rows.push({form,date,id,url:"https://www.sec.gov/Archives/edgar/data/1847064/"+id.replaceAll("-","")+"/"+id+"-index.html"});
+    rows.push({form,date,id,topics:filingTopics(r,i),url:"https://www.sec.gov/Archives/edgar/data/1847064/"+id.replaceAll("-","")+"/"+id+"-index.html"});
   });
   return rows.sort((a,b)=>b.date.localeCompare(a.date));
 }
@@ -62,7 +76,7 @@ function filingBrief(snapshot, now = Date.now()) {
   if (!rows.length) return "";
   const labels = {"10-Q":"Quarterly report","10-K":"Annual report","8-K":"Current report"};
   return [heading+" · "+date,"Review the filing before drawing conclusions about the business.",
-    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+") "+r.url)
+    ...rows.map(r=>labels[r.form.split("/")[0]]+(r.form.endsWith("/A")?" amendment":"")+" ("+r.form+")"+(r.topics || "")+" "+r.url)
   ].join("\n");
 }
 module.exports.filingBrief = filingBrief;
