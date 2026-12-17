@@ -280,6 +280,30 @@
     return {day,rows,recent:rows.filter(row=>row.coverage==="recent").length,older:rows.filter(row=>row.coverage==="older").length,missing:rows.filter(row=>row.coverage==="missing").length};
   }
 
+  // A saved asset type, not a ticker or name match, determines public routing.
+  // Records of both types are only flagged; a private instrument can coexist
+  // with public shares in the same issuer and must not be migrated implicitly.
+  function buildBvPublicStockReporting(investments) {
+    const entities = new Set(["Beaman Ventures", "Lee Beaman"]);
+    const activeStatus = new Set(["Approved", "Funded", "Active", "Partially Realized"]);
+    const privateTypes = new Set(["Private Investment", "Private Stock", "Fund"]);
+    const visible = (Array.isArray(investments) ? investments : []).filter(row =>
+      row && entities.has(row.entity) && activeStatus.has(row.status) && !row.isWatchlistOnly &&
+      typeof row.company === "string" && row.company.trim());
+    const issuerKey = row => row.entity + "|" + row.company.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const privateIssuers = new Set(visible.filter(row => privateTypes.has(row.assetType)).map(issuerKey));
+    const rows = visible.filter(row => row.assetType === "Public Stock").map(row => {
+      const rawTicker = String(row.ticker || "").trim().toUpperCase();
+      const ticker = /^[A-Z0-9][A-Z0-9.-]{0,15}$/.test(rawTicker) ? rawTicker : "";
+      return {
+        company: row.company.trim(), entity: row.entity, status: row.status, ticker,
+        exchange: ticker ? String(row.exchange || "").trim().slice(0, 40) : "",
+        similarPrivateRecord: issuerKey(row).split("|")[1] !== "" && privateIssuers.has(issuerKey(row))
+      };
+    });
+    return rows.sort((a,b) => a.company.localeCompare(b.company) || a.entity.localeCompare(b.entity) || a.ticker.localeCompare(b.ticker));
+  }
+
   function buildBvFollowUpQueue(coverage, tasks, now = new Date()) {
     const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
     const key = (company, entity) => String(entity || "").trim().toLowerCase() + "|" +
@@ -738,6 +762,7 @@
     buildBvDailyBrief,
     buildBvRecentProposalActivity,
     buildBvPortfolioCoverage,
+    buildBvPublicStockReporting,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
     formatBvConsolidatedBriefText,

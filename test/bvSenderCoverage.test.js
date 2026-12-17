@@ -194,3 +194,29 @@ test("the audit fails closed when policies are malformed or overlap",()=>{
     senderInvestmentScopes:'{"advisor@fund.example":["one"]}',sharedAdvisorSenders:"advisor@fund.example"
   },now),/Conflicting sender policies/);
 });
+
+test("public stock reporting follows saved asset types, not names or ticker hints",()=>{
+  const {buildBvPublicStockReporting,buildBvPortfolioCoverage}=require("../public/aiUpdateSafety");
+  const active=record("ExampleSquare","Beaman Ventures","",{assetType:"Public Stock",status:"Active",ticker:" exq ",exchange:"NYSE",notes:"unrelated private notes"});
+  const privateShares=record("Example Square","Beaman Ventures","owner@fund.example",{ticker:"EXQ"});
+  const otherEntity=record("Example Square","Lee Beaman","",{assetType:"Public Stock",status:"Active",ticker:"EXQ"});
+  const facts=buildBvPublicStockReporting([
+    active,privateShares,otherEntity,
+    record("Not public","Beaman Ventures","",{assetType:"Private Stock",ticker:"ABC"}),
+    record("Other entity","Lee Beaman IRA","",{assetType:"Public Stock"}),
+    record("Watch","Beaman Ventures","",{assetType:"Public Stock",isWatchlistOnly:true}),
+    record("Sold","Lee Beaman","",{assetType:"Public Stock",status:"Exited"}),
+    record("Blank","Lee Beaman","",{assetType:"Public Stock",ticker:"<invalid>"})
+  ]);
+  assert.equal(facts.length,3);
+  assert.deepEqual(facts.find(row=>row.company==="ExampleSquare"),{
+    company:"ExampleSquare",entity:"Beaman Ventures",status:"Active",ticker:"EXQ",exchange:"NYSE",similarPrivateRecord:true
+  });
+  assert.equal(facts.find(row=>row.company==="Example Square").similarPrivateRecord,false);
+  assert.equal(facts.find(row=>row.company==="Blank").ticker,"");
+  assert.equal(privateShares.assetType,"Private Investment");
+  assert.equal(active.assetType,"Public Stock");
+  assert.doesNotMatch(JSON.stringify(facts),/owner@|unrelated private notes|Other entity|Not public|<invalid>/);
+  assert.equal(buildBvPortfolioCoverage(group([active,privateShares,otherEntity]),now).rows[0].company,"Example Square");
+  assert.deepEqual(buildBvPublicStockReporting(null),[]);
+});
