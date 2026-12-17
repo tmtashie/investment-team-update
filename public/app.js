@@ -436,6 +436,20 @@ const REPORT_UPDATE_TYPES = [
 ];
 
 const REPORT_SOURCE_TYPES = ["PDF", "Email", "Call", "Manual Note", "Other"];
+// Class A common stock only. The issuer reported the NYSE suspension and OTC
+// trading in its Nov. 13, 2026 Form 8-K (CIK 1847064). Keep the venue at OTC
+// rather than hard-coding a market tier that may change.
+const PUBLIC_SQUARE_STOCK_PRESET = Object.freeze({
+  company: "PublicSquare",
+  entity: "Beaman Ventures",
+  assetType: "Public Stock",
+  ticker: "PSQH",
+  exchange: "OTC",
+  currency: "USD",
+  stage: "Public Equity",
+  status: "Active",
+  notes: "PSQ Holdings Class A common stock (PSQH). Confirm the instrument and owning entity before saving; this preset does not cover warrants."
+});
 const PUBLIC_STOCK_PRESETS = [
   {
     company: "SpaceX",
@@ -448,17 +462,7 @@ const PUBLIC_STOCK_PRESETS = [
     status: "Active",
     notes: "SpaceX public stock position."
   },
-  {
-    company: "PublicSquare",
-    entity: "Beaman Ventures",
-    assetType: "Public Stock",
-    ticker: "PSQH",
-    exchange: "NYSE",
-    currency: "USD",
-    stage: "Public Equity",
-    status: "Active",
-    notes: "PublicSquare public stock position."
-  }
+  PUBLIC_SQUARE_STOCK_PRESET
 ];
 const UPDATE_REQUEST_MATERIALS = [
   "Latest investor update",
@@ -8251,6 +8255,45 @@ function getBvVisibleCoverage() {
   return safety.buildBvPortfolioCoverage(records);
 }
 
+function createPsqIssuerLookup() {
+  const block = document.createElement("p");
+  const link = document.createElement("a");
+  link.href = "https://www.sec.gov/edgar/browse/?CIK=1847064";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  link.textContent = "Public Square — PSQ Holdings SEC filings";
+  block.append(link, " · Issuer reference only. Use a brokerage statement to verify ownership and share class.");
+  if (typeof currentUser !== "undefined" && currentUser?.role === "master-editor") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Show recent filings";
+    const result = document.createElement("span");
+    result.setAttribute("aria-live","polite");
+    block.append(" ",button,result);
+    button.addEventListener("click",async () => {
+      button.disabled = true;
+      result.textContent = " Checking SEC…";
+      try {
+        const {rows,checkedAt} = await fetchJson("/api/bv-intelligence/psq-filings");
+        result.textContent = rows.length ? " Checked "+new Date(checkedAt).toLocaleString() : " No recent 10-K, 10-Q or 8-K filings found.";
+        for (const row of rows) {
+          const filing = document.createElement("a");
+          filing.href = row.url;
+          filing.target = "_blank";
+          filing.rel = "noopener noreferrer";
+          filing.textContent = row.date+" · "+row.form;
+          result.append(document.createElement("br"),filing);
+        }
+      } catch {
+        result.textContent = " Preview unavailable. Use the SEC link above.";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+  return block;
+}
+
 function renderBvPublicStockReporting() {
   if (!bvPublicStockReportingContent) return;
   const build = getAiUpdateSafety().buildBvPublicStockReporting;
@@ -8260,8 +8303,9 @@ function renderBvPublicStockReporting() {
   }
   const rows = build(allInvestments.map(row => ({ ...row, entity: normalizeEntityName(row.entity), status: normalizeStatusName(row.status) })));
   bvPublicStockReportingContent.replaceChildren();
+  bvPublicStockReportingContent.append(createPsqIssuerLookup());
   if (!rows.length) {
-    bvPublicStockReportingContent.textContent = "No visible public stock positions in Beaman Ventures or Lee Beaman.";
+    bvPublicStockReportingContent.append("No visible public stock positions in Beaman Ventures or Lee Beaman.");
     return;
   }
   const addText = (parent, className, text) => {
@@ -11373,12 +11417,7 @@ addListener(fetchStockQuoteButton, "click", () => {
 });
 
 addListener(addPublicSquareStockButton, "click", () => {
-  prefillStockPosition({
-    company: "PublicSquare",
-    ticker: "PSQH",
-    exchange: "NYSE",
-    notes: "PublicSquare public stock position."
-  });
+  prefillStockPosition(PUBLIC_SQUARE_STOCK_PRESET);
 });
 
 addListener(addSpaceXStockButton, "click", () => {

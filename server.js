@@ -1,3 +1,4 @@
+let psqReader;
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -1641,7 +1642,20 @@ function automaticEmailMonitorConfigured() {
     ((internal.enabled && internal.configured) || String(AI_EMAIL_SCHEDULER_TOKEN).trim().length >= 32));
 }
 
-const bvBriefSnapshot = createBvBriefSnapshot({
+const psqEnabled = process.env.BV_PSQ_MONITOR_ENABLED === "true" && Boolean(process.env.BV_SEC_USER_AGENT);
+let psqSnapshot;
+function readPsq() {
+  psqReader ??= require("./services/psqFilings").createReader({userAgent:process.env.BV_SEC_USER_AGENT});
+  return psqReader();
+}
+function bvBriefSnapshot(user) {
+  const snapshot = savedBriefSnapshot(user);
+  if (psqEnabled && user.role === "master-editor" && user.email?.toLowerCase() === "tyler@beamanventures.com") {
+    snapshot.text += require("./services/psqFilings").filingBrief(psqSnapshot);
+  }
+  return snapshot;
+}
+const savedBriefSnapshot = createBvBriefSnapshot({
   files: {investments:DATA_FILE,tasks:TASKS_FILE,proposals:AI_UPDATE_PROPOSALS_FILE},
   normalizeInvestment,normalizeTask,normalizeProposal:normalizeAiUpdateProposal,
   filterInvestments:filterInvestmentsForUser,filterTasks:filterTasksForUser,filterProposals:filterAiUpdateProposalsForUser,
@@ -5216,6 +5230,26 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+  if (request.method === "GET" && url.pathname === "/api/bv-intelligence/psq-filings") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if (!user) { sendJson(response,401,{error:"Please sign in first."},headers); return; }
+    if (user.role!=="master-editor" || TEAM_USERS[user.email]?.role!=="master-editor") {
+      sendJson(response,403,{error:"Current individual Master Editor access is required."},headers); return;
+    }
+    if (!process.env.BV_SEC_USER_AGENT) {
+      sendJson(response,503,{error:"SEC lookup is not configured."},headers);
+      return;
+    }
+    try {
+      const snapshot = await readPsq();
+      sendJson(response,200,{...snapshot,rows:snapshot.rows.slice(0,10)},headers);
+    } catch {
+      sendJson(response,503,{error:"SEC lookup unavailable."},headers);
+    }
+    return;
+  }
+
   if (request.method === "GET" && url.pathname === "/api/bv-intelligence/sender-coverage") {
     const headers={"Cache-Control":"private, no-store"};
     const user=getSessionUser(request);
@@ -6872,6 +6906,16 @@ if (require.main === module) {
       const monitorInterval = setInterval(checkIntake, INTERVAL_MS);
       monitorInterval.unref();
       server.once("close", () => clearInterval(monitorInterval));
+    }
+    if (psqEnabled) {
+      const refresh = async () => {
+        try { psqSnapshot = await readPsq(); }
+        catch { console.error("PSQ SEC refresh unavailable."); }
+      };
+      void refresh();
+      const timer = setInterval(refresh,3600000);
+      timer.unref();
+      server.once("close",()=>clearInterval(timer));
     }
     if (bvBriefSchedule.status().enabled) {
       const check=()=>void bvBriefSchedule.tick().catch(()=>console.error("BV Intelligence scheduler check unavailable."));

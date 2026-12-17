@@ -220,3 +220,39 @@ test("public stock reporting follows saved asset types, not names or ticker hint
   assert.equal(buildBvPortfolioCoverage(group([active,privateShares,otherEntity]),now).rows[0].company,"Example Square");
   assert.deepEqual(buildBvPublicStockReporting(null),[]);
 });
+
+test("PublicSquare stock watchlist and quick-add share the OTC common-stock preset",()=>{
+  const {readFileSync}=require("node:fs");
+  const {join}=require("node:path");
+  const {runInNewContext}=require("node:vm");
+  const app=readFileSync(join(__dirname,"../public/app.js"),"utf8");
+  const presets=app.match(/const PUBLIC_SQUARE_STOCK_PRESET = Object\.freeze\(\{[\s\S]*?\n\}\);[\s\S]*?const PUBLIC_STOCK_PRESETS = \[[\s\S]*?\n\];/);
+  const click=app.match(/addListener\(addPublicSquareStockButton, "click", \(\) => \{[\s\S]*?\n\}\);/);
+  assert.ok(presets && click);
+  const capture={};
+  const observed=runInNewContext(presets[0]+"\n"+click[0]+
+    "\n({watch:PUBLIC_STOCK_PRESETS.find(row=>row.ticker==='PSQH'), quick:capture.added})",{
+      capture,addPublicSquareStockButton:{},addListener:(element,event,handler)=>handler(),
+      prefillStockPosition:row=>{capture.added=row;}
+    });
+  assert.ok(observed.watch);
+  assert.equal(observed.quick,observed.watch);
+  assert.equal(observed.watch.exchange,"OTC");
+  assert.equal(observed.watch.assetType,"Public Stock");
+  assert.equal(observed.watch.ticker,"PSQH");
+  assert.match(observed.watch.notes,/Class A common stock/);
+  assert.match(observed.watch.notes,/does not cover warrants/);
+  assert.doesNotMatch(app,/ticker:\s*"PSQH"\s*,\s*exchange:\s*"NYSE"/);
+});
+
+test("PSQ issuer reference works without a classified holding and shares no account data",()=>{
+  const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
+  const code=app.match(/function createPsqIssuerLookup\(\) \{[\s\S]*?\n\}/)[0];
+  const document={createElement:tag=>({tag,append(...children){this.children=children;}})};
+  const [link,note]=require("node:vm").runInNewContext(code+"\ncreatePsqIssuerLookup()",{document}).children;
+  assert.equal(link.tag,"a");
+  assert.equal(link.href,"https://www.sec.gov/edgar/browse/?CIK=1847064");
+  assert.equal(link.rel,"noopener noreferrer");
+  assert.match(note,/Issuer reference only/);
+  assert.match(app,/bvPublicStockReportingContent.append\(createPsqIssuerLookup\(\)\);\s*if \(!rows.length\)/);
+});
