@@ -8290,6 +8290,8 @@ function createPsqIssuerLookup() {
           filing.rel = "noopener noreferrer";
           filing.textContent = row.date+" · "+row.form;
           result.append(document.createElement("br"),filing);
+          if (row.topics) result.append(row.topics);
+          if (row.analysis) result.append(" — "+row.analysis);
         }
       } catch {
         result.textContent = " Preview unavailable. Use the SEC link above.";
