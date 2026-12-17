@@ -1,3 +1,4 @@
+let psqReader;
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -5213,6 +5214,26 @@ const server = http.createServer(async (request, response) => {
       companies: buildCompanyRecords(visibleInvestments, tasks, companyDocuments),
       user
     });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/bv-intelligence/psq-filings") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if (!user) { sendJson(response,401,{error:"Please sign in first."},headers); return; }
+    if (user.role!=="master-editor" || TEAM_USERS[user.email]?.role!=="master-editor") {
+      sendJson(response,403,{error:"Current individual Master Editor access is required."},headers); return;
+    }
+    if (!process.env.BV_SEC_USER_AGENT) {
+      sendJson(response,503,{error:"SEC lookup is not configured."},headers);
+      return;
+    }
+    try {
+      psqReader ??= require("./services/psqFilings").createReader({userAgent:process.env.BV_SEC_USER_AGENT});
+      sendJson(response,200,await psqReader(),headers);
+    } catch {
+      sendJson(response,503,{error:"SEC lookup unavailable."},headers);
+    }
     return;
   }
 
