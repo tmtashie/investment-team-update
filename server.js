@@ -6907,15 +6907,24 @@ if (require.main === module) {
       monitorInterval.unref();
       server.once("close", () => clearInterval(monitorInterval));
     }
-    if (psqEnabled) {
+    if (psqEnabled || process.env.BV_PSQ_VALIDATE_ON_START === "true") {
       const refresh = async () => {
-        try { psqSnapshot = await readPsq(); }
+        try {
+          const snapshot = await readPsq();
+          if (!snapshot.rows.some(row => row.form === "10-Q" || row.form === "10-K")) {
+            throw new Error("Expected issuer reports missing");
+          }
+          if (psqEnabled) psqSnapshot = snapshot;
+          console.log("PSQ SEC verified: "+JSON.stringify({mode:psqEnabled?"monitor":"validation",cik:"1847064",count:snapshot.rows.length,latest:snapshot.rows[0].date}));
+        }
         catch { console.error("PSQ SEC refresh unavailable."); }
       };
       void refresh();
-      const timer = setInterval(refresh,3600000);
-      timer.unref();
-      server.once("close",()=>clearInterval(timer));
+      if (psqEnabled) {
+        const timer = setInterval(refresh,3600000);
+        timer.unref();
+        server.once("close",()=>clearInterval(timer));
+      }
     }
     if (bvBriefSchedule.status().enabled) {
       const check=()=>void bvBriefSchedule.tick().catch(()=>console.error("BV Intelligence scheduler check unavailable."));
