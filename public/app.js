@@ -3950,6 +3950,7 @@ function buildPerformanceInputs(updates) {
   });
 
   return {
+    recordedCalls: effectiveActivities.reduce((sum,a)=>String(a.type).toLowerCase().includes("capital call") ? sum+toNumber(a.amount) : sum,0),
     isCashPosition: updates.some(isCashInvestment),
     isBondPosition: updates.some(isBondInvestment),
     isRealEstatePosition: updates.some(isRealEstateInvestment),
@@ -8367,6 +8368,54 @@ function entityOverview(privateRows,publicRows) {
   });
 }
 
+function portfolioFigures(rows) {
+  const sum=key=>rows.reduce((total,row)=>total+row[key],0);
+  const gaps=rows.filter(r=>!Number.isFinite(r.value)||r.value<=0||!r.dated).length;
+  const total=rows.length && !gaps ? sum("value") : null;
+  const paid=sum("investedCapital"), returned=sum("distributions");
+  return {total,gaps,paid,returned,calls:sum("recordedCalls"),
+    multiple:total!==null && rows.every(r=>r.investedCapital>0) ? (total+returned)/paid : null,
+    publicShare:total>0 ? rows.filter(r=>r.public).reduce((n,r)=>n+r.value,0)/total : null};
+}
+
+function appendFinancialOverview(summary) {
+  const owners=["Beaman Ventures","Lee Beaman"];
+  const positions=getCompanyCollections(allInvestments).filter(({latest:r})=>
+    owners.includes(normalizeEntityName(r.entity)) && !r.isWatchlistOnly &&
+    ["Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status)) &&
+    ["Public Stock","Private Investment","Private Stock","Fund"].includes(r.assetType));
+  const rows=positions.map(({latest:r,updates})=>{
+    const input=buildPerformanceInputs(updates);
+    return {...input,entity:normalizeEntityName(r.entity),public:r.assetType==="Public Stock",
+      value:toNumber(r.officialValue),dated:Boolean(r.valuationDate && parseDateValue(r.valuationDate,null)),currency:r.currency};
+  });
+  const note=document.createElement("p");
+  note.className="update-meta";
+  note.textContent="Active, funded and partially realized stocks, private investments and funds only. Latest saved marks may have different dates. Recorded calls are not a balance due. Not a custody statement.";
+  summary.append(note);
+  for(const owner of ["Combined",...owners]){
+    const subset=rows.filter(r=>owner==="Combined"||r.entity===owner);
+    if(!subset.length) continue;
+    const card=document.createElement("article");
+    card.className="digest-preview-item";
+    const title=document.createElement("strong");
+    title.textContent=owner+" · saved figures";
+    card.append(title);
+    const line=text=>{const p=document.createElement("p");p.textContent=text;card.append(p);};
+    if(subset.some(r=>r.currency!=="USD")) line("Totals withheld: confirm USD currency for every position.");
+    else {
+      const f=portfolioFigures(subset);
+      line("Invested "+formatMoney(f.paid)+" · Recorded calls "+formatMoney(f.calls)+" · Distributions "+formatMoney(f.returned));
+      if(f.total===null) line("Value and allocation withheld: "+f.gaps+" positions need a dated positive mark.");
+      else {
+        line("Official marks "+formatMoney(f.total)+" · Public "+(100*f.publicShare).toFixed(1)+"% · Private "+(100*(1-f.publicShare)).toFixed(1)+"%");
+        line(f.multiple===null?"MOIC unavailable: incomplete invested capital.":"Multiple on invested capital: "+f.multiple.toFixed(2)+"×");
+      }
+    }
+    summary.append(card);
+  }
+}
+
 function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   if (!bvCoverageContent) return;
   if (!coverage) {
@@ -8401,6 +8450,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       card.append(name,counts,review);
       summary.append(card);
     }
+    appendFinancialOverview(summary);
     bvCoverageContent.prepend(summary);
   }
   const button=document.getElementById("bvSenderCoverageCheck");
