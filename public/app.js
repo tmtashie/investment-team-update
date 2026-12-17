@@ -8356,6 +8356,17 @@ function renderBvPublicStockReporting() {
   bvPublicStockReportingContent.append(list);
 }
 
+function entityOverview(privateRows,publicRows) {
+  return ["Beaman Ventures","Lee Beaman"].map(entity=>{
+    const priv=privateRows.filter(row=>row.entity===entity);
+    const pub=publicRows.filter(row=>row.entity===entity);
+    return {entity,privateCount:priv.length,publicCount:pub.length,
+      approved:[...priv,...pub].filter(row=>row.status==="Approved").length,
+      review:priv.filter(row=>row.coverage==="older"||row.coverage==="missing").length,
+      overlap:pub.filter(row=>row.similarPrivateRecord).length};
+  });
+}
+
 function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   if (!bvCoverageContent) return;
   if (!coverage) {
@@ -8369,6 +8380,29 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
     ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review approved sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
     ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
+  const buildPublic=getAiUpdateSafety().buildBvPublicStockReporting;
+  if (typeof buildPublic==="function" && currentUser && bvCoverageLoadedFor===bvTaskScopeKey()) {
+    const publicRows=buildPublic(allInvestments.map(row=>({...row,entity:normalizeEntityName(row.entity),status:normalizeStatusName(row.status)})));
+    const summary=document.createElement("section");
+    summary.setAttribute("aria-label","Portfolio overview by entity");
+    const title=document.createElement("h3");
+    title.textContent="Portfolio by entity";
+    summary.append(title);
+    for(const group of entityOverview(coverage.rows,publicRows)){
+      const card=document.createElement("article");
+      card.className="digest-preview-item";
+      const name=document.createElement("strong");
+      name.textContent=group.entity;
+      const counts=document.createElement("p");
+      counts.textContent=group.privateCount+" private positions · "+group.publicCount+" public positions";
+      const review=document.createElement("p");
+      review.className="update-meta";
+      review.textContent=group.review+" private reports missing or over 90 days old · "+group.approved+" approved without confirmed funding · "+group.overlap+" possible public/private overlaps";
+      card.append(name,counts,review);
+      summary.append(card);
+    }
+    bvCoverageContent.prepend(summary);
+  }
   const button=document.getElementById("bvSenderCoverageCheck");
   const output=document.getElementById("bvSenderCoverageResult");
   if (button && output) addListener(button,"click",async()=>{
