@@ -12647,6 +12647,7 @@ function statementReviewPanel(parent){
       }
       status.textContent="Unverified excerpts only. Check owner, vehicle, dates, currency and units in the originals. Do not compare a fund total with a partner balance."+
         (documents.some(d=>d.limited)?" Some text may be missing or truncated.":"");
+      showOperatingReview(results,documents,files,add);
       showQuarterReview(results,documents,files,add);
       for(const [index,section] of documents[0].sections.entries()){
         const group=add(results,"details","");add(group,"summary",section.label);
@@ -12664,6 +12665,42 @@ function statementReviewPanel(parent){
     finally{if(valid())run.disabled=false;}
   });
   parent.append(box);
+}
+
+function operatingPairs(documents){
+  if(documents.length!==2||documents[0].digest===documents[1].digest)return [];
+  const pairs=[];
+  for(const left of documents[0].operating||[]){
+    for(const right of documents[1].operating||[]){
+      if(left.metric!==right.metric||Math.abs(left.period-right.period)!==1)continue;
+      const [a,b]=left.period<right.period?[left,right]:[right,left];
+      const delta=b.cents-a.cents;
+      if(!Number.isSafeInteger(delta))continue;
+      if(documents.some(d=>d.operating.some(p=>p.metric===a.metric&&
+        ((p.period===a.period&&p.cents!==a.cents)||(p.period===b.period&&p.cents!==b.cents)))))continue;
+      const usd=n=>(n/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
+      pairs.push(a.metric+" · "+a.label+" "+usd(a.cents)+" → "+b.label+" "+usd(b.cents)+" · change "+usd(delta));
+    }
+  }
+  return [...new Set(pairs)];
+}
+function showOperatingReview(results,docs,files,add){
+  if(!docs.some(doc=>doc.operating?.length))return;
+  add(results,"h4","Reported operating figures · verify in both originals");
+  docs.forEach((doc,i)=>{
+    for(const point of doc.operating||[])add(results,"blockquote",files[i].name+" · page "+point.page+" · "+point.quote);
+  });
+  const pairs=operatingPairs(docs);
+  if(!pairs.length){
+    add(results,"p","No matching consecutive quarters across these documents.");return;
+  }
+  const button=add(results,"button","I verified the same company, accounting basis, periods and USD units");
+  button.type="button";button.className="secondary-button";
+  button.addEventListener("click",()=>{
+    if(button.disabled)return;
+    button.disabled=true;
+    for(const line of pairs)add(results,"p",line);
+  });
 }
 
 function quarterComparison(docs){
@@ -12841,6 +12878,11 @@ async function inspectSkippedSourceClick(event,historical=null) {
           note.textContent="Unverified PDF excerpts. Check owner, vehicle, units, period and totals in the original. No numbers are applied."+
             (item.evidence.limited?" Some text was omitted or unreadable.":"");
           group.append(note);
+          for(const point of item.evidence.operating||[]){
+            const excerpt=document.createElement("blockquote");
+            excerpt.textContent="Page "+point.page+" · "+point.quote;
+            group.append(excerpt);
+          }
           if(item.evidence.quarter){
             const q=item.evidence.quarter,quote=document.createElement("blockquote");
             quote.textContent=q.label+" · fund-level only · page "+q.page+" · "+q.quote;
