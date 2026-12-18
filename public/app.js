@@ -8410,15 +8410,61 @@ function sourceSearch(parent,messages){
   return (node,m)=>entries.push([node,[m.sender,m.subject,m.attention?.label,m.eligibilityStatus].join(" ").toLowerCase()]);
 }
 
+function operatingComparisons(updates,day){
+  const series=new Map(),lines=[];
+  for(const update of updates){
+    for(const report of Array.isArray(update.reportUpdates)?update.reportUpdates:[]){
+      if(!report?.aiProposalId||!report.aiApprovedAt||!Array.isArray(report.aiMetrics))continue;
+      for(const m of report.aiMetrics){
+        if(m?.role!=="reported"||!String(m.sourceEvidence||"").trim())continue;
+        const field=String(m.field||"").toLowerCase().trim().replace(/^quarterly /,"");
+        if(!["revenue","net revenue","gross revenue","ebitda","adjusted ebitda","net income","operating income","net profit"].includes(field))continue;
+        const match=/^Q([1-4]) (20\d\d)$/i.exec(m.period);
+        if(!match||!/^USD$/i.test(m.unit)||/\b(?:forecast|projected|budget|annualized|run.rate|ytd|target)\b/i.test(m.sourceEvidence))continue;
+        const [,q,y]=match;
+        if(new Date(Date.UTC(+y,+q*3,0)).toISOString().slice(0,10)>day)continue;
+        if(!series.has(field))series.set(field,new Map());
+        const points=series.get(field),index=+y*4+(+q)-1;
+        const raw=String(m.value).trim();
+        const cents=Math.round(Number(raw.replace(/[$,]/g,""))*100);
+        if(!/^-?\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)||
+          !Number.isSafeInteger(cents)||(points.has(index)&&points.get(index)!==cents))points.set(index,null);
+        else points.set(index,cents);
+      }
+    }
+  }
+  const usd=c=>(c/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
+  const label=i=>"Q"+(i%4+1)+" "+Math.floor(i/4);
+  for(const [field,points] of series){
+    const end=Math.max(...points.keys()),start=points.has(end-4)?end-4:end-1;
+    const a=points.get(start),b=points.get(end);
+    if(a==null||b==null||!Number.isSafeInteger(b-a))continue;
+    lines.push(field+" · "+label(start)+" "+usd(a)+" → "+label(end)+" "+usd(b)+" · change "+usd(b-a));
+  }
+  return lines;
+}
+
+function recoveryLane(row){
+  const name=String(row.company||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+  if(/^publicsquare(?:inc|llc)?$/.test(name))return "Check public filings and confirm security with custodian";
+  if(/^1500demon(?:breun|bruen)/.test(name))return "Separate parcel statements before attribution";
+  if(row.routingStatus==="shared-advisor-only")return "Confirm holding and owner in each document";
+  if(row.routingStatus!=="configured-route")return "Verify a reporting contact";
+  return "Inspect prior correspondence";
+}
+
 function executiveReview(parent,coverage,companies){
   const gaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage))
     .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
-  const moves=[];
+  const moves=[],operating=[];
   let compared=0;
   for(const {latest:r,updates} of companies){
     if(r.isWatchlistOnly||!["Approved","Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
        !["Beaman Ventures","Lee Beaman"].includes(normalizeEntityName(r.entity))||
        !["Public Stock","Private Stock","Private Investment","Fund"].includes(r.assetType))continue;
+    for(const line of operatingComparisons(updates,coverage.day)){
+      operating.push(r.company+" · "+r.entity+" · "+line);
+    }
     const move=reviewMove(updates,coverage.day,0);
     if(move)compared++;
     if(move && Math.abs(move.pct)>=10)moves.push({...move,label:r.company+" · "+r.entity});
@@ -8430,6 +8476,11 @@ function executiveReview(parent,coverage,companies){
   parent.append(intro);
   reviewList(parent,"Private reports to review",gaps.map(r=>r.company+" · "+r.entity+" · "+(r.date?"Last report "+r.date:"No dated report")));
   reviewList(parent,"Valuation changes to verify",moves.sort((a,b)=>Math.abs(b.pct)-Math.abs(a.pct)).map(m=>m.label+" · "+(m.pct>0?"+":"")+m.pct.toFixed(1)+"% · "+m.start+" to "+m.end));
+  const headline=document.createElement("p");
+  headline.textContent="Mr. Beaman · "+coverage.day+" · "+operating.length+" operating comparisons from approved quarterly USD reports. "+(gaps.length?"Prioritize missing and overdue reports before drawing portfolio-wide conclusions.":"")+" Approval does not establish cash paid.";
+  parent.append(headline);
+  reviewList(parent,"Operating results · same quarter last year when available, otherwise previous quarter",operating.sort());
+
 }
 
 function entityOverview(privateRows,publicRows) {
@@ -8567,6 +8618,14 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
         reviewList(output,label,data.rows.filter(r=>r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
       }
+      const lanes=new Map();
+      for(const row of data.rows){
+        if(row.routingStatus==="configured-route"&&!["missing","older"].includes(row.reportCoverage))continue;
+        const lane=recoveryLane(row);
+        if(!lanes.has(lane))lanes.set(lane,[]);
+        lanes.get(lane).push(row.company+" · "+row.entity+" · "+(row.lastReportDate||"No dated report"));
+      }
+      for(const [lane,items] of lanes)reviewList(output,lane,items.sort());
       reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
       const gaps=data.rows.filter(row=>row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
         .sort((a,b)=>(a.lastReportDate||"").localeCompare(b.lastReportDate||""));
