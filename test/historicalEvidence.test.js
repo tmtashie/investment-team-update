@@ -14,3 +14,9 @@ test("exclude missing identifiers, ambiguous attachments, blank pages and failed
   assert.equal(historicalEvidence(pdf,{pdfAttachments:[attachment,attachment]},attachment),null);
   assert.equal(historicalEvidence(pdf,message,{...attachment,id:null}),null);
 });
+test("do not discard partner rows or silently reconcile conflicting totals",()=>{
+  const text="Distributions     Equity\nExample LP $ 10,000           $ 3,200\nTOTAL $ 20,000       $ 3,200";
+  const result=historicalEvidence({pages:[{pageNumber:2,text}]},message,attachment);
+  const rows=result.sections.at(-1).items;
+  assert.deepEqual(rows.map(i=>i.text),["Example LP $ 10,000 $ 3,200","TOTAL $ 20,000 $ 3,200"]);
+});
