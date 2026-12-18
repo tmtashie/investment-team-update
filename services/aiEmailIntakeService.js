@@ -379,8 +379,23 @@ function historicalRecoveryPreview({message,match,readReportProposals}) {
   let pending;
   try{pending=readReportProposals();}catch{return blocked("Saved report/proposal history is unavailable for duplicate screening.");}
   if(!Array.isArray(pending))return blocked("Saved report/proposal history is unavailable for duplicate screening.");
-  if(row.reportUpdates.some(report=>report&&sameReport([report.title,report.reportPeriod,report.subjectLine,report.aiSourceFilename,report.aiSourceIdentifier]))||
-     pending.some(proposal=>proposal&&proposal.investmentId===row.id&&sameReport([proposal.subject,proposal.reportPeriod,proposal.sourceIdentifier,proposal.extractedData?.source?.filename]))) {
+  // Broader matching is for blocking only. Never loosen source eligibility.
+  const duplicateLabel=value=>fileKey(value).replace(/[_\u2010-\u2015]/g," ").replace(/[’]/g,"'");
+  const samePeriod=values=>sameReport(values)||values.some(value=>{
+    const label=duplicateLabel(value);
+    return historicalQuarterLabels(label).includes(period) ||
+      new RegExp("\\b"+["first","second","third","fourth"][q-1]+"[ -]+quarter(?: of)?[ ,]+"+year+"\\b","i").test(label);
+  });
+  const canonical=value=>value.normalize("NFC").replace(/\s+/g," ").trim();
+  const currentText=canonical(text);
+  const sameText=value=>typeof value==="string" && value.length<=60000 && canonical(value)===currentText;
+  const saved=row.reportUpdates.some(report=>report && (
+    samePeriod([report.title,report.reportPeriod,report.subjectLine,report.aiSourceFilename,report.aiSourceIdentifier]) ||
+    sameText(report.aiSourceText)));
+  const prior=pending.some(proposal=>proposal && proposal.investmentId===row.id && (
+    samePeriod([proposal.subject,proposal.reportPeriod,proposal.sourceIdentifier,proposal.extractedData?.source?.filename,
+      proposal.extractedData?.historicalReport?.period]) || sameText(proposal.extractedData?.source?.originalText)));
+  if(saved || prior) {
     return blocked("A saved report or prior proposal may cover the same reporting quarter or document. Reconcile it before considering recovery.");
   }
   const passages=historicalReportPassages(text);
