@@ -64,7 +64,8 @@ function statementEvidence(pdf){
   sections.push(rows);
   if(!sections.some(s=>s.items.length))throw Error("No readable evidence");
   const quarter=require("./quarterEvidence").quarterEvidence(pdf);
-  return {sections,...(quarter?{quarter}:{}),
+  const operating=require("./operatingHistory").operatingHistory(pdf);
+  return {sections,...(operating.length?{operating}:{}),...(quarter?{quarter}:{}),
     limited:limited||pdf.pages.length>100||pdf.pages.length<pdf.pageCount||!!pdf.diagnostics?.financialImageHeavyPages?.length};
 }
 // Only read pages already extracted for this exact inspected source.
@@ -73,7 +74,7 @@ function historicalEvidence(pdf,message,attachment){
     message.pdfAttachments.filter(a=>(a.id||a.name)===attachment.id).length!==1)return null;
   try{
     const evidence=statementEvidence(pdf);
-    return {limited:evidence.limited,...(evidence.quarter?{quarter:evidence.quarter}:{}),sections:evidence.sections.filter(s=>s.items.length)};
+    return {limited:evidence.limited,operating:evidence.operating,...(evidence.quarter?{quarter:evidence.quarter}:{}),sections:evidence.sections.filter(s=>s.items.length)};
   }catch{return null;}
 }
 module.exports={statementReview,statementEvidence,historicalEvidence};
