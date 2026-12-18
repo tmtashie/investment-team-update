@@ -12951,8 +12951,18 @@ function statementReviewPanel(parent){
       }
       status.textContent="Unverified excerpts only. Check owner, vehicle, dates, currency and units in the originals. Do not compare a fund total with a partner balance."+
         (documents.some(d=>d.limited)?" Some text may be missing or truncated.":"");
-      showOperatingReview(results,documents,files,add);
-      showQuarterReview(results,documents,files,add);
+      documents.forEach((doc,i)=>{
+        const s=doc.scope;
+        add(results,"strong",files[i].name);
+        add(results,"p","Heading clues: "+(s?.types.join(", ")||"Unclear")+" • Owner name clues: "+(s?.owners.join(", ")||"Not established")+
+          (s?.pages.length?" • Pages "+s.pages.join(", "):"")+". Verify the full legal name, entity and fund series.");
+      });
+      const warnings=pdfReviewWarnings(documents);
+      for(const message of warnings)add(results,"p",message);
+      if(!warnings.length){
+        showOperatingReview(results,documents,files,add);
+        showQuarterReview(results,documents,files,add);
+      }
       for(const [index,section] of documents[0].sections.entries()){
         const group=add(results,"details","");add(group,"summary",section.label);
         const grid=add(group,"div","");grid.style.display="grid";
@@ -13042,6 +13052,16 @@ function showQuarterReview(results,documents,files,add){
     for(const line of lines)add(results,"p",line);
     add(results,"p","Fund values include cash flows. These are not personal returns or proof of payment. Nothing was saved.");
   });
+}
+
+function pdfReviewWarnings(documents){
+  const scopes=documents.map(doc=>doc.scope || (doc.quarter || doc.operating?.length ? {types:["Issuer report"],owners:[]} : null));
+  const warnings=[];
+  if(scopes.some(s=>!s || s.types.length!==1))warnings.push("Document type unclear or mixed. Verify each original separately.");
+  if(new Set(scopes.flatMap(s=>s?.types||[])).size>1)warnings.push("Different reporting scopes detected. Do not compare fund totals with partner balances.");
+  if(new Set(scopes.flatMap(s=>s?.owners||[])).size>1)warnings.push("Different owner names detected. Review accounts separately.");
+  if(scopes.some(s=>s?.types.includes("Partner account")))warnings.push("Partner statement: use the account excerpts only. Verify the full legal owner and account number in the original.");
+  return warnings;
 }
 
 function portalEvidenceGuide(result){
