@@ -820,7 +820,40 @@
       a.entity.localeCompare(b.entity) || String(b.date).localeCompare(String(a.date)));
   }
 
+  function recoveryPlan(inspections,coverage) {
+    if (!Array.isArray(coverage?.rows)) return null;
+    const key = row => JSON.stringify([row.entity,row.company].map(v=>String(v||"").trim().toLowerCase()));
+    const positions = new Map();
+    for (const position of coverage.rows) {
+      const id=key(position);
+      positions.set(id,positions.has(id)?null:position);
+    }
+    const groups=new Map();
+    let unmatched=0;
+    for(const row of reviewInspections(inspections)) {
+      const id=key(row),position=positions.get(id);
+      if(!position || !row.company || !row.entity) { unmatched++; continue; }
+      if(!groups.has(id)) groups.set(id,{company:position.company,entity:position.entity,
+        date:position.date,coverage:position.coverage,periods:new Set(),held:0});
+      const group=groups.get(id);
+      const quarter=/^Q([1-4]) (20\d\d)$/.exec(row.period);
+      if(row.hold || !quarter) {group.held++;continue;}
+      group.periods.add(Number(quarter[2])*4+Number(quarter[1])-1);
+    }
+    const label=n=>"Q"+(n%4+1)+" "+Math.floor(n/4);
+    const rank={missing:0,older:1,recent:2};
+    const reviewed=[...groups.values()].map(group=>{
+      const periods=[...group.periods].sort((a,b)=>a-b);
+      const gaps=[];
+      for(let n=periods[0]+1;n<periods.at(-1);n++)if(!group.periods.has(n))gaps.push(label(n));
+      return {...group,periods:periods.map(label),gaps};
+    }).sort((a,b)=>rank[a.coverage]-rank[b.coverage] || a.company.localeCompare(b.company) || a.entity.localeCompare(b.entity));
+    const outstanding=coverage.rows.filter(p=>["missing","older"].includes(p.coverage) && !groups.get(key(p))?.periods.size);
+    return {reviewed,unmatched,outstanding};
+  }
+
   const api = {
+    recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
     buildBvSenderExpansionPacket,
