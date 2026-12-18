@@ -8361,7 +8361,7 @@ function renderBvPublicStockReporting() {
   bvPublicStockReportingContent.append(list);
 }
 
-function reviewMove(updates,day) {
+function reviewMove(updates,day,threshold=10) {
   const marks=new Map();
   for(const r of updates){
     if(r.officialValue==null||String(r.officialValue).trim()==="")continue;
@@ -8376,7 +8376,7 @@ function reviewMove(updates,day) {
   const [end,start]=[...marks.keys()].sort().reverse();
   if(!start||!marks.get(start))return null;
   const pct=100*(marks.get(end)-marks.get(start))/marks.get(start);
-  return Number.isFinite(pct)&&Math.abs(pct)>=10?{start,end,pct}:null;
+  return Number.isFinite(pct)&&Math.abs(pct)>=threshold?{start,end,pct}:null;
 }
 
 function reviewList(parent,title,lines){
@@ -8414,15 +8414,19 @@ function executiveReview(parent,coverage,companies){
   const gaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage))
     .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
   const moves=[];
+  let compared=0;
   for(const {latest:r,updates} of companies){
     if(r.isWatchlistOnly||!["Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
        !["Beaman Ventures","Lee Beaman"].includes(normalizeEntityName(r.entity))||
        !["Public Stock","Private Stock","Private Investment","Fund"].includes(r.assetType))continue;
-    const move=reviewMove(updates,coverage.day);
-    if(move)moves.push({...move,label:r.company+" · "+r.entity});
+    const move=reviewMove(updates,coverage.day,0);
+    if(move)compared++;
+    if(move && Math.abs(move.pct)>=10)moves.push({...move,label:r.company+" · "+r.entity});
   }
   const intro=document.createElement("p");
-  intro.textContent=gaps.length+" private positions need a reporting review. "+moves.length+" official valuations moved at least 10% between the last two comparable saved marks. Changes may include cash flows and are not returns.";
+  intro.textContent=gaps.length+" private positions need a reporting review. "+(compared?
+    moves.length+" official valuations moved at least 10% across "+compared+" comparable positions. Changes may include cash flows and are not returns.":
+    "Valuation changes unavailable. No eligible position has two comparable dated USD marks.");
   parent.append(intro);
   reviewList(parent,"Private reports to review",gaps.map(r=>r.company+" · "+r.entity+" · "+(r.date?"Last report "+r.date:"No dated report")));
   reviewList(parent,"Valuation changes to verify",moves.sort((a,b)=>Math.abs(b.pct)-Math.abs(a.pct)).map(m=>m.label+" · "+(m.pct>0?"+":"")+m.pct.toFixed(1)+"% · "+m.start+" to "+m.end));
@@ -8464,6 +8468,11 @@ function appendFinancialOverview(summary) {
   note.className="update-meta";
   note.textContent="Active, funded and partially realized stocks, private investments and funds only. Latest saved marks may have different dates. Recorded calls are not a balance due. Not a custody statement.";
   summary.append(note);
+  if(!rows.length) {
+    const unavailable=document.createElement("p");
+    unavailable.textContent="Valuation, allocation and performance unavailable: no eligible funded or active positions. Approved records are excluded until funding status is confirmed.";
+    summary.append(unavailable);
+  }
   for(const owner of ["Combined",...owners]){
     const subset=rows.filter(r=>owner==="Combined"||r.entity===owner);
     if(!subset.length) continue;
@@ -8522,6 +8531,12 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       card.append(name,counts,review);
       summary.append(card);
     }
+    const pending=[...coverage.rows,...publicRows].filter(r=>r.status==="Approved");
+    for(const entity of ["Beaman Ventures","Lee Beaman"]){
+      const records=pending.filter(r=>r.entity===entity);
+      reviewList(summary,entity+" · verify funding and ownership",records.map(r=>r.company+" · "+("ticker" in r? "Public · "+(r.ticker||"Ticker missing"):"Private")+" · Check statement or funding record"));
+    }
+    reviewList(summary,"Public issuers without a verified ticker",publicRows.filter(r=>!r.ticker).map(r=>r.company+" · "+r.entity));
     appendFinancialOverview(summary);
     bvCoverageContent.prepend(summary);
   }
@@ -8547,6 +8562,9 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       appendText(output,data.routingCounts["configured-route"]+" configured routes • "+data.routingCounts["shared-advisor-only"]+" shared-advisor only • "+data.routingCounts["no-known-route"]+" no known route");
       appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match.");
       appendText(output,"No mailbox check, email, or sender settings change occurred.");
+      for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
+        reviewList(output,label,data.rows.filter(r=>r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
+      }
       reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
       const gaps=data.rows.filter(row=>row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
         .sort((a,b)=>(a.lastReportDate||"").localeCompare(b.lastReportDate||""));
