@@ -7937,7 +7937,9 @@ function renderBvHistoricalPreview(result) {
     const controlledReport=message.attention?.kind==="portfolio-report" &&
       (message.hasAttachments || /\b(?:Q[1-4]\s*[-']?\s*(?:20\d{2}|\d{2})|[1-4]Q\s*[-']?\s*(?:20\d{2}|\d{2})|20\d{2}\s*[- ]?\s*Q[1-4])\b/i.test(message.subject||""));
     if(controlledReport)append(row,"Quarterly or attached report — inspect the exact source before controlled staging.");
-    if (!fundingReadOnly && !portalReadOnly && !controlledReport && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
+    const inspectionHold=message.attention?.kind==="inspection-hold";
+    if(inspectionHold) append(row,"Inspection only. No financial figures will be inferred from this notice.");
+    if (!inspectionHold && !fundingReadOnly && !portalReadOnly && !controlledReport && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
