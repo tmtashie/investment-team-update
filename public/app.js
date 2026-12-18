@@ -12590,6 +12590,27 @@ function clearSkippedSourceInspection() {
   document.querySelectorAll("[data-skipped-inspection]").forEach(panel => panel.remove());
 }
 
+// Display only: never follow a message URL or trust it as an issuer identity.
+function portalEvidenceGuide(result){
+  if(result.attention?.kind==="funding-action")return [];
+  const text=[result.subject,result.body?.text,result.originalBody?.text]
+    .map(x=>typeof x==="string"?x.slice(0,12000):"").join(" ");
+  if(!/\b(?:portal|intralinks|viewpoint|documents? available)\b/i.test(text))return [];
+  const documents=[
+    ["Fund financial statements",/\bfinancial statements?\b/i],
+    ["Partner capital statement",/\bcapital (?:account )?statements?\b/i],
+    ["Limited partner report",/\b(?:limited partner|LP) reports?\b/i],
+    ["Quarterly report",/\bquarterly reports?\b/i]
+  ].filter(([,pattern])=>pattern.test(text)).map(([name])=>name);
+  const platforms=["Intralinks","ViewPoint"].filter(name=>new RegExp("\\b"+name+"\\b","i").test(text));
+  if(!documents.length&&result.attention?.kind!=="portal-notice")return [];
+  return ["PORTAL DOCUMENT CHECK — unverified notice",
+    platforms.length?"Platform mentioned: "+platforms.join(", "):"Platform not identified",
+    documents.length?"Look for: "+documents.join("; "):"Verify document type in the portal.",
+    result.attachments?.length?"Check attachments separately; a filename is not proof of contents.":"No attachment listed in this inspection.",
+    "Use a trusted portal bookmark. Match the legal owner, fund, vehicle and period before comparing figures. Keep partner balances separate from fund totals."];
+}
+
 async function inspectSkippedSourceClick(event,historical=null) {
   const button = historical?event.currentTarget:event.target.closest("[data-inspect-skipped-id]");
   if (!button || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || button.disabled) return;
@@ -12635,6 +12656,7 @@ async function inspectSkippedSourceClick(event,historical=null) {
           result.investmentIdentity.evidence
         ]:["No safe unique candidate established."]),
         result.investmentIdentity.reason]:[]),
+      ...(historical ? portalEvidenceGuide(result) : []),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
       ...(result.originalBody?["ORIGINAL MESSAGE EXCERPT (may include forwarded or quoted content; verify original sender and claims)",describe(result.originalBody)]:[]),
       ...(result.attachments || []).flatMap(item => ["ATTACHMENT: " + item.name + " — " + item.status, item.text === undefined ? "(No text parsed)" : describe(item)]),
