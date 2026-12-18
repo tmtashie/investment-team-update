@@ -12591,6 +12591,71 @@ function clearSkippedSourceInspection() {
 }
 
 // Display only: never follow a message URL or trust it as an issuer identity.
+function statementReviewPanel(parent){
+  const owner=currentUser.email;
+  const box=document.createElement("details");
+  const add=(target,tag,text)=>{
+    const node=document.createElement(tag);
+    node.textContent=text;target.append(node);return node;
+  };
+  add(box,"summary","Compare downloaded statements");
+  add(box,"p","Choose one or two PDFs from a trusted portal. Review sends them to the BV server for text extraction only. No statement is saved or applied. Close this section to clear results.");
+  const inputs=["Current statement","Prior statement (optional)"].map(title=>{
+    const label=add(box,"label",title);
+    const input=add(label,"input","");input.type="file";input.accept="application/pdf";return input;
+  });
+  const run=add(box,"button","Review PDFs");run.type="button";run.className="secondary-button";
+  const status=add(box,"p","");status.setAttribute("role","status");
+  const results=add(box,"div","");
+  let version=0;
+  function reset(){
+    version++;status.textContent="";results.replaceChildren();run.disabled=false;
+  }
+  for(const input of inputs)input.addEventListener("change",reset);
+  box.addEventListener("toggle",()=>{
+    if(!box.open){reset();for(const input of inputs)input.value="";}
+  });
+  run.addEventListener("click",async()=>{
+    reset();
+    const token=version;
+    const valid=()=>token===version&&box.isConnected&&box.open&&isMasterEditor()&&currentUser?.email===owner;
+    const files=inputs.map(input=>input.files[0]);
+    if(!files[0]||files.some(file=>file&&(!file.size||file.size>5242880||!/\.pdf$/i.test(file.name)))){
+      status.textContent="Select a current PDF and optionally a prior PDF, each up to 5 MB.";return;
+    }
+    run.disabled=true;status.textContent="Reading statement excerpts…";
+    const documents=[];
+    try{
+      for(const file of files.filter(Boolean)){
+        const fileData=await readFileAsBase64(file);
+        if(!valid())return;
+        const doc=await fetchJson("/api/bv-intelligence/statement-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData})});
+        if(!valid())return;
+        if(documents.some(d=>d.digest===doc.digest)){
+          status.textContent="Both files are identical. Choose a different prior period.";return;
+        }
+        documents.push(doc);
+      }
+      status.textContent="Unverified excerpts only. Check owner, vehicle, dates, currency and units in the originals. Do not compare a fund total with a partner balance."+
+        (documents.some(d=>d.limited)?" Some text may be missing or truncated.":"");
+      for(const [index,section] of documents[0].sections.entries()){
+        const group=add(results,"details","");add(group,"summary",section.label);
+        const grid=add(group,"div","");grid.style.display="grid";
+        grid.style.gridTemplateColumns="repeat(auto-fit,minmax(min(100%, 17rem),1fr))";grid.style.gap="1rem";
+        documents.forEach((doc,i)=>{
+          const column=add(grid,"div","");column.style.overflowWrap="anywhere";
+          add(column,"strong",(i?"Prior: ":"Current: ")+files[i].name);
+          const items=doc.sections[index].items;
+          if(!items.length)add(column,"p","No matching excerpt");
+          for(const item of items)add(column,"p","Page "+item.page+" · "+item.text);
+        });
+      }
+    }catch{if(valid())status.textContent="Could not review the selection. Check sign-in and use searchable, unencrypted PDFs.";}
+    finally{if(valid())run.disabled=false;}
+  });
+  parent.append(box);
+}
+
 function portalEvidenceGuide(result){
   if(result.attention?.kind==="funding-action")return [];
   const text=[result.subject,result.body?.text,result.originalBody?.text]
@@ -12664,6 +12729,7 @@ async function inspectSkippedSourceClick(event,historical=null) {
         ...result.audits.flatMap(audit => [audit.analyzedAt, audit.matchReason, audit.skipReason, ...(audit.warnings || [])])]:["No previous analysis diagnostics are available."])
     ];
     output.textContent = lines.filter(Boolean).join("\n\n");
+    if(historical && portalEvidenceGuide(result).length)statementReviewPanel(panel);
     // The historical audit is read-only even for newly discovered funding
     // notices. Do not offer task, approval, payment or recovery actions here.
     if (historical) {

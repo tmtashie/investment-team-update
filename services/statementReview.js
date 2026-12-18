@@ -1,0 +1,48 @@
+"use strict";
+const crypto=require("node:crypto");
+
+// All matches are excerpts for human comparison, never extracted balances.
+async function statementReview(payload,extract){
+  if(!payload||Object.keys(payload).length!==1||typeof payload.fileData!=="string"||
+     payload.fileData.length>6990508||!/^[A-Za-z0-9+/]+={0,2}$/.test(payload.fileData))throw Error("Invalid upload");
+  const bytes=Buffer.from(payload.fileData,"base64");
+  if(bytes.length>5242880||bytes.toString("base64")!==payload.fileData||bytes.subarray(0,5).toString()!=="%PDF-")throw Error("Invalid PDF");
+  const pdf=await extract({filename:"statement.pdf",mimeType:"application/pdf",fileData:payload.fileData});
+  const topics=[
+    ["Owner and vehicle",/\b(?:investor|limited partner|partner name|account name|fund name|shareholder|investment summary|partnership)\b/i],
+    ["Period",/\b(?:as of|period ended|quarter ended|year ended|Q[1-4]|[1-4]Q\d{2}|20\d\d)\b/i],
+    ["Balances",/\b(?:capital account|balance|net asset value|NAV|fair value|implied value|equity)\b/i],
+    ["Capital flows",/\b(?:contributions?|distributions?|capital returned|commitments?|capital called|paid.in)\b/i],
+    ["Operations",/\b(?:revenue|EBITDA|operating income|net income|net loss|profit)\b/i]
+  ];
+  const sections=topics.map(([label])=>({label,items:[]}));
+  let remaining=100000,limited=false;
+  for(const page of (pdf.pages||[]).slice(0,100)){
+    if(!Number.isSafeInteger(page.pageNumber)||page.pageNumber<1||typeof page.text!=="string")continue;
+    if(page.text.length>remaining)limited=true;
+    const lines=page.text.slice(0,remaining).split(/\r?\n/);
+    remaining-=Math.min(remaining,page.text.length);
+    for(const raw of lines){
+      const line=raw.trim();
+      for(const [i,[,pattern]] of topics.entries()){
+        let cursor=0;
+        while(cursor<line.length){
+          const offset=line.slice(cursor).search(pattern);
+          if(offset<0)break;
+          const at=cursor+offset;
+          const items=sections[i].items;
+          if(items.length>=6){limited=true;break;}
+          const start=Math.max(0,at-90);
+          cursor=start+320;
+          if(start||cursor<line.length)limited=true;
+          items.push({page:page.pageNumber,text:(start?"…":"")+line.slice(start,start+320)+(line.length>start+320?"…":"")});
+        }
+      }
+    }
+    if(!remaining)break;
+  }
+  if(!sections.some(s=>s.items.length))throw Error("No readable evidence");
+  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),sections,
+    limited:limited||pdf.pages.length>100||pdf.pages.length<pdf.pageCount||!!pdf.diagnostics?.financialImageHeavyPages?.length};
+}
+module.exports={statementReview};
