@@ -7904,11 +7904,33 @@ function mountReportReview(host) {
     clear.onclick = () => { records.clear(); draw(); };
     panel.append(clear);
   }
+  const attempts = new Set();
+  const groupOf = row => JSON.stringify([row.company,row.entity,row.period].map(s=>s.trim().toLowerCase().replace(/\s+/g," ")));
+  const attemptNotice = "Staging attempted this session — check the pending inbox";
+  const keyFor = (token,result) => result.recoveryPreview?.previewFingerprint || token;
+  panel.reserveReport = (token,result) => {
+    const key = keyFor(token,result);
+    const row = records.get(key);
+    if (!row || !panel.isConnected || !isMasterEditor() || currentUser.email !== owner)
+      return "Reinspect this source before staging.";
+    const reviewed = getAiUpdateSafety().reviewInspections([...records].map(([id,r])=>({...r,id})));
+    const current = reviewed.find(r=>r.id===key);
+    if (!current || current.hold) return current?.hold || "Inspect the report again.";
+    const group = groupOf(row);
+    if (attempts.has(group)) return attemptNotice;
+    attempts.add(group);
+    row.hold = attemptNotice;
+    draw();
+    return "";
+  };
   panel.recordInspection = (token,result) => {
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== owner || !token) return;
     const row = getAiUpdateSafety().inspectedReport(result);
-    if (row) records.set(token,row);
-    else records.delete(token);
+    const key = keyFor(token,result);
+    if (row) {
+      if (!row.hold && attempts.has(groupOf(row))) row.hold = attemptNotice;
+      records.set(key,row);
+    } else records.delete(token);
     draw();
   };
   draw();
@@ -12995,6 +13017,9 @@ async function inspectSkippedSourceClick(event,historical=null) {
               if(control.disabled||!panel.isConnected||!isMasterEditor()||currentUser.email!==email||manualIntakeRunning||manualIntakePolling)return;
               if(!window.confirm("Stage exactly "+preview.company+" • "+preview.entity+" • "+preview.period+" as one pending historical report? Source passages are unverified. No report is approved, no portfolio fields changed and no external communication sent."))return;
               control.disabled=true;
+              const review = document.getElementById("bvInspectedReports");
+              const hold = review?.reserveReport(historical.token,result) ?? "Reinspect the report before staging.";
+              if (hold) { status.textContent=hold; return; }
               status.textContent="Revalidating the exact source and saved investment before staging...";
               try{
                 const staged=await fetchJson("/api/bv-intelligence/historical-stage-report",{
