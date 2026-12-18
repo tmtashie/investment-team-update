@@ -5535,6 +5535,26 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+  if(request.method==="POST" && url.pathname==="/api/bv-intelligence/statement-review"){
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user||user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor"){
+      sendJson(response,user?403:401,{error:"Current Master Editor access required."},headers);return;
+    }
+    if(!/^application\/json(?:;|$)/i.test(request.headers["content-type"]||"")||
+      request.headers["sec-fetch-site"]==="cross-site"){
+      sendJson(response,400,{error:"Use the signed-in statement review."},headers);return;
+    }
+    try{
+      const payload=await parseRequestBody(request);
+      const preview=await require("./services/statementReview").statementReview(payload,extractPdfTextFromUpload);
+      sendJson(response,200,preview,headers);
+    }catch{
+      sendJson(response,400,{error:"Use a readable PDF up to 5 MB with financial or ownership text."},headers);
+    }
+    return;
+  }
+
   if (request.method==="POST" && url.pathname==="/api/bv-intelligence/historical-inspect") {
     const headers={"Cache-Control":"private, no-store"};
     const user=getSessionUser(request);
