@@ -7922,12 +7922,19 @@ function mountReportReview(host) {
       const item = document.createElement("article");
       item.className = "digest-preview-item";
       const title = document.createElement("strong");
-      title.textContent = [row.company,row.entity,row.period].filter(Boolean).join(" • ") || "Unresolved holding";
+      title.textContent = [row.company,row.entity,row.period].filter(Boolean).join(" • ") || (row.shared ? "Shared issuer report" : "Unresolved holding");
       const source = document.createElement("p");
       source.textContent = [row.date,row.subject].filter(Boolean).join(" • ");
       const decision = document.createElement("p");
       decision.textContent = row.hold ? "Held: "+row.hold : "Review original passages";
       item.append(title,source,decision);
+      if (row.shared) {
+        for(const position of row.shared) {
+          const owner=document.createElement("p");
+          owner.textContent="Shared issuer report: "+position.company+" • "+position.entity;
+          item.append(owner);
+        }
+      }
       if (row.guide) {
         const detail=document.createElement("p");
         detail.textContent=row.guide.guidance;
@@ -7969,6 +7976,12 @@ function mountReportReview(host) {
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== owner || !token) return;
     const safety=getAiUpdateSafety();
     let row=safety.inspectedReport(result);
+    const shared=result.investmentIdentity?.status==="shared-report" ? result.investmentIdentity.positions : null;
+    if(row && shared?.length) {
+      records.set(token,{...row,shared,hold:result.investmentIdentity.reason});
+      draw();
+      return;
+    }
     const guide=safety.historicalReviewGuide?.(result,typeof getBvVisibleCoverage==="function"?getBvVisibleCoverage():null);
     if (guide?.portal && !result.recoveryPreview?.previewFingerprint && !row) {
       row={company:"",entity:"",period:"",subject:String(result.subject||"").slice(0,180),
@@ -13094,7 +13107,9 @@ async function inspectSkippedSourceClick(event,historical=null) {
         ...(result.investmentIdentity.status==="candidate"?[
           "Candidate: "+result.investmentIdentity.company+" • "+result.investmentIdentity.entity,
           result.investmentIdentity.evidence
-        ]:["No safe unique candidate established."]),
+        ]:result.investmentIdentity.status==="shared-report" ?
+          result.investmentIdentity.positions.map(p=>"Shared issuer report: "+p.company+" • "+p.entity) :
+          ["No safe unique candidate established."]),
         result.investmentIdentity.reason]:[]),
       ...(historical ? portalEvidenceGuide(result) : []),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
