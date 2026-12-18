@@ -794,6 +794,36 @@
 
   // Suggestions are restricted to visible coverage. Never populate identity,
   // eligibility, period or a staging fingerprint from these clues.
+  // Review hints only. Never manufacture a holding, a preview or a staging key.
+  function supplementalReview(result) {
+    if (!["portfolio-report","inspection-hold"].includes(result?.attention?.kind)) return null;
+    const subject=String(result.subject||"").trim();
+    const healing=/^Healing Innovations\s*\|\s*(Q[12] 2026) Update(?: \(Confidential\))?$/i.exec(subject);
+    const body=String(result.body?.text||result.originalBody?.text||"").slice(0,12000);
+    const docs=(Array.isArray(result.attachments)?result.attachments:[])
+      .filter(a=>a?.status==="Extracted" && /\.pdf$/i.test(a.name))
+      .map(a=>String(a.name).slice(0,300)+" "+String(a.text||"").slice(0,12000));
+    const caution=/\b(capital calls?|wire instructions?|drawdown|distribution notice|capital account|funding notice|payment instructions?)\b/i;
+    if ([subject,body,...docs].some(s=>caution.test(s))) return null;
+    if(healing && body.trim().length>=80) {
+      const period=healing[1].toUpperCase();
+      const checks=period==="Q2 2026" ?
+        "Separate patients treated from new patients. Reconcile the cumulative change against Q1 before recording growth." :
+        "Check revenue, gross margin and new versus cumulative patients. Separate units sold from units deployed.";
+      return {key:"healing:"+period,label:"Healing Innovations • "+period,
+        guidance:checks+" Compare the original email with saved and pending reports. Subject alone does not verify ownership."};
+    }
+    if(!/^(?:re:\s*)?(?:CV|Company Ventures) Fund II(?:-A)? Updates?$/i.test(subject) || docs.length!==1)return null;
+    const pdf=docs[0].replace(/\s+/g," ");
+    if(!/\b(?:CV|Company Ventures)\b/i.test(pdf) || !/\bFund II(?:-A)?\b/i.test(pdf) ||
+       /\bFund (?:III|IV|I|V|\d+)\b/i.test(pdf))return null;
+    const periods=new Set(Array.from(pdf.matchAll(/\bQ([1-4])[\s,/-]+(20\d\d)\b/gi),m=>"Q"+m[1]+" "+m[2]));
+    for(const m of pdf.matchAll(/\b([1-4])Q(\d{2})\b/gi)) periods.add("Q"+m[1]+" 20"+m[2]);
+    const period=periods.size===1?[...periods][0]:"";
+    return {key:period?"cv:"+period:"",label:"Company Ventures • Fund II / II-A family • "+(period||"verify period"),
+      guidance:"General commentary only. Verify the exact partnership and investor separately for valuations, capital calls and distributions. Gross fund performance is not the investor’s return."};
+  }
+
   function historicalReviewGuide(result, coverage) {
     const kind=result?.attention?.kind;
     if (!["portfolio-report","portal-notice","inspection-hold"].includes(kind)) return null;
@@ -803,6 +833,8 @@
     const portal=kind==="portal-notice" || (/\b(?:portal|intralinks|investorvision|viewpoint)\b/i.test(notice)
       && /\b(?:loaded|posted|available|uploaded|access the portal)\b/i.test(notice)
       && /\b(?:quarterly reports?|financial statements?|investor letters?|capital account statements?)\b/i.test(subject+" "+notice));
+    const supplement=!portal && supplementalReview(result);
+    if(supplement)return {portal:false,clues:[],guidance:supplement.guidance};
     if(kind==="inspection-hold" && !portal)return null;
     const normalize=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
     const title=normalize(subject.replace(/^(?:(?:fw|fwd|re):\s*)+/i,""));
@@ -831,6 +863,12 @@
   }
 
   function inspectedReport(result) {
+    const supplement=supplementalReview(result);
+    if(supplement && !result.recoveryPreview?.previewFingerprint && !result.investmentIdentity?.positions) {
+      return {date:reportCalendarDate(result.receivedDateTime),subject:String(result.subject).slice(0,180),
+        company:"",entity:"",period:"",reviewKey:supplement.key,
+        hold:supplement.label+" — review only. "+(result.recoveryPreview?.reason || result.investmentIdentity?.reason || "No verified staging preview.")};
+    }
     if (result?.attention?.kind !== "portfolio-report") return null;
     const identity = result.investmentIdentity;
     const preview = result.recoveryPreview;
@@ -849,11 +887,11 @@
   }
 
   function reviewInspections(rows) {
-    const keys = rows.map(r => r.company && r.entity && r.period ?
+    const keys = rows.map(r => r.reviewKey ? "hint:"+r.reviewKey : r.company && r.entity && r.period ?
       JSON.stringify([r.company,r.entity,r.period].map(s=>s.trim().toLowerCase().replace(/\s+/g," "))) : null);
     return rows.map((r,i) => ({
       ...r, hold:keys[i] && keys.indexOf(keys[i]) !== keys.lastIndexOf(keys[i])
-        ? "Multiple sources for the same holding and period — compare originals" : r.hold
+        ? (r.reviewKey ? "Possible duplicate — compare originals. "+r.hold : "Multiple sources for the same holding and period — compare originals") : r.hold
     })).sort((a,b)=>Number(!!a.hold)-Number(!!b.hold) || a.company.localeCompare(b.company) ||
       a.entity.localeCompare(b.entity) || String(b.date).localeCompare(String(a.date)));
   }

@@ -9230,8 +9230,8 @@ function renderControlledHistoricalReport(proposal){
   const source=proposal.extractedData?.source||{};
   return `<section class="ai-detail-section"><h4>Historical source review</h4>
     <p class="update-meta">${escapeHtml(report.company||"")} • ${escapeHtml(report.entity||"")} • ${escapeHtml(report.period||"")} • ${escapeHtml(source.filename||"")}</p>
-    <p>Unverified extracted passages. Approval archives report evidence only; it does not verify figures, modify financial fields, or authorize funding.</p>
-    ${(Array.isArray(report.passages)?report.passages:[]).map(item=>`<article><p class="highlight-value">${escapeHtml(item.topic)} • PDF page ${escapeHtml(String(item.page))}</p><blockquote style="white-space:pre-wrap">${escapeHtml(item.text)}</blockquote></article>`).join("")}
+    <p>${String(source.filename||"").startsWith("Email body • ")?"Email excerpts for review only. Archival is disabled.":"Unverified extracted passages. Approval archives report evidence only; it does not verify figures, modify financial fields, or authorize funding."}</p>
+    ${(Array.isArray(report.passages)?report.passages:[]).map(item=>`<article><p class="highlight-value">${escapeHtml(item.topic)} • ${item.page?"PDF page "+escapeHtml(String(item.page)):"Email excerpt"}</p><blockquote style="white-space:pre-wrap">${escapeHtml(item.text)}</blockquote></article>`).join("")}
     <details><summary>Read saved extracted PDF text</summary><pre class="ai-json-block" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32rem;overflow:auto">${escapeHtml(String(source.originalText||"").slice(0,60000))}</pre></details>
     </section>`;
 }
@@ -9324,7 +9324,7 @@ function renderAiUpdateProposalDetail() {
         proposal.status === "pending" && canEditWorkspace()
           ? `<div class="card-actions">
               ${isMasterEditor() && proposal.sourceMessageKey && !isControlledHistoricalReport(proposal) ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${isExplicitForwardedReport(proposal) ? "Refresh this pending report" : "Reanalyze full source email"}</button>` : ""}
-              ${!isControlledHistoricalReport(proposal)||isMasterEditor()? `<button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">${isControlledHistoricalReport(proposal)?"Approve report archive":"Approve"}</button>`:""}
+              ${!isControlledHistoricalReport(proposal)||(isMasterEditor()&&!String(proposal.extractedData?.source?.filename||"").startsWith("Email body • "))? `<button type="button" data-action="approve-ai-proposal" data-id="${escapeHtml(proposal.id)}">${isControlledHistoricalReport(proposal)?"Approve report archive":"Approve"}</button>`:""}
               <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
               ${!isControlledHistoricalReport(proposal)?`<button class="secondary-button" type="button" data-action="edit-ai-proposal-source" data-investment-id="${escapeHtml(proposal.investmentId)}">Edit live record first</button>`:""}
             </div>`
@@ -13176,7 +13176,7 @@ async function inspectSkippedSourceClick(event,historical=null) {
           const label=document.createElement("h4");label.textContent="Source passages to verify";details.append(label);
           for(const item of preview.passages||[]){
             const evidence=document.createElement("article");
-            const name=document.createElement("p");name.textContent=item.topic+" • PDF page "+item.page;
+            const name=document.createElement("p");name.textContent=item.topic+(item.page?" • PDF page "+item.page:" • Email excerpt");
             const quote=document.createElement("blockquote");quote.style.whiteSpace="pre-wrap";quote.textContent=item.text;
             evidence.append(name,quote);details.append(evidence);
           }
