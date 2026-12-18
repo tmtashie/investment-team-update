@@ -7918,11 +7918,11 @@ function renderBvHistoricalPreview(result) {
     ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
     : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
   append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Inspect a selected source read-only before considering analysis. Selections expire after 20 minutes.");
-  const trackPreview=sourceSearch(bvHistoricalPreviewOutput,messages);
+  const trackPreview=typeof sourceSearch==="function" ? sourceSearch(bvHistoricalPreviewOutput,messages) : null;
   const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
   for (const message of messages) {
     const row=document.createElement("article");row.className="digest-preview-item";
-    trackPreview(row,message);
+    trackPreview?.(row,message);
     append(row,message.subject||"No subject","highlight-value");
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
