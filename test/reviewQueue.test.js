@@ -1,6 +1,6 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
-const move=require("node:vm").runInNewContext(app.match(/function reviewMove\(updates,day\) \{[\s\S]*?\n\}/)[0]+";reviewMove");
+const move=require("node:vm").runInNewContext(app.match(/function reviewMove\(updates,day,threshold=10\) \{[\s\S]*?\n\}/)[0]+";reviewMove");
 const a={valuationDate:"2026-01-01",currency:"USD",officialValue:100};
 const b={...a,valuationDate:"2026-02-01",officialValue:90};
 test("threshold, chronology, duplicates and zero",()=>{
@@ -24,4 +24,14 @@ test("dashboard shows only eligible moves; filtering preserves original source c
   const input=panel.children[0];input.value="QUARTER";input.input();
   assert.deepEqual(nodes.map(n=>n.hidden),[true,false]);
   input.value="";input.input();assert.deepEqual(nodes.map(n=>n.hidden),[false,false]);
+});
+test("distinguish unavailable comparisons from zero alerts",()=>{
+  const element=()=>({children:[],append(...children){this.children.push(...children)}});
+  const review=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";executiveReview",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
+  const latest={company:"Example",entity:"Lee Beaman",assetType:"Public Stock"};
+  for(const status of ["Approved","Funded"]){
+    const node=element();
+    review(node,{day:"2026-12-17",rows:[]},[{latest:{...latest,status},updates:[a,{...b,officialValue:101}]}]);
+    assert.match(node.children[0].textContent,status==="Approved"?/changes unavailable/:/0 official valuations.*1 comparable/);
+  }
 });
