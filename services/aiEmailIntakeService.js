@@ -30,7 +30,8 @@ function htmlToText(html) {
 // An exact mailbox identity is not proof of authenticated sender identity.
 // A visible impersonation warning requires manual source verification. This
 // is a conservative hold, not a claim about the sender's actual authenticity.
-function historicalSenderIdentityWarning(message, bodyText) {
+const senderIdentityHoldReason = "Source contains a potential sender-impersonation warning. Verify authenticity independently; automated analysis and historical staging are disabled.";
+function hasSenderIdentityWarning(message, bodyText) {
   const raw = String(message?.body || "");
   const plain = message?.bodyContentType === "html" || /<\/?[a-z][\s\S]*>/i.test(raw)
     ? htmlToText(raw) : raw.slice(0, 60000);
@@ -950,6 +951,8 @@ function createAiEmailIntakeService({
     historicalForwardedReview = false,
     allowEntityDisambiguation = false
   }) {
+    // Hold before relevance, matching, PDF extraction, AI or proposal persistence.
+    if (hasSenderIdentityWarning(message, bodyText)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:senderIdentityHoldReason}]};
     const forward = applyForwardedReviewPolicy ? forwardedReviewPolicy(message,{historical:historicalForwardedReview}) : {mode:"normal"};
     if (forward.mode === "review") return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:forward.reason}]};
     if (forward.mode === "existing-only") {
@@ -1334,7 +1337,8 @@ function createAiEmailIntakeService({
         const analysisAudits = [];
         const childResults = [];
 
-        if (hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
+        // Also cover the legacy direct body/PDF path when no deal analyzer is configured.
+        if (hasSenderIdentityWarning(message, bodyText) || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
             message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user,
             applyForwardedReviewPolicy:true, allowEntityDisambiguation:true
@@ -1636,6 +1640,7 @@ function createAiEmailIntakeService({
     };
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
     if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
+    if (hasSenderIdentityWarning(message, normalizeEmailBody(message))) throw reject(senderIdentityHoldReason,409);
     if(recoveryAttention(message)?.kind==="inspection-hold"||recoveryAttention(candidate)?.kind==="inspection-hold")
       throw reject("Inspect the underlying property or fund document separately. No proposal was staged.");
     if(historicalAttentionForSubject(message.subject)?.kind==="portfolio-report"&&
@@ -1752,8 +1757,8 @@ function createAiEmailIntakeService({
     // denied/failed lookup must not prevent the selected document review.
     let recoveryContext=null;
     const reviewed=reviewedKey(message);
-    if((reviewed || result.attention?.kind==="portfolio-report") && historicalSenderIdentityWarning(message,bodyText)){
-      const reason="Source contains a potential sender-impersonation warning. Verify authenticity independently; controlled historical staging is disabled.";
+    if(hasSenderIdentityWarning(message,bodyText)){
+      const reason=senderIdentityHoldReason;
       result.attention=recoveryAttention(message);
       result.investmentIdentity={status:"unresolved",reason};
       result.recoveryPreview={status:"blocked",reason};
@@ -1993,6 +1998,9 @@ function createAiEmailIntakeService({
     const entitiesForUser = entities.filter((entity) => canViewEntity(user, entity));
     const analyzedAt = new Date().toISOString();
     const bodyText = normalizeEmailBody(message);
+    // Reject rather than reconciling an empty proposal set: an existing pending
+    // proposal must remain unchanged when the refreshed source is on hold.
+    if (hasSenderIdentityWarning(message, bodyText)) throw Object.assign(new Error(senderIdentityHoldReason), { statusCode: 409 });
     const sourceMessageKey = stateService.messageDedupeKey(message);
     if (typeof sourceProposalSnapshot !== "function" || typeof reconcilePendingSourceOpportunities !== "function") {
       const error = new Error("Atomic source-opportunity reconciliation is not configured.");
