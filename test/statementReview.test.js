@@ -38,3 +38,21 @@ test("route enforces current individual access and never calls proposal analysis
     assert.equal(code,expected);assert.equal(reads,expected===200?1:0);
   }
 });
+test("flattened PDF pages retain distant matches and flag omitted context",async()=>{
+  const text="NAV $1 "+"x ".repeat(270)+"NAV $2";
+  const data=await statementReview({fileData},async()=>({pages:[{pageNumber:1,text}]}));
+  assert.equal(data.limited,true);
+  assert.match(data.sections[2].items[1].text,/NAV \$2/);
+});
+test("real extraction service handles a synthetic statement PDF",async()=>{
+  const {extractPdfTextFromUpload}=require("../services/pdfTextExtractionService");
+  const stream="BT /F1 12 Tf 36 700 Td (Investor Example Q3 2026 NAV 1200) Tj ET";
+  const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"\nendstream"];
+  let pdf="%PDF-1.4\n",xref="xref\n0 6\n0000000000 65535 f \n";
+  objects.forEach((obj,i)=>{xref+=String(pdf.length).padStart(10,"0")+" 00000 n \n";pdf+=(i+1)+" 0 obj\n"+obj+"\nendobj\n";});
+  pdf+=xref+"trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n"+pdf.length+"\n%%EOF\n";
+  const data=await statementReview({fileData:Buffer.from(pdf).toString("base64")},extractPdfTextFromUpload);
+  assert.match(data.sections[2].items[0].text,/NAV 1200/);
+});
