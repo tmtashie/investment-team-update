@@ -1,4 +1,4 @@
-const { reportCalendarDate } = require("../public/aiUpdateSafety");
+const { reportCalendarDate, isCumulativeFact } = require("../public/aiUpdateSafety");
 
 const definitions = [
   ["revenue", "Revenue", /^(?:(?:quarterly|monthly|annual|net|gross|sales) )?revenue$/],
@@ -123,6 +123,11 @@ function normalizedMetric(item, value) {
     period: text(item.period, 120), date: reportCalendarDate(item.date), sourceEvidence,
     sourcePage: text(item.sourcePage, 40), confidence: Number(item.confidence) || 0
   };
+  if (isCumulativeFact(item, rawValue)) {
+    metric.basis = "cumulative";
+    metric.period = /^Q[1-4] 20\d\d$/i.test(metric.period) ? "Cumulative through "+metric.period : "Cumulative";
+    return metric;
+  }
   const movements = quotedMovements(metric);
   if (movements.some(({ before, after }) => matchesMeasure(metric, before) && !matchesMeasure(metric, after))) {
     metric.role = "prior";
@@ -230,7 +235,7 @@ function buildInvestorReportMetrics(proposal, investment, reportDate) {
 
   const priorReports = Array.isArray(investment.reportUpdates) ? investment.reportUpdates : [];
   for (const metric of metrics) {
-    if (metric.role === "prior") continue;
+    if (metric.role === "prior" || metric.basis === "cumulative") continue;
     const prior = previousFromQuote(metric) || previousFactInSource(metric, metrics) ||
       previousReportedMetric(metric, priorReports, reportDate, proposal.sourceDate);
     if (!prior) continue;
