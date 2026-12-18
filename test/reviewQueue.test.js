@@ -17,7 +17,7 @@ test("dashboard shows only eligible moves; filtering preserves original source c
   const {executiveReview,sourceSearch}=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";({executiveReview,sourceSearch})",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
   const parent=element("section"),r={company:"Example",entity:"Beaman Ventures",status:"Active",assetType:"Fund",coverage:"missing"};
   executiveReview(parent,{day:"2026-12-17",rows:[r]},[r,{...r,status:"Approved"},{...r,isWatchlistOnly:true}].map(latest=>({latest,updates:[a,b]})));
-  assert.match(parent.children[0].textContent,/1 official/);
+  assert.match(parent.children[0].textContent,/2 official/);
   assert.match(parent.children[2].children[1].textContent,/-10.0%/);
   const panel=element("section"),messages=[{subject:"notice"},{subject:"quarterly"}],track=sourceSearch(panel,messages);
   const nodes=messages.map(m=>{const node=element("article");track(node,m);return node});
@@ -29,9 +29,9 @@ test("distinguish unavailable comparisons from zero alerts",()=>{
   const element=()=>({children:[],append(...children){this.children.push(...children)}});
   const review=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";executiveReview",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
   const latest={company:"Example",entity:"Lee Beaman",assetType:"Public Stock"};
-  for(const status of ["Approved","Funded"]){
+  for(const status of ["Under Review","Approved","Funded"]){
     const node=element();
     review(node,{day:"2026-12-17",rows:[]},[{latest:{...latest,status},updates:[a,{...b,officialValue:101}]}]);
-    assert.match(node.children[0].textContent,status==="Approved"?/changes unavailable/:/0 official valuations.*1 comparable/);
+    assert.match(node.children[0].textContent,status==="Under Review"?/changes unavailable/:/0 official valuations.*1 comparable/);
   }
 });
