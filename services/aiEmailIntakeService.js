@@ -1793,7 +1793,9 @@ function createAiEmailIntakeService({
       const extraction = prepared.pdfExtractions.get(attachment.id || attachment.name);
       const preview = excerpt(extraction?.error ? "" : extraction?.combinedText, Math.min(12000, budget));
       budget -= preview.text.length;
-      return { name: cleanString(attachment.name, 500), status: extraction?.error || !preview.characters ? "No extracted text" : "Extracted", ...preview,
+      const evidence=includeOriginalBody && index<3 && historicalAttentionForSubject(message.subject)?.kind!=="funding-action"
+        ?require("./statementReview").historicalEvidence(extraction,message,attachment):null;
+      return { name: cleanString(attachment.name, 500), status: extraction?.error || !preview.characters ? "No extracted text" : "Extracted", ...preview,...(evidence?{evidence}:{}),
         ...(includeOriginalBody && preview.truncated && attachment.contentBytes ? {
           continuation:{index,fingerprint:pdfExcerptFingerprint(attachment,extraction.combinedText),offset:preview.text.length}
         }:{}) };
