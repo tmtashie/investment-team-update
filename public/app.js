@@ -7869,6 +7869,7 @@ function renderBvIntelligenceStatus() {
 
 
 function resetBvHistoricalPreview() {
+  document.getElementById("bvManualQuarterReview")?.remove();
   bvHistoricalPreviewGeneration++;
   bvHistoricalPreviewPending=false;
   bvHistoricalAttentionGeneration++;
@@ -7885,6 +7886,14 @@ function syncBvHistoricalPreviewControls() {
   const master=isMasterEditor();
   bvHistoricalPreviewPanel.classList.toggle("hidden",!master);
   if (!master) {resetBvHistoricalPreview();return;}
+  const existingReview=document.getElementById("bvManualQuarterReview");
+  if(!existingReview||existingReview.dataset.owner!==currentUser.email){
+    existingReview?.remove();
+    const host=document.createElement("section");
+    host.id="bvManualQuarterReview";host.dataset.owner=currentUser.email;
+    bvHistoricalPreviewPanel.append(host);
+    statementReviewPanel(host);
+  }
   const today=getAiUpdateSafety().reportCalendarDate?.(new Date().toISOString());
   if (today) {
     const minimum=new Date(Date.parse(today+"T00:00:00Z")-365*86400000).toISOString().slice(0,10);
@@ -12598,8 +12607,8 @@ function statementReviewPanel(parent){
     const node=document.createElement(tag);
     node.textContent=text;target.append(node);return node;
   };
-  add(box,"summary","Compare downloaded statements");
-  add(box,"p","Choose one or two PDFs from a trusted portal. Review sends them to the BV server for text extraction only. No statement is saved or applied. Close this section to clear results.");
+  add(box,"summary","Compare downloaded or forwarded PDFs");
+  add(box,"p","Choose one or two trusted statement PDFs, including reports forwarded outside the sender list. This does not approve the sender. Review sends them to the BV server for text extraction only. No statement is saved or applied. Close this section to clear results.");
   const inputs=["Current statement","Prior statement (optional)"].map(title=>{
     const label=add(box,"label",title);
     const input=add(label,"input","");input.type="file";input.accept="application/pdf";return input;
@@ -12638,6 +12647,7 @@ function statementReviewPanel(parent){
       }
       status.textContent="Unverified excerpts only. Check owner, vehicle, dates, currency and units in the originals. Do not compare a fund total with a partner balance."+
         (documents.some(d=>d.limited)?" Some text may be missing or truncated.":"");
+      showQuarterReview(results,documents,files,add);
       for(const [index,section] of documents[0].sections.entries()){
         const group=add(results,"details","");add(group,"summary",section.label);
         const grid=add(group,"div","");grid.style.display="grid";
@@ -12654,6 +12664,43 @@ function statementReviewPanel(parent){
     finally{if(valid())run.disabled=false;}
   });
   parent.append(box);
+}
+
+function quarterComparison(docs){
+  if(docs.length!==2||!docs.every(d=>d.quarter))return [];
+  const [a,b]=docs.map(d=>d.quarter).sort((x,y)=>x.period-y.period);
+  if(a.fund!==b.fund||b.period!==a.period+1||docs[0].digest===docs[1].digest)return [];
+  return [["value","Portfolio value","$","M"],["invested","Invested","$","M"],["moic","Gross MOIC","","×"],["irr","Gross IRR","","%"],["called","Called at quarter end","","%"],["active","Active companies","",""]].map(([key,label,prefix,unit])=>{
+    const change=Number((b[key]-a[key]).toFixed(4));
+    const format=n=>prefix+n+unit;
+    return label+": "+format(a[key])+" → "+format(b[key])+" ("+(change>0?"+":change<0?"−":"")+
+      prefix+Math.abs(change)+(unit==="%"?" percentage points":unit)+")";
+  });
+}
+function showQuarterReview(results,documents,files,add){
+  if(!documents.some(doc=>doc.quarter))return;
+  add(results,"h4","Fund-level figures · gross, unaudited");
+  documents.forEach((doc,i)=>{
+    const q=doc.quarter;
+    if(!q)return;
+    add(results,"strong",files[i].name+" · "+q.label+" · page "+q.page);
+    add(results,"blockquote",q.quote);
+  });
+  const lines=quarterComparison(documents);
+  if(!lines.length){
+    add(results,"p","Comparison unavailable. Use two consecutive reports with the same fund designation and supported summary format.");
+    return;
+  }
+  const confirm=add(results,"button","I verified the same manager, fund, vehicle and currency in both originals");
+  confirm.type="button";confirm.className="secondary-button";
+  confirm.addEventListener("click",()=>{
+    if(confirm.disabled)return;
+    confirm.disabled=true;
+    const [a,b]=documents.map(d=>d.quarter).sort((x,y)=>x.period-y.period);
+    add(results,"h4",a.label+" → "+b.label);
+    for(const line of lines)add(results,"p",line);
+    add(results,"p","Fund values include cash flows. These are not personal returns or proof of payment. Nothing was saved.");
+  });
 }
 
 function portalEvidenceGuide(result){
@@ -12794,6 +12841,11 @@ async function inspectSkippedSourceClick(event,historical=null) {
           note.textContent="Unverified PDF excerpts. Check owner, vehicle, units, period and totals in the original. No numbers are applied."+
             (item.evidence.limited?" Some text was omitted or unreadable.":"");
           group.append(note);
+          if(item.evidence.quarter){
+            const q=item.evidence.quarter,quote=document.createElement("blockquote");
+            quote.textContent=q.label+" · fund-level only · page "+q.page+" · "+q.quote;
+            group.append(quote);
+          }
           for(const section of item.evidence.sections){
             const topic=document.createElement("details"),label=document.createElement("summary");
             label.textContent=section.label+" ("+section.items.length+")";
