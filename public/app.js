@@ -12940,14 +12940,27 @@ function statementReviewPanel(parent){
     const documents=[];
     try{
       for(const file of files.filter(Boolean)){
+        const bytes=await file.arrayBuffer();
+        if(!valid())return;
+        const hash=await crypto.subtle.digest("SHA-256",bytes);
+        const expected=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
+        if(!valid())return;
         const fileData=await readFileAsBase64(file);
         if(!valid())return;
         const doc=await fetchJson("/api/bv-intelligence/statement-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData})});
         if(!valid())return;
+        if(doc.digest!==expected){
+          status.textContent="The returned file fingerprint did not match your selection. Review stopped. No excerpts displayed.";return;
+        }
         if(documents.some(d=>d.digest===doc.digest)){
           status.textContent="Both files are identical. Choose a different prior period.";return;
         }
-        documents.push(doc);
+        const evidence=doc.sections.flatMap(section=>section.items.map(item=>item.text))
+          .join(" ").replace(/\s+/g," ").trim().toLowerCase();
+        if(!evidence || documents.some(d=>d.evidence===evidence)){
+          status.textContent="Missing or identical extracted excerpts. Comparison blocked. Check the original files separately.";return;
+        }
+        documents.push({...doc,evidence});
       }
       status.textContent="Unverified excerpts only. Check owner, vehicle, dates, currency and units in the originals. Do not compare a fund total with a partner balance."+
         (documents.some(d=>d.limited)?" Some text may be missing or truncated.":"");
