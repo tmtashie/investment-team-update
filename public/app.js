@@ -8042,6 +8042,78 @@ function syncBvHistoricalPreviewControls() {
   }
   if(bvHistoricalAttentionButton)bvHistoricalAttentionButton.disabled=bvHistoricalAttentionPending;
 }
+function reportBatchControls(parent) {
+  const generation = bvHistoricalPreviewGeneration;
+  const scope = bvTaskScopeKey();
+  const choices = new Map();
+  const run = document.createElement("button");
+  const status = document.createElement("p");
+  run.type="button";
+  run.className="secondary-button";
+  run.hidden=true;
+  status.setAttribute("role","status");
+  parent.append(run,status);
+  let busy=false;
+  const selected=()=>[...choices.values()].filter(c=>c.check.checked && !c.row.hidden);
+  function update() {
+    const count=selected().length;
+    run.textContent="Inspect selected visible reports ("+count+"/10) — read only";
+    run.disabled=busy || count<1 || count>10;
+    for(const {check} of choices.values()) check.disabled=busy;
+  }
+  parent.oninput=update;
+  run.onclick=async()=>{
+    const panel=document.getElementById("bvInspectedReports");
+    const active=()=>panel?.isConnected && run.isConnected && isMasterEditor() &&
+      scope===bvTaskScopeKey() && generation===bvHistoricalPreviewGeneration &&
+      !manualIntakeRunning && !manualIntakePolling && !bvHistoricalPreviewPending;
+    const queue=selected();
+    if(busy || !active() || !queue.length || queue.length>10)return;
+    busy=true;
+    update();
+    let done=0;
+    try {
+      for(const {message,check,row} of queue) {
+        if(!active() || row.hidden)break;
+        status.textContent="Inspecting "+(done+1)+" of "+queue.length+"…";
+        const token=message.recoveryToken;
+        const result=await fetchJson("/api/bv-intelligence/historical-inspect",{
+          method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({inspectionToken:token,source:"preview"})
+        });
+        if(!active() || result.subject!==message.subject || result.receivedDateTime!==message.receivedDateTime ||
+           result.attention?.kind!=="portfolio-report" || result.eligibilityStatus!==message.eligibilityStatus)break;
+        panel.recordInspection(token,result);
+        panel.open=true;
+        check.checked=false;
+        done++;
+      }
+    } catch(error) {
+      if(error.status===401 && scope===bvTaskScopeKey())setSignedInState(null);
+    } finally {
+      busy=false;
+      if(run.isConnected){
+        status.textContent=done+" of "+queue.length+" inspected. No proposals staged. "+
+          (done===queue.length?"See Inspected reports below.":"Stopped. Refresh the preview before retrying.");
+        update();
+      }
+    }
+  };
+  update();
+  return (row,message)=>{
+    const token=message.recoveryToken;
+    if(message.attention?.kind!=="portfolio-report" || !/^[a-f0-9]{64}$/.test(token) || choices.has(token) ||
+       !["not-yet-ingested","previously-skipped","retry-eligible"].includes(message.eligibilityStatus))return;
+    const label=document.createElement("label"),check=document.createElement("input");
+    check.type="checkbox";
+    check.setAttribute("aria-label","Include in inspection: "+message.subject);
+    label.append(check," Include in read-only inspection");
+    row.append(label);
+    choices.set(token,{row,message,check});
+    run.hidden=false;
+  };
+}
+
 function renderBvHistoricalPreview(result) {
   if (!bvHistoricalPreviewOutput) return;
   bvHistoricalPreviewOutput.replaceChildren();
@@ -8055,11 +8127,13 @@ function renderBvHistoricalPreview(result) {
     ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
     : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
   append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Inspect a selected source read-only before considering analysis. Selections expire after 20 minutes.");
+  const includeReport=reportBatchControls(bvHistoricalPreviewOutput);
   const trackPreview=typeof sourceSearch==="function" ? sourceSearch(bvHistoricalPreviewOutput,messages) : null;
   const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
   for (const message of messages) {
     const row=document.createElement("article");row.className="digest-preview-item";
     trackPreview?.(row,message);
+    includeReport(row,message);
     append(row,message.subject||"No subject","highlight-value");
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
