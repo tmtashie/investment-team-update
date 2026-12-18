@@ -8421,11 +8421,12 @@ function sourceSearch(parent,messages){
   return (node,m)=>entries.push([node,[m.sender,m.subject,m.attention?.label,m.eligibilityStatus].join(" ").toLowerCase()]);
 }
 
-function operatingComparisons(updates,day){
-  const series=new Map(),lines=[];
+function operatingComparisons(updates,day,history=null){
+  const series=new Map(),lines=[],sources=new Map();
   for(const update of updates){
     for(const report of Array.isArray(update.reportUpdates)?update.reportUpdates:[]){
-      if(!report?.aiProposalId||!report.aiApprovedAt||!Array.isArray(report.aiMetrics))continue;
+      if(!report?.aiProposalId||!Number.isFinite(Date.parse(report.aiApprovedAt))||!Array.isArray(report.aiMetrics))continue;
+      if(report.entity&&update.entity&&report.entity!==update.entity)continue;
       for(const m of report.aiMetrics){
         if(m?.role!=="reported"||!String(m.sourceEvidence||"").trim())continue;
         const field=String(m.field||"").toLowerCase().trim().replace(/^quarterly /,"");
@@ -8436,6 +8437,10 @@ function operatingComparisons(updates,day){
         if(new Date(Date.UTC(+y,+q*3,0)).toISOString().slice(0,10)>day)continue;
         if(!series.has(field))series.set(field,new Map());
         const points=series.get(field),index=+y*4+(+q)-1;
+        const sourceKey=field+":"+index;
+        if(!sources.has(sourceKey))sources.set(sourceKey,new Set());
+        sources.get(sourceKey).add(String(report.aiSourceFilename||report.title||"Approved report").slice(0,120)+
+          (m.sourcePage?" p. "+String(m.sourcePage).slice(0,10):"")+" · approved "+String(report.aiApprovedAt).slice(0,10));
         const raw=String(m.value).trim();
         const cents=Math.round(Number(raw.replace(/[$,]/g,""))*100);
         if(!/^-?\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw)||
@@ -8448,6 +8453,23 @@ function operatingComparisons(updates,day){
   const label=i=>"Q"+(i%4+1)+" "+Math.floor(i/4);
   for(const [field,points] of series){
     const end=Math.max(...points.keys()),start=points.has(end-4)?end-4:end-1;
+    if(history){
+      const ordered=[...points.keys()].sort((a,b)=>a-b);
+      let previous=null;
+      for(const i of ordered){
+        const value=points.get(i),prior=points.get(i-1);
+        const ref=[...sources.get(field+":"+i)].sort().join("; ");
+        const prefix=field+" · "+label(i)+" · ";
+        if(previous!==null&&i>previous+1)history.holds.push(field+" · missing "+(i-previous-1)+" quarter(s) between "+label(previous)+" and "+label(i));
+        previous=i;
+        if(value==null){history.holds.push(prefix+"conflicting or invalid amount · "+ref);continue;}
+        const delta=prior!=null&&Number.isSafeInteger(value-prior)?value-prior:null;
+        history.rows.push(prefix+usd(value)+(delta===null?"":" · quarter change "+usd(delta))+" · "+ref);
+        if(i===end&&delta!==null&&delta<0){
+          history.declines.push(prefix+usd(prior)+" → "+usd(value)+" · "+usd(delta)+(prior>=0&&value<0?" · turned negative":""));
+        }
+      }
+    }
     const a=points.get(start),b=points.get(end);
     if(a==null||b==null||!Number.isSafeInteger(b-a))continue;
     lines.push(field+" · "+label(start)+" "+usd(a)+" → "+label(end)+" "+usd(b)+" · change "+usd(b-a));
@@ -8467,15 +8489,20 @@ function recoveryLane(row){
 function executiveReview(parent,coverage,companies){
   const gaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage))
     .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
-  const moves=[],operating=[];
+  const moves=[],operating=[],historyRows=[],holds=[],declines=[];
   let compared=0;
   for(const {latest:r,updates} of companies){
     if(r.isWatchlistOnly||!["Approved","Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
        !["Beaman Ventures","Lee Beaman"].includes(normalizeEntityName(r.entity))||
        !["Public Stock","Private Stock","Private Investment","Fund"].includes(r.assetType))continue;
-    for(const line of operatingComparisons(updates,coverage.day)){
+    const history={rows:[],holds:[],declines:[]};
+    const tag=line=>r.company+" · "+r.entity+" · "+line;
+    for(const line of operatingComparisons(updates,coverage.day,history)){
       operating.push(r.company+" · "+r.entity+" · "+line);
     }
+    historyRows.push(...history.rows.map(tag));
+    holds.push(...history.holds.map(tag));
+    declines.push(...history.declines.map(tag));
     const move=reviewMove(updates,coverage.day,0);
     if(move)compared++;
     if(move && Math.abs(move.pct)>=10)moves.push({...move,label:r.company+" · "+r.entity});
@@ -8490,6 +8517,9 @@ function executiveReview(parent,coverage,companies){
   const headline=document.createElement("p");
   headline.textContent="Mr. Beaman · "+coverage.day+" · "+operating.length+" operating comparisons from approved quarterly USD reports. "+(gaps.length?"Prioritize missing and overdue reports before drawing portfolio-wide conclusions.":"")+" Approval does not establish cash paid.";
   parent.append(headline);
+  reviewList(parent,"Latest reported quarter · declines vs. previous quarter",declines.sort());
+  reviewList(parent,"Quarterly reporting gaps and conflicting amounts",holds.sort());
+  reviewList(parent,"Approved operating history · USD by position and quarter",historyRows);
   reviewList(parent,"Operating results · same quarter last year when available, otherwise previous quarter",operating.sort());
 
 }
