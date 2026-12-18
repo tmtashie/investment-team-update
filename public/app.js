@@ -12785,6 +12785,29 @@ async function inspectSkippedSourceClick(event,historical=null) {
         panel.insertBefore(details,output);
       }
       for(const item of result.attachments||[]){
+        if(item.evidence?.sections?.length){
+          const group=document.createElement("details");
+          const heading=document.createElement("summary");
+          heading.textContent="Review financial excerpts · "+item.name;
+          group.append(heading);
+          const note=document.createElement("p");
+          note.textContent="Unverified PDF excerpts. Check owner, vehicle, units, period and totals in the original. No numbers are applied."+
+            (item.evidence.limited?" Some text was omitted or unreadable.":"");
+          group.append(note);
+          for(const section of item.evidence.sections){
+            const topic=document.createElement("details"),label=document.createElement("summary");
+            label.textContent=section.label+" ("+section.items.length+")";
+            topic.append(label);
+            for(const row of section.items){
+              const excerpt=document.createElement("blockquote");
+              excerpt.style.overflowWrap="anywhere";
+              excerpt.textContent="Page "+row.page+" · "+row.text;
+              topic.append(excerpt);
+            }
+            group.append(topic);
+          }
+          panel.insertBefore(group,output);
+        }
         if(!item.continuation)continue;
         const section=document.createElement("section");
         const control=document.createElement("button");
