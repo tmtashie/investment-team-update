@@ -868,7 +868,9 @@
     }
     const groups=new Map();
     let unmatched=0;
-    for(const row of reviewInspections(inspections)) {
+    const links=reviewInspections(inspections).flatMap(row=>row.shared?.length ?
+      row.shared.map(p=>({...row,company:p.company,entity:p.entity,period:"",hold:"Shared report — owner figures not established"})) : [row]);
+    for(const row of links) {
       const id=key(row),position=positions.get(id);
       if(!position || !row.company || !row.entity) { unmatched++; continue; }
       if(!groups.has(id)) groups.set(id,{company:position.company,entity:position.entity,
