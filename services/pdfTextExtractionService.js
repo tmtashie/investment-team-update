@@ -166,7 +166,10 @@ async function extractWithPdfParse(buffer, filename) {
   }
 
   const pages = [];
-  const data = await pdfParse(buffer, {
+  // Small Node buffers can share a larger backing store with adjacent PDFs.
+  // Give the parser only this document, even if it uses the whole ArrayBuffer.
+  const bytes = Uint8Array.from(buffer);
+  const data = await pdfParse(bytes, {
     pagerender: async (pageData) => {
       const content = await pageData.getTextContent();
       const text = content.items
