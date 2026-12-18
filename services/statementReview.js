@@ -25,12 +25,18 @@ async function statementReview(payload,extract){
     for(const raw of lines){
       const line=raw.trim();
       for(const [i,[,pattern]] of topics.entries()){
-        const at=line.search(pattern);
-        if(at<0)continue;
-        const items=sections[i].items;
-        if(items.length>=6){limited=true;continue;}
-        const start=Math.max(0,at-90);
-        items.push({page:page.pageNumber,text:(start?"…":"")+line.slice(start,start+320)+(line.length>start+320?"…":"")});
+        let cursor=0;
+        while(cursor<line.length){
+          const offset=line.slice(cursor).search(pattern);
+          if(offset<0)break;
+          const at=cursor+offset;
+          const items=sections[i].items;
+          if(items.length>=6){limited=true;break;}
+          const start=Math.max(0,at-90);
+          cursor=start+320;
+          if(start||cursor<line.length)limited=true;
+          items.push({page:page.pageNumber,text:(start?"…":"")+line.slice(start,start+320)+(line.length>start+320?"…":"")});
+        }
       }
     }
     if(!remaining)break;
