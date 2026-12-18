@@ -2,13 +2,32 @@
 const crypto=require("node:crypto");
 
 // All matches are excerpts for human comparison, never extracted balances.
+// Heading cues only. Never infer ownership from a filename or assign amounts.
+function statementScope(pdf) {
+  const owners=new Set(), types=new Set(), pages=new Set();
+  for(const page of (pdf.pages||[]).slice(0,3)){
+    if(typeof page?.text!=="string" || !Number.isSafeInteger(page.pageNumber))continue;
+    const text=page.text.slice(0,5000).replace(/\s+/g," ");
+    const mark=type=>{types.add(type);pages.add(page.pageNumber);};
+    if(/\b(?:partner.s? capital account statement|capital account statement|statement of (?:partner.s? |investor.s? )?capital account|individual partner statement)\b/i.test(text))mark("Partner account");
+    if(/\b(?:consolidated financial statements|financial statements|statement of assets and liabilities|balance sheets?)\b/i.test(text))mark("Financial statements");
+    if(/\b(?:quarterly report|investor letter|quarterly update)\b/i.test(text))mark("Issuer report");
+    for(const m of text.matchAll(/\b(?:investor(?: name)?|limited partner(?: name)?|partner name|account name|shareholder)\s*[:\-]\s*(Beaman Ventures|Lee (?:A\.? )?Beaman)\b/gi)){
+      owners.add(/^Lee/i.test(m[1])?"Lee Beaman":"Beaman Ventures");
+      pages.add(page.pageNumber);
+    }
+  }
+  return {types:[...types],owners:[...owners],pages:[...pages]};
+}
+
 async function statementReview(payload,extract){
   if(!payload||Object.keys(payload).length!==1||typeof payload.fileData!=="string"||
      payload.fileData.length>6990508||!/^[A-Za-z0-9+/]+={0,2}$/.test(payload.fileData))throw Error("Invalid upload");
   const bytes=Buffer.from(payload.fileData,"base64");
   if(bytes.length>5242880||bytes.toString("base64")!==payload.fileData||bytes.subarray(0,5).toString()!=="%PDF-")throw Error("Invalid PDF");
   const pdf=await extract({filename:"statement.pdf",mimeType:"application/pdf",fileData:payload.fileData});
-  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
+  const scope=statementScope(pdf);
+  return {...(scope.pages.length?{scope}:{}),digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
 }
 
 function statementEvidence(pdf){
@@ -77,4 +96,4 @@ function historicalEvidence(pdf,message,attachment){
     return {limited:evidence.limited,operating:evidence.operating,...(evidence.quarter?{quarter:evidence.quarter}:{}),sections:evidence.sections.filter(s=>s.items.length)};
   }catch{return null;}
 }
-module.exports={statementReview,statementEvidence,historicalEvidence};
+module.exports={statementScope,statementReview,statementEvidence,historicalEvidence};
