@@ -8,6 +8,11 @@ async function statementReview(payload,extract){
   const bytes=Buffer.from(payload.fileData,"base64");
   if(bytes.length>5242880||bytes.toString("base64")!==payload.fileData||bytes.subarray(0,5).toString()!=="%PDF-")throw Error("Invalid PDF");
   const pdf=await extract({filename:"statement.pdf",mimeType:"application/pdf",fileData:payload.fileData});
+  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
+}
+
+function statementEvidence(pdf){
+  if(!Array.isArray(pdf?.pages))throw Error("No readable evidence");
   const topics=[
     ["Owner and vehicle",/\b(?:investor|limited partner|partner name|account name|fund name|shareholder|investment summary|partnership)\b/i],
     ["Period",/\b(?:as of|period ended|quarter ended|year ended|Q[1-4]|[1-4]Q\d{2}|20\d\d)\b/i],
@@ -16,6 +21,7 @@ async function statementReview(payload,extract){
     ["Operations",/\b(?:revenue|EBITDA|operating income|net income|net loss|profit)\b/i]
   ];
   const sections=topics.map(([label])=>({label,items:[]}));
+  const rows={label:"Financial table rows · verify column headings",items:[]};
   let remaining=100000,limited=false;
   for(const page of (pdf.pages||[]).slice(0,100)){
     if(!Number.isSafeInteger(page.pageNumber)||page.pageNumber<1||typeof page.text!=="string")continue;
@@ -23,7 +29,21 @@ async function statementReview(payload,extract){
     const lines=page.text.slice(0,remaining).split(/\r?\n/);
     remaining-=Math.min(remaining,page.text.length);
     for(const raw of lines){
-      const line=raw.trim();
+      const line=raw.trim().replace(/\s+/g," ");
+      // Table labels and data may be on separate lines. Never assign a column
+      // or reconcile conflicting totals from flattened text.
+      if(line.match(/(?:\$\s*\(?-?\d[\d,.]*|\b\d{1,3}(?:,\d{3})+\b)/g)?.length>=2){
+        let pos=0;
+        while(pos<line.length){
+          const offset=line.slice(pos).search(/\$\s*\(?-?\d|\b\d{1,3},\d{3}/);
+          if(offset<0)break;
+          if(rows.items.length>=8){limited=true;break;}
+          const start=Math.max(0,pos+offset-100);
+          pos=start+600;
+          if(start||line.length>start+600)limited=true;
+          rows.items.push({page:page.pageNumber,text:(start?"…":"")+line.slice(start,start+600)+(line.length>start+600?"…":"")});
+        }
+      }
       for(const [i,[,pattern]] of topics.entries()){
         let cursor=0;
         while(cursor<line.length){
@@ -41,8 +61,18 @@ async function statementReview(payload,extract){
     }
     if(!remaining)break;
   }
+  sections.push(rows);
   if(!sections.some(s=>s.items.length))throw Error("No readable evidence");
-  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),sections,
+  return {sections,
     limited:limited||pdf.pages.length>100||pdf.pages.length<pdf.pageCount||!!pdf.diagnostics?.financialImageHeavyPages?.length};
 }
-module.exports={statementReview};
+// Only read pages already extracted for this exact inspected source.
+function historicalEvidence(pdf,message,attachment){
+  if(pdf?.error||!attachment?.id||!attachment.contentBytes||
+    message.pdfAttachments.filter(a=>(a.id||a.name)===attachment.id).length!==1)return null;
+  try{
+    const evidence=statementEvidence(pdf);
+    return {limited:evidence.limited,sections:evidence.sections.filter(s=>s.items.length)};
+  }catch{return null;}
+}
+module.exports={statementReview,statementEvidence,historicalEvidence};

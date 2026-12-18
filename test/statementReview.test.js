@@ -5,8 +5,8 @@ const extract=async()=>({pages:[{pageNumber:2,text:"Investor Name\nQ3 2026\nNAV 
 test("bounded evidence, original page, no full text or accounting entries",async()=>{
   const data=await statementReview({fileData},extract);
   assert.equal(data.limited,true);
-  assert.equal(data.sections.length,5);
-  for(const section of data.sections)assert.equal(section.items[0].page,2);
+  assert.equal(data.sections.length,6);
+  for(const section of data.sections.slice(0,5))assert.equal(section.items[0].page,2);
   assert.ok(!JSON.stringify(data).includes("unrelated secret"));
   assert.equal(data.digest,(await statementReview({fileData},extract)).digest);
   assert.deepEqual(Object.keys(data),["digest","sections","limited"]);
