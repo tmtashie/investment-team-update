@@ -1,0 +1,134 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createAiEmailIntakeService } = require("../services/aiEmailIntakeService");
+
+const user = { role: "master-editor", email: "reviewer@example.test" };
+const now = new Date("2026-12-18T12:00:00Z");
+const hold = /potential sender-impersonation warning/i;
+function fixture({ legacy = false, scoped = false, prior = null, proposals = [], warning = "Potential Impersonation", withPdf = true } = {}) {
+  const message = {
+    id: "message-1", internetMessageId: "<message-1@example.test>", sender: "reports@example.test",
+    subject: "Example Company operating update", receivedDateTime: "2026-12-17T12:00:00Z",
+    bodyContentType: "text", body: "Example Company revenue increased this quarter. The operating report shows new customers, revenue, and ongoing financial results. " + warning
+  };
+  if (withPdf) {
+    message.hasAttachments = true;
+    message.pdfAttachments = [{ id: "pdf-1", name: "report.pdf", contentBytes: "YQ==" }];
+  }
+  const counts = { ai: 0, pdf: 0, uploads: 0, proposals: 0, reconciliations: 0, checkpoints: 0 };
+  let saved = prior;
+  const service = createAiEmailIntakeService({
+    graphMailService: {
+      isConfigured: () => true,
+      fetchIntakeMessages: async ({ selectMessage }) => ({
+        messages: selectMessage(message) ? [message] : [], folder: { displayName: "Inbox" }, scannedMessages: 1
+      }),
+      fetchIntakeMessageById: async (id, { selectMessage }) => {
+        assert.equal(id, message.id);
+        assert.equal(selectMessage(message), true);
+        return message;
+      }
+    },
+    stateService: {
+      findByMessage: () => saved,
+      messageDedupeKey: m => m.internetMessageId,
+      upsertEntry: entry => { counts.checkpoints++; saved = entry; }
+    },
+    allowedSenders: message.sender,
+    ...(scoped ? { senderInvestmentScopes: JSON.stringify({ [message.sender]: ["holding-1"] }) } : {}),
+    hasAnySourceProposal: () => proposals.length > 0,
+    sourceProposalSnapshot: () => proposals,
+    readInvestments: () => [{ id: "holding-1", company: "Example Company", entity: "Example Investor" }],
+    filterInvestmentsForUser: rows => rows,
+    readReportProposals: () => proposals,
+    ...(legacy ? {} : { analyzePotentialNewDeals: async () => { counts.ai++; throw Error("Analyzer sentinel"); } }),
+    analyzeInvestmentUpdate: async () => { counts.ai++; throw Error("Analyzer sentinel"); },
+    extractPdfTextFromUpload: async () => { counts.pdf++; throw Error("PDF sentinel"); },
+    saveUpload: () => { counts.uploads++; throw Error("Unexpected upload"); },
+    saveAiUpdateProposal: () => { counts.proposals++; throw Error("Unexpected write"); },
+    reconcilePendingSourceOpportunities: () => { counts.reconciliations++; throw Error("Unexpected reconciliation"); }
+  });
+  return { service, message, counts, entry: () => saved, candidate: {
+    graphMessageId: message.id, internetMessageId: message.internetMessageId, sender: message.sender,
+    receivedDateTime: message.receivedDateTime, eligibilityStatus: prior ? "previously-skipped" : "not-yet-ingested"
+  } };
+}
+function assertNoAnalysis(f, checkpoints = 0) {
+  assert.deepEqual(f.counts, { ai: 0, pdf: 0, uploads: 0, proposals: 0, reconciliations: 0, checkpoints });
+}
+
+test("scheduled/manual intake holds an approved sender's warning before both body and PDF analysis, including legacy and scoped paths", async () => {
+  for (const options of [{}, { legacy: true }, { scoped: true }]) {
+    for (const scheduled of [false, true]) {
+      const f = fixture(options);
+      const result = await f.service.checkForNewEmails({ user, ...(scheduled ? { since: "2026-12-17T00:00:00Z" } : {}) });
+      assert.equal(result.skipped, 1);
+      assert.equal(result.failed, 0);
+      assert.equal(result.proposalsCreated, 0);
+      assert.match(result.results[0].reason, hold);
+      assert.equal(f.entry().status, "skipped");
+      assert.match(f.entry().dispositionReason, hold);
+      assert.deepEqual(f.entry().proposalIds, []);
+      assert.deepEqual(f.entry().attachmentHashes, []);
+      assertNoAnalysis(f, 1);
+      const duplicate = await f.service.checkForNewEmails({ user });
+      assert.equal(duplicate.skipped, 1);
+      assertNoAnalysis(f, 1);
+    }
+  }
+});
+
+test("HTML, quoted-history and preview-only warnings are retained before normalization", async () => {
+  for (const kind of ["html", "quoted", "preview"]) {
+    const f = fixture({ warning: "" });
+    if (kind === "html") {
+      f.message.bodyContentType = "html";
+      f.message.body += "<div>Potential <strong>Impersonation</strong></div>";
+    } else if (kind === "quoted") {
+      f.message.body += "\n-----Original Message-----\nSomeone may be impersonating the sender.";
+    } else {
+      f.message.bodyPreview = "The sender’s identity could not be verified.";
+    }
+    const result = await f.service.checkForNewEmails({ user });
+    assert.equal(result.skipped, 1);
+    assert.match(result.results[0].reason, hold);
+    assertNoAnalysis(f, 1);
+  }
+});
+
+test("reanalysis with an existing pending proposal refuses before reconciliation and leaves prior proposal unchanged", async () => {
+  const proposal = { id: "pending-1", status: "pending", opportunityId: "example", version: "original" };
+  const proposals = [proposal];
+  const f = fixture({ proposals });
+  await assert.rejects(f.service.reanalyzeMessage({ user, graphMessageId: f.message.id, expectedInternetMessageId: f.message.internetMessageId }),
+    error => error.statusCode === 409 && hold.test(error.message));
+  assert.deepEqual(proposals, [{ id: "pending-1", status: "pending", opportunityId: "example", version: "original" }]);
+  assertNoAnalysis(f);
+});
+
+test("preserved skipped source and exact historical recovery cannot bypass the warning hold", async () => {
+  const prior = { graphMessageId: "message-1", internetMessageId: "<message-1@example.test>", sender: "reports@example.test",
+    status: "skipped", proposalIds: [], processedAt: "2026-12-17T12:01:00Z" };
+  const f = fixture({ prior });
+  await assert.rejects(f.service.reanalyzeMessage({ user, graphMessageId: f.message.id, recoverSkipped: true }),
+    error => error.statusCode === 409 && hold.test(error.message));
+  await assert.rejects(f.service.recoverHistoricalSource({ user, candidate: f.candidate, now }),
+    error => error.statusCode === 409 && hold.test(error.message));
+  assert.equal(f.entry(), prior);
+  assertNoAnalysis(f);
+  const fresh = fixture();
+  await assert.rejects(fresh.service.recoverHistoricalSource({ user, candidate: fresh.candidate, now }),
+    error => error.statusCode === 409 && hold.test(error.message));
+  assertNoAnalysis(fresh);
+});
+
+test("benign external-email notices still reach ordinary analysis", async () => {
+  for (const legacy of [false, true]) {
+    const f = fixture({ legacy, warning: "External email: Be cautious with links and attachments.", withPdf: false });
+    const result = await f.service.checkForNewEmails({ user });
+    assert.equal(result.failed, 1);
+    assert.match(result.results[0].reason, /Analyzer sentinel/);
+    assert.equal(f.counts.ai, 1);
+    assert.equal(f.counts.proposals, 0);
+  }
+});
