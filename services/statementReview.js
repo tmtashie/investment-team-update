@@ -21,6 +21,7 @@ function statementEvidence(pdf){
     ["Operations",/\b(?:revenue|EBITDA|operating income|net income|net loss|profit)\b/i]
   ];
   const sections=topics.map(([label])=>({label,items:[]}));
+  const rows={label:"Financial table rows · verify column headings",items:[]};
   let remaining=100000,limited=false;
   for(const page of (pdf.pages||[]).slice(0,100)){
     if(!Number.isSafeInteger(page.pageNumber)||page.pageNumber<1||typeof page.text!=="string")continue;
@@ -28,7 +29,21 @@ function statementEvidence(pdf){
     const lines=page.text.slice(0,remaining).split(/\r?\n/);
     remaining-=Math.min(remaining,page.text.length);
     for(const raw of lines){
-      const line=raw.trim();
+      const line=raw.trim().replace(/\s+/g," ");
+      // Table labels and data may be on separate lines. Never assign a column
+      // or reconcile conflicting totals from flattened text.
+      if(line.match(/(?:\$\s*\(?-?\d[\d,.]*|\b\d{1,3}(?:,\d{3})+\b)/g)?.length>=2){
+        let pos=0;
+        while(pos<line.length){
+          const offset=line.slice(pos).search(/\$\s*\(?-?\d|\b\d{1,3},\d{3}/);
+          if(offset<0)break;
+          if(rows.items.length>=8){limited=true;break;}
+          const start=Math.max(0,pos+offset-100);
+          pos=start+600;
+          if(start||line.length>start+600)limited=true;
+          rows.items.push({page:page.pageNumber,text:(start?"…":"")+line.slice(start,start+600)+(line.length>start+600?"…":"")});
+        }
+      }
       for(const [i,[,pattern]] of topics.entries()){
         let cursor=0;
         while(cursor<line.length){
@@ -46,6 +61,7 @@ function statementEvidence(pdf){
     }
     if(!remaining)break;
   }
+  sections.push(rows);
   if(!sections.some(s=>s.items.length))throw Error("No readable evidence");
   return {sections,
     limited:limited||pdf.pages.length>100||pdf.pages.length<pdf.pageCount||!!pdf.diagnostics?.financialImageHeavyPages?.length};
