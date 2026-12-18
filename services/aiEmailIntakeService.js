@@ -27,6 +27,18 @@ function htmlToText(html) {
     .trim();
 }
 
+// An exact mailbox identity is not proof of authenticated sender identity.
+// A visible impersonation warning requires manual source verification. This
+// is a conservative hold, not a claim about the sender's actual authenticity.
+function historicalSenderIdentityWarning(message, bodyText) {
+  const raw = String(message?.body || "");
+  const plain = message?.bodyContentType === "html" || /<\/?[a-z][\s\S]*>/i.test(raw)
+    ? htmlToText(raw) : raw.slice(0, 60000);
+  const warning = /\b(?:potential impersonation|sender(?:'|’)?s identity could not be verified|someone may be impersonating the sender)\b/i;
+  return [plain, bodyText, message?.bodyPreview].some(value =>
+    warning.test(String(value || "").replace(/[\u200B-\u200F\u2060\uFEFF]/g, "").replace(/\s+/g, " ")));
+}
+
 function stripQuotedEmailText(text) {
   return cleanString(text, 60000)
     .split(/\n(?=From:|On .+ wrote:|-----Original Message-----)/i)[0]
@@ -1740,7 +1752,12 @@ function createAiEmailIntakeService({
     // denied/failed lookup must not prevent the selected document review.
     let recoveryContext=null;
     const reviewed=reviewedKey(message);
-    if(reviewed){
+    if((reviewed || result.attention?.kind==="portfolio-report") && historicalSenderIdentityWarning(message,bodyText)){
+      const reason="Source contains a potential sender-impersonation warning. Verify authenticity independently; controlled historical staging is disabled.";
+      result.attention=recoveryAttention(message);
+      result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};
+    }else if(reviewed){
       result.attention=recoveryAttention(message);
       result.investmentIdentity={status:"unresolved",reason:"Verify the original source and holding."};
       if(reviewed==="family"){
