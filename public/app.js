@@ -7868,6 +7868,52 @@ function renderBvIntelligenceStatus() {
 }
 
 
+function mountReportReview(host) {
+  const owner = currentUser.email;
+  const records = new Map();
+  const panel = document.createElement("details");
+  panel.id = "bvInspectedReports";
+  host.append(panel);
+  function draw() {
+    panel.replaceChildren();
+    panel.hidden = !records.size;
+    if (!records.size) return;
+    const rows = getAiUpdateSafety().reviewInspections([...records.values()]);
+    const held = rows.filter(row=>row.hold).length;
+    const heading = document.createElement("summary");
+    heading.textContent = "Inspected reports • "+(rows.length-held)+" for source review • "+held+" held";
+    panel.append(heading);
+    const note = document.createElement("p");
+    note.textContent = "Session snapshots across date windows. Reinspect each original before staging. Clearing this list does not change any records.";
+    panel.append(note);
+    for (const row of rows) {
+      const item = document.createElement("article");
+      item.className = "digest-preview-item";
+      const title = document.createElement("strong");
+      title.textContent = [row.company,row.entity,row.period].filter(Boolean).join(" • ") || "Unresolved holding";
+      const source = document.createElement("p");
+      source.textContent = [row.date,row.subject].filter(Boolean).join(" • ");
+      const decision = document.createElement("p");
+      decision.textContent = row.hold ? "Held: "+row.hold : "Review original passages";
+      item.append(title,source,decision);
+      panel.append(item);
+    }
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.textContent = "Clear inspected reports";
+    clear.onclick = () => { records.clear(); draw(); };
+    panel.append(clear);
+  }
+  panel.recordInspection = (token,result) => {
+    if (!panel.isConnected || !isMasterEditor() || currentUser.email !== owner || !token) return;
+    const row = getAiUpdateSafety().inspectedReport(result);
+    if (row) records.set(token,row);
+    else records.delete(token);
+    draw();
+  };
+  draw();
+}
+
 function mountRecoveryBatch(host) {
   const owner = currentUser.email;
   const box = document.createElement("section");
@@ -7952,6 +7998,7 @@ function syncBvHistoricalPreviewControls() {
     bvHistoricalPreviewPanel.append(host);
     statementReviewPanel(host);
     mountRecoveryBatch(host);
+    mountReportReview(host);
   }
   const today=getAiUpdateSafety().reportCalendarDate?.(new Date().toISOString());
   if (today) {
@@ -12916,6 +12963,7 @@ async function inspectSkippedSourceClick(event,historical=null) {
     // The historical audit is read-only even for newly discovered funding
     // notices. Do not offer task, approval, payment or recovery actions here.
     if (historical) {
+      document.getElementById("bvInspectedReports")?.recordInspection(historical.token,result);
       if(result.recoveryPreview){
         const preview=result.recoveryPreview;
         const details=document.createElement("details");
