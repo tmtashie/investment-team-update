@@ -147,6 +147,13 @@ function normalizeSenderList(value) {
 
 // Subject cues only: never infer funding, a due date, payment instructions,
 // investment identity or a material change from a heading alone.
+function recoveryAttention(message){
+  const standard=historicalAttentionForSubject(message.subject);
+  if(standard?.kind==="funding-action"||standard?.kind==="portal-notice")return standard;
+  const label=require("./propertyReview").inspectionHold(message);
+  return label?{kind:"inspection-hold",priority:2,label}:standard;
+}
+
 function historicalAttentionForSubject(subject) {
   const value=cleanString(subject,500);
   if (/\b(?:capital\s+call|capital contribution notice|drawdown notice|funding notice)\b/i.test(value)) {
@@ -1478,7 +1485,7 @@ function createAiEmailIntakeService({
       seen.add(message.internetMessageId);
       messages.push({graphMessageId:message.graphMessageId,internetMessageId:message.internetMessageId,sender:message.sender,
         subject:cleanString(message.subject,500),receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments===true,
-        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason,attention:historicalAttentionForSubject(message.subject)});
+        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason,attention:recoveryAttention(message)});
     }
     return {configured:true,source:"historical-metadata-only",window,folderName:run.folderName,configuredSenderCount:exact.size,
       scannedMessages:run.scannedMessages,pagesScanned:run.pagesScanned,scanLimitReached:run.scanLimitReached===true,
@@ -1537,6 +1544,8 @@ function createAiEmailIntakeService({
     };
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
     if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
+    if(recoveryAttention(message)?.kind==="inspection-hold"||recoveryAttention(candidate)?.kind==="inspection-hold")
+      throw reject("Inspect the underlying property or fund document separately. No proposal was staged.");
     if(historicalAttentionForSubject(message.subject)?.kind==="portfolio-report"&&
       (historicalQuarterLabels(message.subject).length||(message.pdfAttachments||[]).length||message.hasAttachments))
       throw reject("Quarterly or attached historical reports require the controlled source preview, not general analysis.");
