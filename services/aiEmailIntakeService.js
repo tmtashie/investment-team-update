@@ -147,7 +147,56 @@ function normalizeSenderList(value) {
 
 // Subject cues only: never infer funding, a due date, payment instructions,
 // investment identity or a material change from a heading alone.
+// Reviewed mailbox sources only. A subject, sender domain or alias alone
+// must never enable recovery. No raw message IDs in the manifest.
+const reviewedSources=new Map([
+  ["3e8bbeff537fb23a764ef140b40ed006b6b7212fbfc3aeef9afe213770ef8c3c","Q1 2026"],
+  ["8b7ded29751502181098536ae7ff3930cd7c91c13a6357724bc531399bd6bdf4","Q2 2026"],
+  ["6366f7c97df6050e50a2b280d7944ffa53211db4e1ee134d75e4d23cabbd9dd9","family"]
+]);
+function reviewedKey(message){
+  const stamp=Date.parse(message.receivedDateTime);
+  if(!Number.isFinite(stamp)||!message.internetMessageId)return;
+  return reviewedSources.get(crypto.createHash("sha256").update(JSON.stringify([
+    message.internetMessageId,String(message.sender).trim().toLowerCase(),
+    new Date(stamp).toISOString(),message.subject
+  ])).digest("hex"));
+}
+function mailReview({period,message,text,investments,visibleIds,allowed,readReportProposals}){
+  const blocked=reason=>({status:"blocked",reason});
+  if(message.hasAttachments || message.attachments?.length || message.pdfAttachments?.length ||
+     message.unresolvedAttachments?.length || text.length<100 || text.length>=60000 ||
+     String(message.body||"").length>=60000 || !/Healing Innovations/i.test(text) ||
+     !text.includes(period) || !/\bpatients\b/i.test(text) || !/\bunits\b/i.test(text) ||
+     /\b(?:capital call|funding notice|wire instructions|drawdown notice|distribution notice|routing number)\b/i.test(text))
+    return blocked("Review the complete original email manually.");
+  const norm=v=>String(v||"").trim().toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const rows=investments.filter(r=>norm(r.company).replace(/ (inc|llc)$/,"")==="healing innovations");
+  const row=rows[0];
+  if(rows.length!==1 || !row.id || !visibleIds.has(row.id) || !allowed(row.id) ||
+    !/^beaman ventures(?: lp| l p)?$/.test(norm(row.entity)))return blocked("Verify the unique issuer and investor.");
+  const proposals=readReportProposals();
+  const duplicate=r=>!r || [r.title,r.subject,r.subjectLine,r.reportPeriod,r.period,r.sourceIdentifier,
+    r.aiSourceFilename,r.aiSourceIdentifier,r.opportunityName,r.extractedData?.historicalReport?.period,
+    r.extractedData?.source?.filename].some(v=>historicalQuarterLabels(v).includes(period)) ||
+    r.extractedData?.source?.internetMessageId===message.internetMessageId;
+  if(!Array.isArray(row.reportUpdates)||!Array.isArray(proposals)||row.reportUpdates.some(duplicate)||
+     proposals.some(p=>!p || p.extractedData?.source?.internetMessageId===message.internetMessageId ||
+       (p.investmentId===row.id && duplicate(p))))return blocked("Check saved reports and prior proposals for this source or quarter.");
+  const passages=[];
+  for(const word of ["revenue","units","patients"]){
+    const index=text.search(new RegExp("\\b"+word+"\\b","i"));
+    if(index<0)continue;
+    const start=Math.max(0,index-100),end=Math.min(text.length,index+190);
+    passages.push({topic:word,start,end,text:text.slice(start,end)});
+  }
+  const reason=period==="Q2 2026"?"Patients treated are not necessarily new patients. Reconcile cumulative totals against Q1.":"Check units sold versus deployed and new versus cumulative patients.";
+  return {row,preview:{status:"preview-only",company:row.company,entity:row.entity,period,
+    filename:"Email body • "+period,receivedDateTime:message.receivedDateTime,extractedCharacters:text.length,passages,reason}};
+}
+
 function recoveryAttention(message){
+  if(reviewedKey(message))return {kind:"portfolio-report",priority:3,label:"Reviewed historical correspondence"};
   const standard=historicalAttentionForSubject(message.subject);
   if(standard?.kind==="funding-action"||standard?.kind==="portal-notice")return standard;
   const label=require("./propertyReview").inspectionHold(message);
@@ -378,6 +427,7 @@ function historicalReportPassages(text) {
 // Non-persisting, bounded recovery preview. Used by inspection, and
 // revalidated independently by the explicit staging and approval paths.
 function historicalRecoveryPreview({message,match,readReportProposals}) {
+  if(/^Email body • /.test(match?.document?.name||""))return {status:"blocked",reason:"Email recovery is pending review only."};
   const blocked=reason=>({status:"blocked",reason});
   if(!match?.row||!match.document)return blocked("Only a uniquely matched quarterly report PDF is supported by this read-only recovery preview.");
   const {row,document}=match;
@@ -1689,7 +1739,36 @@ function createAiEmailIntakeService({
     // Use the same non-persisting investment snapshot as normal intake. A
     // denied/failed lookup must not prevent the selected document review.
     let recoveryContext=null;
-    if(result.attention?.kind==="portfolio-report"){
+    const reviewed=reviewedKey(message);
+    if(reviewed){
+      result.attention=recoveryAttention(message);
+      result.investmentIdentity={status:"unresolved",reason:"Verify the original source and holding."};
+      if(reviewed==="family"){
+        result.investmentIdentity.reason="Company Ventures Fund II / II-A: family commentary only. Confirm legal vehicle separately; no investor figures or staging.";
+      }else{
+        const investments=readInvestments();
+        const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(r=>r.id));
+        const check=mailReview({period:reviewed,message,text:bodyText,investments,visibleIds,
+          allowed:id=>allowsHolding(message.sender,id),readReportProposals});
+        const {row,preview}=check;
+        if(!preview) result.investmentIdentity.reason=check.reason;
+        else {
+          const key=stateService.messageDedupeKey(message);
+          if(!key || typeof sourceProposalSnapshot!=="function" || sourceProposalSnapshot(key).length){
+            result.investmentIdentity.reason="Prior source proposals prevent recovery.";
+          }else{
+            const pdfHash=crypto.createHash("sha256").update(bodyText).digest("hex");
+            preview.previewFingerprint=crypto.createHash("sha256").update(JSON.stringify([
+              user.email,id,message.internetMessageId,message.sender,message.subject,message.receivedDateTime,
+              fingerprint,row.id,row.reportUpdates,pdfHash,preview
+            ])).digest("hex");
+            result.investmentIdentity={status:"candidate",company:row.company,entity:row.entity,evidence:preview.reason};
+            result.recoveryPreview=preview;
+            recoveryContext={match:{row,document:{text:bodyText}},preview,pdfHash,emailOnly:true};
+          }
+        }
+      }
+    }else if(result.attention?.kind==="portfolio-report"){
       try{
         if(typeof readInvestments!=="function" || typeof filterInvestmentsForUser!=="function")throw Error("Snapshot unavailable");
         const investments=readInvestments();
@@ -1748,6 +1827,12 @@ function createAiEmailIntakeService({
           analyzedAt},
         proposedChanges:[],documents:[],status:"pending"
       };
+      if(recoveryContext.emailOnly){
+        proposal.sourceType="Historical quarterly email";
+        proposal.matchReason="Reviewed email identity and unique issuer/owner. Pending review only.";
+        proposal.summary=preview.period+" email — unverified excerpts only. "+preview.reason;
+        proposal.extractedData.warnings=[preview.reason,"Review only. Archival and financial changes are not enabled."];
+      }
       const reconciled=reconcilePendingSourceOpportunities({sourceMessageKey,canonicalEntries:[proposal],expectedSnapshot:[],reviewer:user.email,reconciledAt:analyzedAt});
       const pending=reconciled.proposals[0];
       if(reconciled.proposals.length!==1||pending.status!=="pending"||pending.investmentId!==match.row.id||!pending.id)throw reject("Review the inbox before retrying; staging returned an unexpected result.",502);
