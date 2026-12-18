@@ -7918,9 +7918,11 @@ function renderBvHistoricalPreview(result) {
     ? "Partial scan: page or candidate limit reached. Narrow the date range for additional coverage."
     : "Bounded window scan finished. This is not proof of complete historical portfolio reporting.");
   append(bvHistoricalPreviewOutput,"Candidate metadata only; investment relevance and facts have not been verified. No message bodies or attachments were retrieved; no state, proposals, or portfolio records were changed. Inspect a selected source read-only before considering analysis. Selections expire after 20 minutes.");
+  const trackPreview=typeof sourceSearch==="function" ? sourceSearch(bvHistoricalPreviewOutput,messages) : null;
   const labels={"not-yet-ingested":"Not yet ingested","previously-skipped":"Previously skipped — review","retry-eligible":"Review before retry"};
   for (const message of messages) {
     const row=document.createElement("article");row.className="digest-preview-item";
+    trackPreview?.(row,message);
     append(row,message.subject||"No subject","highlight-value");
     append(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime)+" • "+(message.hasAttachments?"Attachment indicated":"No attachment indicated"));
     append(row,(labels[message.eligibilityStatus]||"Review required")+" • "+message.eligibilityReason);
@@ -7973,8 +7975,10 @@ addListener(bvHistoricalAttentionButton,"click",async()=>{
     const add=(parent,text,highlight=false)=>{const p=document.createElement("p");p.className=highlight?"highlight-value":"update-meta";p.textContent=text;parent.append(p);};
     add(bvHistoricalAttentionOutput,result.messages.length+" potential review sources in saved intake state (last 30 days).",true);
     add(bvHistoricalAttentionOutput,result.partial?"List limit reached. Use the historical date preview for additional sources.":"No mailbox check or investment proposal was created. Subject cues require verification.");
+    const trackSaved=sourceSearch(bvHistoricalAttentionOutput,result.messages);
     for(const message of result.messages){
       const row=document.createElement("article");row.className="digest-preview-item";
+      trackSaved(row,message);
       add(row,message.attention?.label||"Review source",true);
       add(row,message.subject||"No subject",true);
       add(row,message.sender+" • "+formatDiagnosticDateTime(message.receivedDateTime));
@@ -8357,6 +8361,73 @@ function renderBvPublicStockReporting() {
   bvPublicStockReportingContent.append(list);
 }
 
+function reviewMove(updates,day) {
+  const marks=new Map();
+  for(const r of updates){
+    if(r.officialValue==null||String(r.officialValue).trim()==="")continue;
+    const date=r.valuationDate;
+    if(typeof date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(date)||date>day||
+      !Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date||
+      r.currency!=="USD"||!/^\d+(\.\d+)?$/.test(String(r.officialValue)))return null;
+    const value=Number(r.officialValue);
+    if(!Number.isFinite(value)||value>Number.MAX_SAFE_INTEGER||(marks.has(date)&&marks.get(date)!==value))return null;
+    marks.set(date,value);
+  }
+  const [end,start]=[...marks.keys()].sort().reverse();
+  if(!start||!marks.get(start))return null;
+  const pct=100*(marks.get(end)-marks.get(start))/marks.get(start);
+  return Number.isFinite(pct)&&Math.abs(pct)>=10?{start,end,pct}:null;
+}
+
+function reviewList(parent,title,lines){
+  if(!lines.length)return;
+  const group=document.createElement("details"),head=document.createElement("summary");
+  head.textContent=title+" ("+lines.length+")";
+  group.append(head);
+  for(const line of lines){
+    const p=document.createElement("p");
+    p.className="update-meta";p.textContent=line;group.append(p);
+  }
+  parent.append(group);
+}
+
+function sourceSearch(parent,messages){
+  const input=document.createElement("input"),count=document.createElement("p");
+  input.type="search";input.placeholder="Filter by sender, subject or notice type";
+  input.setAttribute("aria-label",input.placeholder);
+  count.setAttribute("aria-live","polite");
+  if(messages.length)parent.append(input,count);
+  const entries=[];
+  input.addEventListener("input",()=>{
+    const term=input.value.trim().toLowerCase();
+    let n=0;
+    for(const [node,key] of entries){
+      node.hidden=!key.includes(term);
+      if(!node.hidden)n++;
+    }
+    count.textContent=n+" of "+entries.length+" sources shown";
+  });
+  return (node,m)=>entries.push([node,[m.sender,m.subject,m.attention?.label,m.eligibilityStatus].join(" ").toLowerCase()]);
+}
+
+function executiveReview(parent,coverage,companies){
+  const gaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage))
+    .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
+  const moves=[];
+  for(const {latest:r,updates} of companies){
+    if(r.isWatchlistOnly||!["Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
+       !["Beaman Ventures","Lee Beaman"].includes(normalizeEntityName(r.entity))||
+       !["Public Stock","Private Stock","Private Investment","Fund"].includes(r.assetType))continue;
+    const move=reviewMove(updates,coverage.day);
+    if(move)moves.push({...move,label:r.company+" · "+r.entity});
+  }
+  const intro=document.createElement("p");
+  intro.textContent=gaps.length+" private positions need a reporting review. "+moves.length+" official valuations moved at least 10% between the last two comparable saved marks. Changes may include cash flows and are not returns.";
+  parent.append(intro);
+  reviewList(parent,"Private reports to review",gaps.map(r=>r.company+" · "+r.entity+" · "+(r.date?"Last report "+r.date:"No dated report")));
+  reviewList(parent,"Valuation changes to verify",moves.sort((a,b)=>Math.abs(b.pct)-Math.abs(a.pct)).map(m=>m.label+" · "+(m.pct>0?"+":"")+m.pct.toFixed(1)+"% · "+m.start+" to "+m.end));
+}
+
 function entityOverview(privateRows,publicRows) {
   return ["Beaman Ventures","Lee Beaman"].map(entity=>{
     const priv=privateRows.filter(row=>row.entity===entity);
@@ -8437,6 +8508,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
     const title=document.createElement("h3");
     title.textContent="Portfolio by entity";
     summary.append(title);
+    executiveReview(summary,coverage,getCompanyCollections(allInvestments));
     for(const group of entityOverview(coverage.rows,publicRows)){
       const card=document.createElement("article");
       card.className="digest-preview-item";
@@ -8475,6 +8547,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       appendText(output,data.routingCounts["configured-route"]+" configured routes • "+data.routingCounts["shared-advisor-only"]+" shared-advisor only • "+data.routingCounts["no-known-route"]+" no known route");
       appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match.");
       appendText(output,"No mailbox check, email, or sender settings change occurred.");
+      reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
       const gaps=data.rows.filter(row=>row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
         .sort((a,b)=>(a.lastReportDate||"").localeCompare(b.lastReportDate||""));
       if (gaps.length) {

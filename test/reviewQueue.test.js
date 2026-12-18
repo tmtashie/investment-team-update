@@ -1,0 +1,27 @@
+const test=require("node:test"),assert=require("node:assert/strict");
+const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
+const move=require("node:vm").runInNewContext(app.match(/function reviewMove\(updates,day\) \{[\s\S]*?\n\}/)[0]+";reviewMove");
+const a={valuationDate:"2026-01-01",currency:"USD",officialValue:100};
+const b={...a,valuationDate:"2026-02-01",officialValue:90};
+test("threshold, chronology, duplicates and zero",()=>{
+  assert.equal(move([b,a,a],"2026-03-01").pct,-10);
+  assert.equal(move([a,{...b,officialValue:0}],"2026-03-01").pct,-100);
+  assert.equal(move([a,{...b,officialValue:109}],"2026-03-01"),null);
+});
+test("exclude future, conflicting and incomparable marks",()=>{
+  for(const change of [{currency:"EUR"},{valuationDate:a.valuationDate},{valuationDate:"2026-02-30"},{officialValue:"bad"},{valuationDate:"2027-01-01"}])
+    assert.equal(move([a,{...b,...change}],"2026-03-01"),null);
+});
+test("dashboard shows only eligible moves; filtering preserves original source controls",()=>{
+  const element=tag=>({tag,children:[],append(...children){this.children.push(...children)},setAttribute(){},addEventListener(event,fn){this[event]=fn}});
+  const {executiveReview,sourceSearch}=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";({executiveReview,sourceSearch})",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
+  const parent=element("section"),r={company:"Example",entity:"Beaman Ventures",status:"Active",assetType:"Fund",coverage:"missing"};
+  executiveReview(parent,{day:"2026-12-17",rows:[r]},[r,{...r,status:"Approved"},{...r,isWatchlistOnly:true}].map(latest=>({latest,updates:[a,b]})));
+  assert.match(parent.children[0].textContent,/1 official/);
+  assert.match(parent.children[2].children[1].textContent,/-10.0%/);
+  const panel=element("section"),messages=[{subject:"notice"},{subject:"quarterly"}],track=sourceSearch(panel,messages);
+  const nodes=messages.map(m=>{const node=element("article");track(node,m);return node});
+  const input=panel.children[0];input.value="QUARTER";input.input();
+  assert.deepEqual(nodes.map(n=>n.hidden),[true,false]);
+  input.value="";input.input();assert.deepEqual(nodes.map(n=>n.hidden),[false,false]);
+});
