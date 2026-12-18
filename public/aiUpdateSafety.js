@@ -736,7 +736,64 @@
     return {ready:true,emails,currentSenders,projectedSenders,currentMatches,projectedMatches,total:audit.total,linkedCount:rows.length,sharedCount,missing,older,text};
   }
 
+  // Only attach a basis to the cited number, never an adjacent sentence.
+  function isCumulativeFact(fact, value = fact?.value) {
+    if (fact?.evidenceStatus !== "verified") return false;
+    const kind = /\b(patients|steps)\b/i.exec(fact.field || "")?.[1]?.toLowerCase();
+    const amount = /^([\d,]+(?:\.\d+)?\s*m?)(?:\s+(patients|steps))?$/i.exec(String(value).trim());
+    if (!kind || !amount || (amount[2] && amount[2].toLowerCase() !== kind)) return false;
+    const clean = s => s.toLowerCase().replace(/[,*]/g,"").replace(/\s+/g," ").trim();
+    const evidence = clean(String(fact.sourceEvidence || ""));
+    const number = clean(amount[1]).replace(".", "\\.");
+    const phrase = kind === "patients" ? "patients(?: treated(?: on rise&walk)?)?" : "steps(?: taken)?";
+    return new RegExp("(?:^|[^\\d.\\-])"+number+" "+phrase+" (?:to date|cumulative)\\b").test(evidence);
+  }
+
+  function periodSummary(proposal) {
+    const original = proposal.summary || "";
+    if (proposal.status !== "pending" || !Array.isArray(proposal.extractedData?.facts)) return original;
+    return original.replace(/\b(total (patients(?: treated)?|steps(?: taken)?)) \((Q[1-4] 20\d\d)\): ([\d,]+(?:\.\d+)?M?)(?: (patients|steps))?(?=[.;\n]|$)/gi,
+      (line,label,metric,quarter,value,unit) => {
+        const kind = metric.split(" ")[0].toLowerCase();
+        const normalize = s => String(s).replace(/,/g,"").toLowerCase().trim();
+        const matches = proposal.extractedData.facts.filter(f => f?.evidenceStatus === "verified" &&
+          normalize(f.period) === normalize(quarter) && normalize(f.field).includes(kind) &&
+          normalize(f.value).replace(/ (patients|steps)$/,"") === normalize(value));
+        return (!unit || normalize(unit) === kind) && matches.length && matches.every(f => isCumulativeFact(f))
+          ? line.replace("("+quarter+")","(cumulative through "+quarter+")") : line;
+      });
+  }
+
+  function recoveryQuarter(sender, subject, body) {
+    const id = /^Healing Innovations \| Q([1-4]) (20\d\d) Update(?: \(Confidential\))?$/i.exec(subject);
+    if (!id || !/^\S+@healinginnovations\.com$/i.test(sender)) return null;
+    const source = String(body).replace(/\*/g,"").replace(/\s+/g," ");
+    const unique = regex => {
+      const values = new Set(Array.from(source.matchAll(regex), m => Number(m[1].replace(/,/g,""))));
+      return values.size === 1 ? [...values][0] : null;
+    };
+    const patients = unique(new RegExp("\\b([\\d,]+) (?:new )?patients treated in Q"+id[1]+"\\b","gi"));
+    const total = unique(/\bTotal Patients\s*:\s*([\d,]+)\b/gi);
+    if (![patients,total].every(Number.isSafeInteger)) return null;
+    return {sender:sender.toLowerCase(),index:Number(id[2])*4+Number(id[1]),patients,total};
+  }
+
+  function recoveryNotes(rows) {
+    return rows.map(row => {
+      if (!row) return "Manual review required — no supported unambiguous patient counts.";
+      const same = n => rows.filter(r => r?.index === n && r.sender === row.sender);
+      const prior = same(row.index-1);
+      const label = "Patients this quarter: "+row.patients+" • Cumulative: "+row.total+". ";
+      if (same(row.index).length > 1 || prior.length > 1) return label+"Conflicting sources possible; compare manually.";
+      if (!prior.length) return label+"No preceding quarter in batch.";
+      const delta = row.total-prior[0].total;
+      return label+"Change in cumulative count: "+delta+". "+
+        (delta === row.patients ? "Counts reconcile." : "Check definitions: quarterly counts may include returning patients.");
+    });
+  }
+
   const api = {
+    recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
     buildBvSenderExpansionPacket,
     buildUserFacingWarnings,
     dealClaimLabel,
