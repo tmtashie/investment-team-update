@@ -4,7 +4,7 @@ const {buildBvPublicStockReporting}=require("../public/aiUpdateSafety");
 function eligible(records) {
   const selected=new Set();
   for(const row of buildBvPublicStockReporting(records)){
-    if(!["Active","Funded","Partially Realized"].includes(row.status) ||
+    if(!["Approved","Active","Funded","Partially Realized"].includes(row.status) ||
        row.similarPrivateRecord || row.exchange.toUpperCase()!=="NASDAQ") continue;
     const name=row.company.toLowerCase();
     if(row.ticker==="AAPL" && ["apple","apple inc","apple inc."].includes(name)) selected.add("AAPL");

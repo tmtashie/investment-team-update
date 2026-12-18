@@ -8345,7 +8345,7 @@ function renderBvPublicStockReporting() {
     item.className = "digest-preview-item";
     addText(item, "highlight-value", row.company + " • " + row.entity);
     const listing = row.ticker ? (row.exchange ? row.exchange + ": " : "") + row.ticker : "No valid ticker on file";
-    addText(item, "update-meta", listing + " • " + (row.status === "Approved" ? "Approved — funding not inferred" : row.status));
+    addText(item, "update-meta", listing + " • " + (row.status === "Approved" ? "Funding approved" : row.status));
     const cik = publicIssuerCik(row);
     if (cik) {
       const link = document.createElement("a");
@@ -8416,7 +8416,7 @@ function executiveReview(parent,coverage,companies){
   const moves=[];
   let compared=0;
   for(const {latest:r,updates} of companies){
-    if(r.isWatchlistOnly||!["Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
+    if(r.isWatchlistOnly||!["Approved","Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status))||
        !["Beaman Ventures","Lee Beaman"].includes(normalizeEntityName(r.entity))||
        !["Public Stock","Private Stock","Private Investment","Fund"].includes(r.assetType))continue;
     const move=reviewMove(updates,coverage.day,0);
@@ -8457,20 +8457,20 @@ function appendFinancialOverview(summary) {
   const owners=["Beaman Ventures","Lee Beaman"];
   const positions=getCompanyCollections(allInvestments).filter(({latest:r})=>
     owners.includes(normalizeEntityName(r.entity)) && !r.isWatchlistOnly &&
-    ["Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status)) &&
+    ["Approved","Active","Funded","Partially Realized"].includes(normalizeStatusName(r.status)) &&
     ["Public Stock","Private Investment","Private Stock","Fund"].includes(r.assetType));
   const rows=positions.map(({latest:r,updates})=>{
     const input=buildPerformanceInputs(updates);
-    return {...input,entity:normalizeEntityName(r.entity),public:r.assetType==="Public Stock",
+    return {...input,approved:normalizeStatusName(r.status)==="Approved",entity:normalizeEntityName(r.entity),public:r.assetType==="Public Stock",
       value:toNumber(r.officialValue),dated:Boolean(r.valuationDate && parseDateValue(r.valuationDate,null)),currency:r.currency};
   });
   const note=document.createElement("p");
   note.className="update-meta";
-  note.textContent="Active, funded and partially realized stocks, private investments and funds only. Latest saved marks may have different dates. Recorded calls are not a balance due. Not a custody statement.";
+  note.textContent="Funding approved, active, funded and partially realized stocks, private investments and funds only. Latest saved marks may have different dates. Recorded calls are not a balance due. Not a custody statement.";
   summary.append(note);
   if(!rows.length) {
     const unavailable=document.createElement("p");
-    unavailable.textContent="Valuation, allocation and performance unavailable: no eligible funded or active positions. Approved records are excluded until funding status is confirmed.";
+    unavailable.textContent="Valuation, allocation and performance unavailable: no positions in scope.";
     summary.append(unavailable);
   }
   for(const owner of ["Combined",...owners]){
@@ -8485,11 +8485,13 @@ function appendFinancialOverview(summary) {
     if(subset.some(r=>r.currency!=="USD")) line("Totals withheld: confirm USD currency for every position.");
     else {
       const f=portfolioFigures(subset);
-      line("Invested "+formatMoney(f.paid)+" · Recorded calls "+formatMoney(f.calls)+" · Distributions "+formatMoney(f.returned));
+      const pendingCash=subset.some(r=>r.approved);
+      if(pendingCash) line("Capital activity and MOIC withheld: funding approval alone does not establish paid cash.");
+      else line("Invested "+formatMoney(f.paid)+" · Recorded calls "+formatMoney(f.calls)+" · Distributions "+formatMoney(f.returned));
       if(f.total===null) line("Value and allocation withheld: "+f.gaps+" positions need a dated positive mark.");
       else {
         line("Official marks "+formatMoney(f.total)+" · Public "+(100*f.publicShare).toFixed(1)+"% · Private "+(100*(1-f.publicShare)).toFixed(1)+"%");
-        line(f.multiple===null?"MOIC unavailable: incomplete invested capital.":"Multiple on invested capital: "+f.multiple.toFixed(2)+"×");
+        if(!pendingCash) line(f.multiple===null?"MOIC unavailable: incomplete invested capital.":"Multiple on invested capital: "+f.multiple.toFixed(2)+"×");
       }
     }
     summary.append(card);
@@ -8507,7 +8509,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
     <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
     ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review approved sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
-    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
+    ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
   const buildPublic=getAiUpdateSafety().buildBvPublicStockReporting;
   if (typeof buildPublic==="function" && currentUser && bvCoverageLoadedFor===bvTaskScopeKey()) {
@@ -8527,14 +8529,14 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       counts.textContent=group.privateCount+" private positions · "+group.publicCount+" public positions";
       const review=document.createElement("p");
       review.className="update-meta";
-      review.textContent=group.review+" private reports missing or over 90 days old · "+group.approved+" approved without confirmed funding · "+group.overlap+" possible public/private overlaps";
+      review.textContent=group.review+" private reports missing or over 90 days old · "+group.approved+" funding approved · "+group.overlap+" possible public/private overlaps";
       card.append(name,counts,review);
       summary.append(card);
     }
     const pending=[...coverage.rows,...publicRows].filter(r=>r.status==="Approved");
     for(const entity of ["Beaman Ventures","Lee Beaman"]){
       const records=pending.filter(r=>r.entity===entity);
-      reviewList(summary,entity+" · verify funding and ownership",records.map(r=>r.company+" · "+("ticker" in r? "Public · "+(r.ticker||"Ticker missing"):"Private")+" · Check statement or funding record"));
+      reviewList(summary,entity+" · funding approved",records.map(r=>r.company+" · "+("ticker" in r? "Public · "+(r.ticker||"Ticker missing"):"Private")+""));
     }
     reviewList(summary,"Public issuers without a verified ticker",publicRows.filter(r=>!r.ticker).map(r=>r.company+" · "+r.entity));
     appendFinancialOverview(summary);
@@ -8690,7 +8692,7 @@ function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
       <p class="update-meta">${queue.untrackedGaps} gaps have no open linked task with an explicitly report-related title. This is a review suggestion, not proof that follow-up is required or a contractual due date.</p>
       ${queue.gaps.length ? '<div class="digest-preview-list">' + queue.gaps.map(row=>`<article class="digest-preview-item">
         <p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p>
-        <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Approved — funding not inferred" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : "Review suggested"}</p>
+        <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : "Review suggested"}</p>
         ${edit && !row.hasReportTask ? `<button type="button" class="secondary-button" data-bv-gap-company="${escapeHtml(row.company)}" data-bv-gap-entity="${escapeHtml(row.entity)}">Draft follow-up task</button>` : ""}
       </article>`).join("") + '</div>' : '<p class="update-meta">No gaps in this scope.</p>'}
     </details>`;

@@ -1,8 +1,9 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const {monitor,eligible}=require("../services/issuerMonitor");
 const a={company:"Apple Inc.",ticker:"AAPL",exchange:"NASDAQ",assetType:"Public Stock",status:"Active",entity:"Beaman Ventures"};
-test("exclude unfunded, ambiguous and mismatched positions; one check across owners",()=>{
-  for(const change of [{status:"Approved"},{isWatchlistOnly:true},{company:"Apple Fund"},{ticker:"MSFT"},{exchange:"OTC"},{entity:"Other"}])
+test("include approved, exclude watchlist, ambiguous and mismatched positions; one check across owners",()=>{
+  assert.deepEqual(eligible([{...a,status:"Approved"}]),["AAPL"]);
+  for(const change of [{status:"Under Review"},{isWatchlistOnly:true},{company:"Apple Fund"},{ticker:"MSFT"},{exchange:"OTC"},{entity:"Other"}])
     assert.deepEqual(eligible([{...a,...change}]),[]);
   assert.deepEqual(eligible([a,{...a,assetType:"Private Stock"}]),[]);
   assert.deepEqual(eligible([a,{...a,entity:"Lee Beaman"}]),["AAPL"]);
