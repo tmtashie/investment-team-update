@@ -792,7 +792,36 @@
     });
   }
 
+  function inspectedReport(result) {
+    if (result?.attention?.kind !== "portfolio-report") return null;
+    const identity = result.investmentIdentity;
+    const preview = result.recoveryPreview;
+    const date = reportCalendarDate(result.receivedDateTime);
+    const matched = identity?.status === "candidate" && identity.company && identity.entity;
+    const consistent = matched && identity.company === preview?.company && identity.entity === preview?.entity;
+    const period = consistent && typeof preview.period === "string" ? preview.period.trim() : "";
+    const verifiedSource = consistent && period && preview.status === "preview-only" &&
+      /^[a-f0-9]{64}$/.test(preview.previewFingerprint || "");
+    return {
+      date, subject:String(result.subject || "Untitled report").slice(0,180),
+      company:matched ? identity.company : "",entity:matched ? identity.entity : "",period,
+      hold:!matched ? "Verify holding and entity" : verifiedSource ? "" :
+        String(preview?.status !== "preview-only" && preview?.reason || "Verify report and source identity").slice(0,240)
+    };
+  }
+
+  function reviewInspections(rows) {
+    const keys = rows.map(r => r.company && r.entity && r.period ?
+      JSON.stringify([r.company,r.entity,r.period].map(s=>s.trim().toLowerCase().replace(/\s+/g," "))) : null);
+    return rows.map((r,i) => ({
+      ...r, hold:keys[i] && keys.indexOf(keys[i]) !== keys.lastIndexOf(keys[i])
+        ? "Multiple sources for the same holding and period — compare originals" : r.hold
+    })).sort((a,b)=>Number(!!a.hold)-Number(!!b.hold) || a.company.localeCompare(b.company) ||
+      a.entity.localeCompare(b.entity) || String(b.date).localeCompare(String(a.date)));
+  }
+
   const api = {
+    inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
     buildBvSenderExpansionPacket,
     buildUserFacingWarnings,
