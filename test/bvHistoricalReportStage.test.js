@@ -166,3 +166,39 @@ test("parallel vehicle correspondence and unlisted lookalike subjects cannot sta
    await assert.rejects(f.stage("a".repeat(64)));assert.equal(f.counts().writes,0);
  }
 });
+
+test("historical mail with explicit sender-identity warnings is read-only even when pinned",async()=>{
+  for(const warning of [
+    "Potential Impersonation. The sender's identity could not be verified.",
+    "The sender’s identity could not be verified.",
+    "Someone may be impersonating the sender.",
+    "<div>Potential <strong>Impersonation</strong></div>",
+    "\n-----Original Message-----\nPotential Impersonation"
+  ]){
+    const f=reviewedFixture();
+    f.msg.body+=warning;
+    if(warning.startsWith("<div>"))f.msg.bodyContentType="html";
+    const r=await f.inspect();
+    assert.equal(r.recoveryPreview.status,"blocked");
+    assert.match(r.recoveryPreview.reason,/impersonation warning/);
+    assert.equal(r.recoveryPreview.previewFingerprint,undefined);
+    await assert.rejects(f.stage("a".repeat(64)));
+    assert.deepEqual(f.counts(),{writes:0,upserts:0});
+  }
+});
+test("sender warning added after a preview blocks stale staging and PDF recovery",async()=>{
+  for(const f of [reviewedFixture(),setup()]){
+    const p=(await f.inspect()).recoveryPreview;
+    assert.equal(p.status,"preview-only");
+    f.msg.body+="\nPotential Impersonation";
+    await assert.rejects(f.stage(p.previewFingerprint));
+    assert.deepEqual(f.counts(),{writes:0,upserts:0});
+    assert.equal((await f.inspect()).recoveryPreview.status,"blocked");
+  }
+});
+test("ordinary external-email caution without identity warning is not an impersonation hold",async()=>{
+  const f=reviewedFixture();
+  f.msg.body+="\nExternal email: Be careful with attachments or links.";
+  assert.equal((await f.inspect()).recoveryPreview.status,"preview-only");
+  assert.deepEqual(f.counts(),{writes:0,upserts:0});
+});
