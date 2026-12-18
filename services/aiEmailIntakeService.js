@@ -258,7 +258,7 @@ function resolveForwardedPortfolioMatch({forward,source,investments=[],restricte
 // Identity evidence only. A unique saved position is not proof that the source
 // describes that investor, proves its metrics, or is safe to stage. Do not use
 // this diagnostic for automated intake, payment, approval or recovery.
-function historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch=()=>{}}) {
+function historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,allowsOwner=()=>false,onMatch=()=>{}}) {
   const unresolved=(reason)=>({status:"unresolved",reason});
   const subject=cleanString(message?.subject,500);
   if(historicalAttentionForSubject(subject)?.kind!=="portfolio-report"){
@@ -272,6 +272,21 @@ function historicalReportIdentity({message,bodyText,prepared,investments,visible
     const roman={i:1,ii:2,iii:3,iv:4,v:5,vi:6,vii:7,viii:8,ix:9,x:10,xi:11,xii:12,xiii:13,xiv:14,xv:15, xvi:16, xvii:17, xviii:18, xix:19, xx:20};
     return [...new Set([...normal(value).matchAll(/\bfund\s+([ivx]+|[0-9]+)\b/g)].map(m=>roman[m[1]]||Number(m[1])||m[1]))];
   };
+  // Approved issuer identity, not evidence of investor-specific balances.
+  const reportTitle=normal(subject.replace(/^(?:(?:fw|fwd|re):\s*)+/i,""));
+  if(/^gw us maritime fund(?: l p| lp)?(?: q[1-4] 20\d{2})? investor letter$/.test(reportTitle)){
+    const documents=(prepared?.source?.attachments||[]).filter(doc=>
+      /\.pdf$/i.test(doc.name) && /\bfederated maritime\b/.test(normal(doc.text)));
+    if(documents.length!==1)return unresolved("Verify Federated Maritime in one original GW US Maritime Fund report PDF.");
+    const rows=(investments||[]).filter(row=>row?.id && visibleIds.has(row.id) &&
+      ["federated maritime","federated maritime llc"].includes(normal(row.company)) &&
+      ["Beaman Ventures","Lee Beaman"].includes(row.entity) && !row.isWatchlistOnly &&
+      ["Approved","Funded","Active","Partially Realized"].includes(row.status) && allowsOwner(row.id));
+    if(!rows.length || new Set(rows.map(row=>row.entity)).size!==rows.length)
+      return unresolved("Verify a unique active Federated Maritime holding per eligible owner.");
+    return {status:"shared-report",positions:rows.map(({company,entity})=>({company,entity})),
+      reason:"GW US Maritime Fund maps to Federated Maritime. Shared issuer report only. Verify investor-specific figures separately for each owner."};
+  }
   const candidates=(investments||[]).filter(row=>aliases(row).some(alias=>contains(subject,alias)));
   if(candidates.length>1)return unresolved("More than one saved position could match the report title. Confirm the exact company and investor manually.");
   if(candidates.length!==1||!visibleIds.has(candidates[0].id))return unresolved("No unique visible saved position exactly matches the report title.");
@@ -1681,7 +1696,7 @@ function createAiEmailIntakeService({
         if(!Array.isArray(investments))throw Error("Invalid snapshot");
         const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(row=>row.id));
         let match;
-        result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,onMatch:value=>{match=value;}});
+        result.investmentIdentity=historicalReportIdentity({message,bodyText,prepared,investments,visibleIds,allowsOwner:id=>allowsHolding(message.sender,id),onMatch:value=>{match=value;}});
         if (match && !allowsHolding(message.sender, match.row.id)) {
           result.investmentIdentity={status:"unresolved",reason:"The holding is outside this sender’s configured scope. Review the source manually."};
         }

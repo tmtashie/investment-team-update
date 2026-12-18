@@ -792,6 +792,44 @@
     });
   }
 
+  // Suggestions are restricted to visible coverage. Never populate identity,
+  // eligibility, period or a staging fingerprint from these clues.
+  function historicalReviewGuide(result, coverage) {
+    const kind=result?.attention?.kind;
+    if (!["portfolio-report","portal-notice","inspection-hold"].includes(kind)) return null;
+    const subject=String(result.subject||"").slice(0,500);
+    if (/\b(?:capital call|funding notice|drawdown|wire instructions)\b/i.test(subject)) return null;
+    const notice=[result.body?.text,result.originalBody?.text].map(v=>String(v||"").slice(0,12000)).join(" ");
+    const portal=kind==="portal-notice" || (/\b(?:portal|intralinks|investorvision|viewpoint)\b/i.test(notice)
+      && /\b(?:loaded|posted|available|uploaded|access the portal)\b/i.test(notice)
+      && /\b(?:quarterly reports?|financial statements?|investor letters?|capital account statements?)\b/i.test(subject+" "+notice));
+    if(kind==="inspection-hold" && !portal)return null;
+    const normalize=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+    const title=normalize(subject.replace(/^(?:(?:fw|fwd|re):\s*)+/i,""));
+    const pdf=(Array.isArray(result.attachments)?result.attachments:[]).filter(a=>a?.status==="Extracted" && /\.pdf$/i.test(a.name))
+      .map(a=>normalize(String(a.text||"").slice(0,12000)));
+    const contains=(v,s)=>(" "+v+" ").includes(" "+s+" ");
+    const words=title.split(" ");
+    const clues=[];
+    for(const position of coverage?.rows||[]) {
+      const name=normalize(position.company);
+      if(!position.entity || name.length<4 || /^(fund|capital|investments|partners|holdings|group)$/.test(name))continue;
+      const acronym=/^([a-z]{3,5}) holdings(?: llc)?$/.exec(name)?.[1];
+      let basis;
+      if(pdf.some(v=>contains(v,name)))basis="name in extracted PDF";
+      else if(contains(title,name))basis="name in subject";
+      else if(acronym && words.length>=acronym.length && words.slice(0,acronym.length).map(w=>w[0]).join("")===acronym)
+        basis="initials only — verify legal name";
+      else if(name.split(" ").length>=3 && title.startsWith(name.split(" ").slice(0,2).join(" ")+" "))
+        basis="partial name only — verify fund series";
+      if(basis)clues.push(position.company+" • "+position.entity+" ("+basis+")");
+    }
+    const guidance=portal ? "Retrieve the underlying document from the trusted portal. Confirm the investor, fund series and period; a notice is not a statement." :
+      clues.length>1 ? "Multiple possible positions. Verify the owner and vehicle against the investor statement." :
+      "Check the legal name and owner against a statement or subscription agreement. A forward is not proof of ownership.";
+    return {portal,clues:clues.slice(0,8),guidance};
+  }
+
   function inspectedReport(result) {
     if (result?.attention?.kind !== "portfolio-report") return null;
     const identity = result.investmentIdentity;
@@ -805,7 +843,7 @@
     return {
       date, subject:String(result.subject || "Untitled report").slice(0,180),
       company:matched ? identity.company : "",entity:matched ? identity.entity : "",period,
-      hold:!matched ? "Verify holding and entity" : verifiedSource ? "" :
+      hold:!matched ? String(identity?.reason || "Verify holding and entity").slice(0,240) : verifiedSource ? "" :
         String(preview?.status !== "preview-only" && preview?.reason || "Verify report and source identity").slice(0,240)
     };
   }
@@ -830,7 +868,9 @@
     }
     const groups=new Map();
     let unmatched=0;
-    for(const row of reviewInspections(inspections)) {
+    const links=reviewInspections(inspections).flatMap(row=>row.shared?.length ?
+      row.shared.map(p=>({...row,company:p.company,entity:p.entity,period:"",hold:"Shared report — owner figures not established"})) : [row]);
+    for(const row of links) {
       const id=key(row),position=positions.get(id);
       if(!position || !row.company || !row.entity) { unmatched++; continue; }
       if(!groups.has(id)) groups.set(id,{company:position.company,entity:position.entity,
@@ -853,6 +893,7 @@
   }
 
   const api = {
+    historicalReviewGuide,
     recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,

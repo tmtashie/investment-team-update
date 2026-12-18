@@ -7886,6 +7886,13 @@ function mountReportReview(host) {
     const note = document.createElement("p");
     note.textContent = "Session snapshots across date windows. Reinspect each original before staging. Clearing this list does not change any records.";
     panel.append(note);
+    const portals=rows.filter(row=>row.guide?.portal).length;
+    const ambiguous=rows.filter(row=>row.guide?.clues.length>1).length;
+    if(portals||ambiguous) {
+      const summary=document.createElement("p");
+      summary.textContent=portals+" portal notices on hold • "+ambiguous+" with multiple possible positions. Possible matches never count toward coverage.";
+      panel.append(summary);
+    }
     const plan = typeof getBvVisibleCoverage==="function" ?
       getAiUpdateSafety().recoveryPlan([...records.values()],getBvVisibleCoverage()) : null;
     if(plan) {
@@ -7915,12 +7922,29 @@ function mountReportReview(host) {
       const item = document.createElement("article");
       item.className = "digest-preview-item";
       const title = document.createElement("strong");
-      title.textContent = [row.company,row.entity,row.period].filter(Boolean).join(" • ") || "Unresolved holding";
+      title.textContent = [row.company,row.entity,row.period].filter(Boolean).join(" • ") || (row.shared ? "Shared issuer report" : "Unresolved holding");
       const source = document.createElement("p");
       source.textContent = [row.date,row.subject].filter(Boolean).join(" • ");
       const decision = document.createElement("p");
       decision.textContent = row.hold ? "Held: "+row.hold : "Review original passages";
       item.append(title,source,decision);
+      if (row.shared) {
+        for(const position of row.shared) {
+          const owner=document.createElement("p");
+          owner.textContent="Shared issuer report: "+position.company+" • "+position.entity;
+          item.append(owner);
+        }
+      }
+      if (row.guide) {
+        const detail=document.createElement("p");
+        detail.textContent=row.guide.guidance;
+        item.append(detail);
+        for(const clue of row.guide.clues) {
+          const hint=document.createElement("p");
+          hint.textContent="Possible match only: "+clue;
+          item.append(hint);
+        }
+      }
       panel.append(item);
     }
     const clear = document.createElement("button");
@@ -7950,7 +7974,20 @@ function mountReportReview(host) {
   };
   panel.recordInspection = (token,result) => {
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== owner || !token) return;
-    const row = getAiUpdateSafety().inspectedReport(result);
+    const safety=getAiUpdateSafety();
+    let row=safety.inspectedReport(result);
+    const shared=result.investmentIdentity?.status==="shared-report" ? result.investmentIdentity.positions : null;
+    if(row && shared?.length) {
+      records.set(token,{...row,shared,hold:result.investmentIdentity.reason});
+      draw();
+      return;
+    }
+    const guide=safety.historicalReviewGuide?.(result,typeof getBvVisibleCoverage==="function"?getBvVisibleCoverage():null);
+    if (guide?.portal && !result.recoveryPreview?.previewFingerprint && !row) {
+      row={company:"",entity:"",period:"",subject:String(result.subject||"").slice(0,180),
+        date:safety.reportCalendarDate(result.receivedDateTime),hold:"Portal notice — source document required"};
+    }
+    if (row?.hold && guide) row.guide=guide;
     const key = keyFor(token,result);
     if (row) {
       if (!row.hold && attempts.has(groupOf(row))) row.hold = attemptNotice;
@@ -13070,7 +13107,9 @@ async function inspectSkippedSourceClick(event,historical=null) {
         ...(result.investmentIdentity.status==="candidate"?[
           "Candidate: "+result.investmentIdentity.company+" • "+result.investmentIdentity.entity,
           result.investmentIdentity.evidence
-        ]:["No safe unique candidate established."]),
+        ]:result.investmentIdentity.status==="shared-report" ?
+          result.investmentIdentity.positions.map(p=>"Shared issuer report: "+p.company+" • "+p.entity) :
+          ["No safe unique candidate established."]),
         result.investmentIdentity.reason]:[]),
       ...(historical ? portalEvidenceGuide(result) : []),
       "CURRENT EMAIL BODY (after quoted-history filtering)", describe(result.body || {}),
