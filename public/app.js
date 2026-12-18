@@ -7886,6 +7886,31 @@ function mountReportReview(host) {
     const note = document.createElement("p");
     note.textContent = "Session snapshots across date windows. Reinspect each original before staging. Clearing this list does not change any records.";
     panel.append(note);
+    const plan = typeof getBvVisibleCoverage==="function" ?
+      getAiUpdateSafety().recoveryPlan([...records.values()],getBvVisibleCoverage()) : null;
+    if(plan) {
+      const overview=document.createElement("section");
+      const line=(node,tag,value)=>{
+        const el=document.createElement(tag);
+        el.textContent=value;
+        node.append(el);
+        return el;
+      };
+      line(overview,"h4","Historical review by holding");
+      line(overview,"p","Quarter lists show unheld previews only, not approved reports. Gaps refer only to this session. "+plan.unmatched+" sources not linked to a unique visible private position.");
+      for(const group of plan.reviewed) {
+        const item=line(overview,"article","");
+        item.className="digest-preview-item";
+        line(item,"strong",group.company+" • "+group.entity);
+        line(item,"p",(group.date?"Latest saved report: "+group.date:"No dated report saved")+" • "+group.held+" held");
+        line(item,"p","For review: "+(group.periods.join(", ")||"None"));
+        if(group.gaps.length)line(item,"p","Between previews, check: "+group.gaps.join(", "));
+      }
+      const remaining=line(overview,"details","");
+      line(remaining,"summary",plan.outstanding.length+" missing or overdue positions without an unheld quarterly preview");
+      for(const p of plan.outstanding)line(remaining,"p",p.company+" • "+p.entity+" • "+(p.date||"No dated report"));
+      panel.append(overview);
+    }
     for (const row of rows) {
       const item = document.createElement("article");
       item.className = "digest-preview-item";
