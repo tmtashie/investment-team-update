@@ -7,14 +7,14 @@ const {applyApprovedAiUpdateProposalToInvestment}=require("../services/aiUpdateP
 const user={role:"master-editor",email:"master@example.test"};
 const now=new Date("2026-12-16T06:00:00Z");
 const candidate={graphMessageId:"g1",internetMessageId:"<g1@example.test>",sender:"approved@example.test",receivedDateTime:"2026-12-02T12:00:00Z",eligibilityStatus:"not-yet-ingested"};
-function setup({stateFailure=false,subject="Fwd: Example Theory 3Q26 Investor Letter",holdingChanges={}, senderInvestmentScopes=""}={}){
+function setup({stateFailure=false,subject="Fwd: Example Theory 3Q26 Investor Letter",holdingChanges={}, factory=createAiEmailIntakeService,senderInvestmentScopes=""}={}){
   const row={id:"investment-1",company:"Example Theory",entity:"Lee Beaman",reportUpdates:[],...holdingChanges};
   const pdf={id:"p1",name:"3Q26 Investor Letter - Example Theory.pdf",isPdf:true,contentBytes:"YQ=="};
   const msg={...candidate,id:candidate.graphMessageId,subject,body:"Forwarded report for review.",bodyContentType:"text",attachments:[pdf],pdfAttachments:[pdf],hasAttachments:true};
   let extractedText="Page 1:\nExample Theory Q3 2026 Investor Letter\nRevenue was $42 million. Customer count was 43. This is an example quarterly report.\nPage 2:\nCash burn was $100 per month. Liquidity approximately $2000.";
   let rows=[row],proposals=[],state=null,writes=0,upserts=0;
   const forbidden=()=>{throw Error("Unexpected AI, upload, direct save, task or financial action");};
-  const service=createAiEmailIntakeService({
+  const service=factory({
     graphMailService:{isConfigured:()=>true,fetchIntakeMessageById:async(id,{selectMessage})=>{
       assert.equal(id,candidate.graphMessageId);if(!selectMessage(msg))throw Object.assign(Error("Source mismatch"),{statusCode:403});return msg;
     }},
@@ -116,4 +116,53 @@ test("controlled historical PDF recovery cannot stage outside the exact sender s
   assert.equal(result.recoveryPreview?.previewFingerprint,undefined);
   await assert.rejects(restricted.stage(reviewed.recoveryPreview.previewFingerprint),{statusCode:409});
   assert.deepEqual(restricted.counts(),{writes:0,upserts:0});
+});
+
+// Inject synthetic message fingerprints in an isolated module, never through
+// application settings, request parameters or a production test switch.
+function reviewedFixture(period="Q2 2026"){
+  const subject="Healing Innovations | "+period+" Update";
+  const key=require("node:crypto").createHash("sha256").update(JSON.stringify([
+    candidate.internetMessageId,candidate.sender,new Date(candidate.receivedDateTime).toISOString(),subject
+  ])).digest("hex");
+  const filename=require.resolve("../services/aiEmailIntakeService");
+  const code=fs.readFileSync(filename,"utf8");
+  const isolated={exports:{}};
+  require("node:vm").runInThisContext("(function(module,require){"+code+
+    "\nreviewedSources.set("+JSON.stringify(key)+","+JSON.stringify(period)+");})")
+    (isolated,require("node:module").createRequire(filename));
+  const f=setup({subject,factory:isolated.exports.createAiEmailIntakeService,
+    holdingChanges:{company:"Healing Innovations",entity:"Beaman Ventures"}});
+  Object.assign(f.msg,{hasAttachments:false,attachments:[],pdfAttachments:[],
+    body:"Healing Innovations "+period+" operating update. Our units deployed and patients treated increased this quarter. See the cumulative patient comparison."});
+  return f;
+}
+test("each reviewed email requires explicit confirmation and stages once, never as PDF or financial data",async()=>{
+ for(const period of ["Q1 2026","Q2 2026"]){
+   const f=reviewedFixture(period),p=(await f.inspect()).recoveryPreview;
+   assert.equal(p.period,period);
+   await assert.rejects(f.stage(p.previewFingerprint,{confirm:false}));
+   assert.equal((await f.stage(p.previewFingerprint)).status,"pending");
+   assert.deepEqual(f.proposals[0].proposedChanges,[]);
+   assert.equal(f.proposals[0].sourceType,"Historical quarterly email");
+   await assert.rejects(f.stage(p.previewFingerprint));
+   assert.equal(f.counts().writes,1);
+ }
+});
+test("modified body, ambiguous investor, new attachments and prior quarter evidence prevent writes",async()=>{
+ for(const change of [f=>f.msg.body+=" revised",f=>f.setRows([f.row,{...f.row,id:"other"}]),
+   f=>f.msg.hasAttachments=true,f=>f.row.reportUpdates.push({title:"2Q26 update"}),
+   f=>f.proposals.push({investmentId:f.row.id,extractedData:{historicalReport:{period:"Q2 2026"}}}),
+   f=>f.row.entity="Other investor",f=>f.msg.body+=" wire instructions"]){
+   const f=reviewedFixture(),p=(await f.inspect()).recoveryPreview;
+   change(f);await assert.rejects(f.stage(p.previewFingerprint));assert.equal(f.counts().writes,0);
+ }
+});
+test("parallel vehicle correspondence and unlisted lookalike subjects cannot stage",async()=>{
+ const family=reviewedFixture("family");
+ assert.match((await family.inspect()).investmentIdentity.reason,/family commentary/);
+ for(const f of [family,setup({subject:"Healing Innovations | Q2 2026 Update"})]){
+   assert.ok(!(await f.inspect()).recoveryPreview?.previewFingerprint);
+   await assert.rejects(f.stage("a".repeat(64)));assert.equal(f.counts().writes,0);
+ }
 });
