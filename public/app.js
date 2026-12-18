@@ -7868,6 +7868,64 @@ function renderBvIntelligenceStatus() {
 }
 
 
+function mountRecoveryBatch(host) {
+  const owner = currentUser.email;
+  const box = document.createElement("section");
+  box.id = "bvRecoveryBatch";
+  host.append(box);
+  const rows = new Map();
+  let busy = false;
+  function draw() {
+    box.replaceChildren();
+    if (!rows.size) return;
+    const title = document.createElement("h4");
+    title.textContent = "Healing Innovations • read-only recovery review";
+    box.append(title);
+    const notes = getAiUpdateSafety().recoveryNotes([...rows.values()].map(r => r.metrics));
+    [...rows.values()].forEach((row,i) => {
+      const p = document.createElement("p");
+      p.textContent = row.subject+" — "+notes[i];
+      box.append(p);
+    });
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.textContent = "Clear batch";
+    clear.disabled = busy;
+    clear.onclick = () => { rows.clear(); draw(); };
+    box.append(clear);
+  }
+  const active = () => box.isConnected && isMasterEditor() && currentUser.email === owner;
+  box.inspectQuarter = async (message,button) => {
+    if (!active() || busy || manualIntakeRunning || manualIntakePolling) return;
+    const token = message.recoveryToken;
+    if (rows.has(token)) {button.textContent="Already in batch";return;}
+    if (rows.size >= 12) {button.textContent="Clear batch first (12 sources)";return;}
+    busy = true;
+    button.disabled = true;
+    draw();
+    try {
+      const result = await fetchJson("/api/bv-intelligence/historical-inspect", {
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({inspectionToken:token,source:"preview"})
+      });
+      if (!active()) return;
+      if (result.subject !== message.subject || result.receivedDateTime !== message.receivedDateTime ||
+          ["funding-action","portal-notice","inspection-hold"].includes(result.attention?.kind)) throw Error();
+      const metrics = result.body?.truncated ? null :
+        getAiUpdateSafety().recoveryQuarter(message.sender,result.subject,result.body?.text);
+      rows.set(token,{subject:result.subject,metrics});
+      button.textContent="In review batch";
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) { setSignedInState(null); return; }
+      button.textContent="Inspection unavailable — refresh preview";
+    } finally {
+      busy = false;
+      if (active()) { button.disabled = false; draw(); }
+    }
+  };
+}
+
 function resetBvHistoricalPreview() {
   document.getElementById("bvManualQuarterReview")?.remove();
   bvHistoricalPreviewGeneration++;
@@ -7893,6 +7951,7 @@ function syncBvHistoricalPreviewControls() {
     host.id="bvManualQuarterReview";host.dataset.owner=currentUser.email;
     bvHistoricalPreviewPanel.append(host);
     statementReviewPanel(host);
+    mountRecoveryBatch(host);
   }
   const today=getAiUpdateSafety().reportCalendarDate?.(new Date().toISOString());
   if (today) {
@@ -7947,6 +8006,16 @@ function renderBvHistoricalPreview(result) {
       (message.hasAttachments || /\b(?:Q[1-4]\s*[-']?\s*(?:20\d{2}|\d{2})|[1-4]Q\s*[-']?\s*(?:20\d{2}|\d{2})|20\d{2}\s*[- ]?\s*Q[1-4])\b/i.test(message.subject||""));
     if(controlledReport)append(row,"Quarterly or attached report — inspect the exact source before controlled staging.");
     const inspectionHold=message.attention?.kind==="inspection-hold";
+    if (!inspectionHold && !fundingReadOnly && !portalReadOnly && labels[message.eligibilityStatus] &&
+        /^[a-f0-9]{64}$/.test(message.recoveryToken) &&
+        /^\S+@healinginnovations\.com$/i.test(message.sender) &&
+        /^Healing Innovations \| Q[1-4] 20\d\d Update(?: \(Confidential\))?$/i.test(message.subject)) {
+      const add=document.createElement("button");
+      add.type="button";add.className="secondary-button";
+      add.textContent="Compare patient counts across windows (read only)";
+      add.onclick=()=>document.getElementById("bvRecoveryBatch")?.inspectQuarter(message,add);
+      row.append(add);
+    }
     if(inspectionHold) append(row,"Inspection only. No financial figures will be inferred from this notice.");
     if (!inspectionHold && !fundingReadOnly && !portalReadOnly && !controlledReport && typeof message.recoveryToken==="string" && /^[a-f0-9]{64}$/.test(message.recoveryToken)) {
       const button=document.createElement("button");
@@ -8898,7 +8967,7 @@ function renderAiUpdateInbox() {
               <p class="update-notes">${escapeHtml(summarizeText(
                 getAiUpdateSafety().formatAiUpdateProposalSummary
                   ? getAiUpdateSafety().formatAiUpdateProposalSummary(proposal)
-                  : proposal.summary || "No summary staged.",
+                  : getAiUpdateSafety().periodSummary(proposal) || "No summary staged.",
                 ""
               ))}</p>
               <p class="update-meta">Created ${escapeHtml(formatDisplayDate(proposal.createdAt))}</p>
@@ -9021,7 +9090,7 @@ function renderAiUpdateProposalDetail() {
 
     <section class="ai-detail-section">
       <h4>What Changed</h4>
-      <p class="update-notes ai-summary-note">${escapeHtml(proposal.summary || "No summary staged.")}</p>
+      <p class="update-notes ai-summary-note">${escapeHtml(getAiUpdateSafety().periodSummary(proposal) || "No summary staged.")}</p>
     </section>
 
     <section class="ai-detail-section">
