@@ -8,6 +8,11 @@ async function statementReview(payload,extract){
   const bytes=Buffer.from(payload.fileData,"base64");
   if(bytes.length>5242880||bytes.toString("base64")!==payload.fileData||bytes.subarray(0,5).toString()!=="%PDF-")throw Error("Invalid PDF");
   const pdf=await extract({filename:"statement.pdf",mimeType:"application/pdf",fileData:payload.fileData});
+  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
+}
+
+function statementEvidence(pdf){
+  if(!Array.isArray(pdf?.pages))throw Error("No readable evidence");
   const topics=[
     ["Owner and vehicle",/\b(?:investor|limited partner|partner name|account name|fund name|shareholder|investment summary|partnership)\b/i],
     ["Period",/\b(?:as of|period ended|quarter ended|year ended|Q[1-4]|[1-4]Q\d{2}|20\d\d)\b/i],
@@ -42,7 +47,16 @@ async function statementReview(payload,extract){
     if(!remaining)break;
   }
   if(!sections.some(s=>s.items.length))throw Error("No readable evidence");
-  return {digest:crypto.createHash("sha256").update(bytes).digest("hex"),sections,
+  return {sections,
     limited:limited||pdf.pages.length>100||pdf.pages.length<pdf.pageCount||!!pdf.diagnostics?.financialImageHeavyPages?.length};
 }
-module.exports={statementReview};
+// Only read pages already extracted for this exact inspected source.
+function historicalEvidence(pdf,message,attachment){
+  if(pdf?.error||!attachment?.id||!attachment.contentBytes||
+    message.pdfAttachments.filter(a=>(a.id||a.name)===attachment.id).length!==1)return null;
+  try{
+    const evidence=statementEvidence(pdf);
+    return {limited:evidence.limited,sections:evidence.sections.filter(s=>s.items.length)};
+  }catch{return null;}
+}
+module.exports={statementReview,statementEvidence,historicalEvidence};
