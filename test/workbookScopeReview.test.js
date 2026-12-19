@@ -86,6 +86,10 @@ test("genuine synthetic XLSX is inspected in isolated worker, with no third-part
   XLSX.utils.book_set_sheet_visibility(wb,1,1);
   const bytes=XLSX.write(wb,{type:"buffer",bookType:"xlsx",compression:true});
   const fileData=bytes.toString("base64");
+  // Direct synthetic-only preflight and parse preserve diagnostic stack locations if integration fails.
+  assert.equal(validatePackage(bytes),true);
+  assert.equal(reviewWorkbook({fileData}).status,"selection-required");
+  assert.equal(reviewWorkbook({fileData,...scope}).status,"exact-owner-cue");
   const inv=await reviewWorkbookIsolated({fileData});
   assert.equal(inv.status,"selection-required");assert.deepEqual(inv.visibleSheets,[sheet]);
   const result=await reviewWorkbookIsolated({fileData,...scope});
