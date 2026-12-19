@@ -387,12 +387,17 @@
       ready:Boolean(day&&proposalSummary&&coverageSummary&&taskSummary)};
   }
 
-  function formatBvConsolidatedBriefText(brief) {
+  function formatBvConsolidatedBriefText(brief, {automaticMonitorText=""} = {}) {
     const lines=["BV INTELLIGENCE — INTERNAL DAILY BRIEF", (brief.day || "Date unavailable") + " (Central time)",
       "Internal review only. Pending claims are unapproved; approval is a recorded decision, not independent verification.",
       "No email has been sent. Portfolio and mailbox coverage are limited to recorded sources and authorized views."];
     const intake=brief.intake||{};
-    lines.push("", "INTAKE STATUS", [intake.mode,intake.scope,intake.kind,intake.status,intake.timestamp].filter(Boolean).join(" • "));
+    // The automatic poller and manual/recovery runs have separate checkpoints.
+    // Only the authorized server snapshot supplies automatic health; never infer
+    // it from the manual run or disclose it in an ordinary editor preview.
+    if (automaticMonitorText) lines.push("", automaticMonitorText.trim());
+    lines.push("", "MANUAL INTAKE STATUS (LAST RECORDED RUN)", [intake.mode,intake.scope,intake.kind,intake.status,intake.timestamp].filter(Boolean).join(" • "));
+    if (!automaticMonitorText) lines.push("Current automatic poll health is not included in this view.");
     if(intake.recorded) lines.push("Checked "+(intake.counts.checked??"unknown")+"; processed "+(intake.counts.processed??"unknown")+"; skipped "+(intake.counts.skipped??"unknown")+"; failed "+(intake.counts.failed??"unknown")+"; proposals staged "+(intake.counts.proposalsCreated??"unknown")+".");
     if(intake.scanLimitReached) lines.push("Scan limit reached; older messages may remain.");
     if(intake.kind==="Single-source recovery") lines.push("Only one selected source was recovered, not the full inbox.");
