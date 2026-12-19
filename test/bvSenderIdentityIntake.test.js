@@ -217,6 +217,11 @@ test("historical transaction-document filename holds the entire source before pa
     ["pdfAttachments","Example_SAFE_Investor.pdf"],
     ["attachments","Subscription Agreement - Member.pdf"],
     ["unresolvedAttachments","Convertible Promissory Note.docx"],
+    ["attachments","1_Promissory_Note.docx"],
+    ["unresolvedAttachments","2_Warrant_Agreement.docx"],
+    ["skippedAttachments","3_Note_Purchase_Agreement.docx"],
+    ["attachments","Loan Agreement.pdf"],
+    ["attachments","Credit Agreement.pdf"],
     ["skippedAttachments","Distribution Notice.pdf"],
     ["attachments","Simple Agreement for Future Equity.pdf"]
   ]){
@@ -253,9 +258,32 @@ test("ordinary attachment names remain inspectable; ordinary safe wording is not
   assert.equal(f.counts.pdf,1);
   assert.equal(f.counts.ai,0);
 });
-test("attachment-bearing historical analysis requires successful exact source inspection in client",()=>{
+test("generic historical analysis requires successful exact source inspection in client",()=>{
   const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
   assert.match(app,/button\.dataset\.inspectionRequired==="true"&&button\.dataset\.inspectionAllowed!=="true"/);
-  assert.match(app,/if\(message\.hasAttachments\)\{\s*button\.dataset\.inspectionRequired="true";\s*button\.disabled=true/);
+  assert.match(app,/button\.textContent="Analyze this source for review";\s*button\.dataset\.inspectionRequired="true";\s*button\.disabled=true/);
   assert.match(app,/analysisButton\.dataset\.inspectionAllowed=result\.historicalAnalysisAllowed===true\?"true":"false"/);
+});
+
+test("document availability notices remain source review only across historical and automatic paths",async()=>{
+  const {historicalAttentionForSubject}=require("../services/aiEmailIntakeService");
+  for(const subject of ["Fw: Your Example Account Statement is Now Available","Example financial statements are available","Example Q3 investor report has been available","Capital Account Statements are now available","New tax documents available","Updated offering documents available"]){
+    assert.equal(historicalAttentionForSubject(subject)?.kind,"portal-notice",subject);
+    for(const options of [{},{legacy:true},{scoped:true}]){
+      const f=fixture({...options,warning:"",withPdf:false});
+      f.message.subject=subject;
+      const result=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+      assert.equal(result.attention.kind,"portal-notice");
+      assert.equal(result.historicalAnalysisAllowed,false);
+      await assert.rejects(f.service.recoverHistoricalSource({user,candidate:f.candidate,now}),e=>e.statusCode===409&&/Document availability notice/.test(e.message));
+      assertNoAnalysis(f);
+      const intake=await f.service.checkForNewEmails({user});
+      assert.equal(intake.skipped,1);
+      assert.equal(intake.proposalsCreated,0);
+      assertNoAnalysis(f,1);
+    }
+  }
+  for(const subject of ["Quarterly report Q3 2026","Account statement shows new balance","Financial statements are not available","Investor report discusses financial results"]){
+    assert.notEqual(historicalAttentionForSubject(subject)?.kind,"portal-notice",subject);
+  }
 });

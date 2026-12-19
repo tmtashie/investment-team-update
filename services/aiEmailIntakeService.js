@@ -243,7 +243,7 @@ function transactionDocumentAttachment(attachment){
   if(!name)return false;
   const title=name.replace(/\.[a-z0-9]{1,10}$/i,"").replace(/[_–—-]+/g," ");
   return /(?:^|[^a-zA-Z0-9])SAFE(?:$|[^a-zA-Z0-9])/.test(title)||
-    /\b(?:safe agreement|simple agreement for future equity|subscription agreement|stock purchase agreement|convertible promissory note|wire instructions|capital call notice|distribution notice)\b/i.test(title);
+    /\b(?:safe agreement|simple agreement for future equity|subscription agreement|stock purchase agreement|promissory note|warrant agreement|note purchase agreement|loan agreement|credit agreement|wire instructions|capital call notice|distribution notice)\b/i.test(title);
 }
 function historicalTransactionHold(message){
   return ["attachments","unresolvedAttachments","skippedAttachments","pdfAttachments"].some(key=>
@@ -280,7 +280,7 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:capital\s+call|capital contribution notice|drawdown notice|funding notice)\b/i.test(value)) {
     return {kind:"funding-action",priority:1,label:"Possible funding action — verify the source"};
   }
-  if (/\b(?:updated (?:offering )?documents available|(?:financial statements|capital account statements) (?:are )?available)\b/i.test(value)) {
+  if (/\b(?:updated (?:offering )?documents|(?:capital )?account statements?|financial statements?|(?:quarterly|limited partner|LP|investor) reports?|tax documents?)\s+(?:(?:is|are|has been|have been)\s+)?(?:now\s+)?available\b/i.test(value)) {
     return {kind:"portal-notice",priority:2,label:"Possible document availability notice — inspect only"};
   }
   // Transaction and tax-form subject cues are review-only, even when the
@@ -1410,7 +1410,7 @@ function createAiEmailIntakeService({
         const childResults = [];
 
         // Also cover the legacy direct body/PDF path when no deal analyzer is configured.
-        if (hasSenderIdentityWarning(message, bodyText) || spreadsheetHold(message) || historicalAttentionForSubject(message.subject)?.kind==="inspection-hold" || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
+        if (hasSenderIdentityWarning(message, bodyText) || spreadsheetHold(message) || ["inspection-hold","portal-notice","funding-action"].includes(historicalAttentionForSubject(message.subject)?.kind) || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
             message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user,
             applyForwardedReviewPolicy:true, allowEntityDisambiguation:true
@@ -1715,6 +1715,8 @@ function createAiEmailIntakeService({
     if (hasSenderIdentityWarning(message, normalizeEmailBody(message))) throw reject(senderIdentityHoldReason,409);
     if (spreadsheetHold(message)) throw reject(spreadsheetReviewReason,409);
     if (historicalTransactionHold(message)) throw reject(historicalTransactionHoldReason,409);
+    if([recoveryAttention(message)?.kind,recoveryAttention(candidate)?.kind].includes("portal-notice"))
+      throw reject("Document availability notice requires original-source review. No proposal was staged.");
     if(recoveryAttention(message)?.kind==="inspection-hold"||recoveryAttention(candidate)?.kind==="inspection-hold")
       throw reject("Inspect the underlying property or fund document separately. No proposal was staged.");
     if(historicalAttentionForSubject(message.subject)?.kind==="portfolio-report"&&

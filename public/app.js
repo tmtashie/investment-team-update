@@ -8228,11 +8228,9 @@ function renderBvHistoricalPreview(result) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
-      if(message.hasAttachments){
-        button.dataset.inspectionRequired="true";
-        button.disabled=true;
-        append(row,"Inspect this attachment-bearing source before generic historical analysis.");
-      }
+      button.dataset.inspectionRequired="true";
+      button.disabled=true;
+      append(row,"Inspect this source before generic historical analysis.");
       button.addEventListener("click",()=>{
         if (!row.isConnected || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || bvHistoricalPreviewPending || button.disabled) return;
         if (!window.confirm("Analyze only this selected email and supported attachments? Any investment proposals will be pending your review. No portfolio records will be updated and no email sent.")) return;
@@ -13207,10 +13205,11 @@ function portalEvidenceGuide(result){
   if(result.attention?.kind==="funding-action")return [];
   const text=[result.subject,result.body?.text,result.originalBody?.text]
     .map(x=>typeof x==="string"?x.slice(0,12000):"").join(" ");
-  if(!/\b(?:portal|intralinks|viewpoint|documents? available)\b/i.test(text))return [];
+  if(result.attention?.kind!=="portal-notice"&&!/\b(?:portal|intralinks|viewpoint|documents? available)\b/i.test(text))return [];
   const documents=[
     ["Fund financial statements",/\bfinancial statements?\b/i],
     ["Partner capital statement",/\bcapital (?:account )?statements?\b/i],
+    ["Investor account statement",/(?<!capital )\baccount statements?\b/i],
     ["Limited partner report",/\b(?:limited partner|LP) reports?\b/i],
     ["Quarterly report",/\bquarterly reports?\b/i]
   ].filter(([,pattern])=>pattern.test(text)).map(([name])=>name);
