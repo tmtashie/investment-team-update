@@ -8764,8 +8764,9 @@ function recoveryLane(row){
 }
 
 function executiveReview(parent,coverage,companies){
-  const gaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage))
-    .sort((a,b)=>(a.date||"").localeCompare(b.date||""));
+  const review=getAiUpdateSafety().buildBvReportingReviewQueue(coverage);
+  const gaps=review?.lanes[0].rows.filter(r=>["missing","older"].includes(r.coverage))
+    .sort((a,b)=>(a.date||"").localeCompare(b.date||""))||[];
   const moves=[],operating=[],historyRows=[],holds=[],declines=[];
   let compared=0;
   for(const {latest:r,updates} of companies){
@@ -8785,11 +8786,12 @@ function executiveReview(parent,coverage,companies){
     if(move && Math.abs(move.pct)>=10)moves.push({...move,label:r.company+" · "+r.entity});
   }
   const intro=document.createElement("p");
-  intro.textContent=gaps.length+" private positions need a reporting review. "+(compared?
+  intro.textContent=gaps.length+" ordinary private-report gaps; "+(review?.classificationCount??0)+" positions need separate classification or statement review (saved classifications unchanged). "+(compared?
     moves.length+" official valuations moved at least 10% across "+compared+" comparable positions. Changes may include cash flows and are not returns.":
     "Valuation changes unavailable. No eligible position has two comparable dated USD marks.");
   parent.append(intro);
   reviewList(parent,"Private reports to review",gaps.map(r=>r.company+" · "+r.entity+" · "+(r.date?"Last report "+r.date:"No dated report")));
+  for(const lane of (review?.lanes||[]).slice(1)) reviewList(parent,lane.label,lane.rows.map(r=>r.company+" · "+r.entity+" · Verify appropriate statement or security; no classification change."));
   reviewList(parent,"Valuation changes to verify",moves.sort((a,b)=>Math.abs(b.pct)-Math.abs(a.pct)).map(m=>m.label+" · "+(m.pct>0?"+":"")+m.pct.toFixed(1)+"% · "+m.start+" to "+m.end));
   const headline=document.createElement("p");
   headline.textContent="Mr. Beaman · "+coverage.day+" · "+operating.length+" operating comparisons from approved quarterly USD reports. "+(gaps.length?"Prioritize missing and overdue reports before drawing portfolio-wide conclusions.":"")+" Approval does not establish cash paid.";
@@ -8807,7 +8809,8 @@ function entityOverview(privateRows,publicRows) {
     const pub=publicRows.filter(row=>row.entity===entity);
     return {entity,privateCount:priv.length,publicCount:pub.length,
       approved:[...priv,...pub].filter(row=>row.status==="Approved").length,
-      review:priv.filter(row=>row.coverage==="older"||row.coverage==="missing").length,
+      review:priv.filter(row=>getAiUpdateSafety().bvReportingReviewLane(row)==="private-report-review"&&(row.coverage==="older"||row.coverage==="missing")).length,
+      separateReview:priv.filter(row=>getAiUpdateSafety().bvReportingReviewLane(row)!=="private-report-review").length,
       overlap:pub.filter(row=>row.similarPrivateRecord).length};
   });
 }
@@ -8875,8 +8878,8 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   }
   const labels = {missing:"No dated report recorded",older:"Older than 90 days",recent:"Within 90 days"};
   bvCoverageContent.innerHTML = `
-    <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
-    <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline.</p>
+    <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible saved private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
+    <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline. Separate review lanes above are not changes to the saved classifications.</p>
     ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review approved sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
     ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
@@ -8895,10 +8898,10 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       const name=document.createElement("strong");
       name.textContent=group.entity;
       const counts=document.createElement("p");
-      counts.textContent=group.privateCount+" private positions · "+group.publicCount+" public positions";
+      counts.textContent=group.privateCount+" saved private positions · "+group.publicCount+" public positions";
       const review=document.createElement("p");
       review.className="update-meta";
-      review.textContent=group.review+" private reports missing or over 90 days old · "+group.approved+" funding approved · "+group.overlap+" possible public/private overlaps";
+      review.textContent=group.review+" ordinary private-report gaps · "+group.separateReview+" separate classification/statement review · "+group.approved+" funding approved · "+group.overlap+" possible public/private overlaps";
       card.append(name,counts,review);
       summary.append(card);
     }
@@ -9057,6 +9060,9 @@ function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
     return;
   }
   const labels = {overdue:"Overdue",today:"Due today",upcoming:"Upcoming",undated:"No valid due date"};
+  const privateGap=row=>getAiUpdateSafety().bvReportingReviewLane(row)==="private-report-review";
+  const ordinaryGaps=queue.gaps.filter(privateGap);
+  const separateGaps=queue.gaps.filter(row=>!privateGap(row));
   const edit = canEditWorkspace();
   bvFollowUpContent.innerHTML = `
     <p class="update-meta">${escapeHtml(queue.day)} (Central time) • ${queue.actions.length} open portfolio tasks • ${queue.overdue} overdue • ${queue.today} due today • ${queue.blocked} blocked</p>
@@ -9065,13 +9071,17 @@ function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
       <p class="highlight-value">${escapeHtml(task.title)}</p><p class="update-meta">${escapeHtml(task.company)} • ${escapeHtml(task.entity)} • ${escapeHtml(labels[task.timing])}${task.dueDate ? " • " + escapeHtml(task.dueDate) : ""} • ${escapeHtml(task.status)} • ${escapeHtml(task.priority || "Priority not set")} • ${escapeHtml(task.assignee || "Unassigned")}</p>
       ${edit ? `<button type="button" class="secondary-button" data-bv-edit-task="${escapeHtml(task.id)}">Open task</button>` : ""}
     </article>`).join("") + '</div>' : '<p class="update-meta">No linked open tasks recorded.</p>'}
-    <details><summary>Reporting gaps (${queue.gaps.length})</summary>
-      <p class="update-meta">${queue.untrackedGaps} gaps have no open linked task with an explicitly report-related title. This is a review suggestion, not proof that follow-up is required or a contractual due date.</p>
-      ${queue.gaps.length ? '<div class="digest-preview-list">' + queue.gaps.map(row=>`<article class="digest-preview-item">
+    <details><summary>Ordinary private-report gaps (${ordinaryGaps.length})</summary>
+      <p class="update-meta">${ordinaryGaps.filter(row=>!row.hasReportTask).length} gaps have no open linked task with an explicitly report-related title. This is a review suggestion, not proof that follow-up is required or a contractual due date.</p>
+      ${ordinaryGaps.length ? '<div class="digest-preview-list">' + ordinaryGaps.map(row=>`<article class="digest-preview-item">
         <p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p>
         <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : "Review suggested"}</p>
         ${edit && !row.hasReportTask ? `<button type="button" class="secondary-button" data-bv-gap-company="${escapeHtml(row.company)}" data-bv-gap-entity="${escapeHtml(row.entity)}">Draft follow-up task</button>` : ""}
       </article>`).join("") + '</div>' : '<p class="update-meta">No gaps in this scope.</p>'}
+    </details>
+    <details><summary>Separate classification or statement gaps (${separateGaps.length})</summary>
+      <p class="update-meta">Verify the appropriate holding and statement type before pursuing an ordinary private report. Existing tasks remain visible above; no draft is suggested for these classification hints.</p>
+      ${separateGaps.map(row=>`<p class="update-meta">${escapeHtml(row.company)} • ${escapeHtml(row.entity)} • ${escapeHtml(recoveryLane(row))}</p>`).join("")}
     </details>`;
 }
 
@@ -9112,7 +9122,7 @@ addListener(bvFollowUpContent,"click",event=>{
     }
     beginEditTask(action.id);
   } else if (gapButton) {
-    const gap = queue.gaps.find(row=>row.company === gapButton.dataset.bvGapCompany && row.entity === gapButton.dataset.bvGapEntity && !row.hasReportTask);
+    const gap = queue.gaps.find(row=>row.company === gapButton.dataset.bvGapCompany && row.entity === gapButton.dataset.bvGapEntity && !row.hasReportTask && getAiUpdateSafety().bvReportingReviewLane(row)==="private-report-review");
     if (!gap) return;
     openBvTaskDraft({title:"Review report coverage — " + gap.company,company:gap.company,entity:gap.entity,
       description:(gap.coverage === "missing" ? "No dated report is recorded in the app." : "Latest recorded report: " + gap.date + ".") +

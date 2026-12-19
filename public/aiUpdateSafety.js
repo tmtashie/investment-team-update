@@ -293,6 +293,30 @@
     return "private-report-review";
   }
 
+  // Partition the existing saved-record denominator, not the holdings.
+  // Review lanes are conservative name cues, never asset classification or
+  // an instruction to contact a sender. Every authorized row remains visible.
+  function buildBvReportingReviewQueue(coverage) {
+    if (!Array.isArray(coverage?.rows)) return null;
+    const labels = [
+      ["private-report-review","Private company or fund report review"],
+      ["public-security-review","Public security and custodian review"],
+      ["loan-statement-review","Loan and note statement review"],
+      ["parcel-statement-review","Parcel statement review"],
+      ["custody-statement-review","Custody and asset classification review"]
+    ];
+    const lanes=labels.map(([id,label])=>{
+      const rows=coverage.rows.filter(row=>bvReportingReviewLane(row)===id);
+      return {id,label,count:rows.length,rows,
+        recent:rows.filter(row=>row.coverage==="recent").length,
+        older:rows.filter(row=>row.coverage==="older").length,
+        missing:rows.filter(row=>row.coverage==="missing").length};
+    });
+    return {count:coverage.rows.length,privateCount:lanes[0].count,
+      privateGaps:lanes[0].older+lanes[0].missing,
+      classificationCount:coverage.rows.length-lanes[0].count,lanes};
+  }
+
   // A saved asset type, not a ticker or name match, determines public routing.
   // Records of both types are only flagged; a private instrument can coexist
   // with public shares in the same issuer and must not be migrated implicitly.
@@ -376,8 +400,10 @@
       reportingWindow:activity ? {startDay:activity.startDay,newPending:group(activity.newPending,6),
         otherPending:group(activity.otherPending,4),approved:group(activity.approved,6),dismissed:activity.dismissedCount} : null
     } : null;
+    const reportingQueue=coverage?.day===day ? buildBvReportingReviewQueue(coverage) : null;
     const coverageSummary = coverage?.day === day && Array.isArray(coverage.rows) ? {
       count:coverage.rows.length,recent:coverage.recent,older:coverage.older,missing:coverage.missing,
+      reportingReview:reportingQueue?{privateCount:reportingQueue.privateCount,privateGaps:reportingQueue.privateGaps,classificationCount:reportingQueue.classificationCount,lanes:reportingQueue.lanes.map(({id,label,count,recent,older,missing})=>({id,label,count,recent,older,missing}))}:null,
       byEntity:["Beaman Ventures","Lee Beaman"].map(entity=>{
         const rows=coverage.rows.filter(row=>row.entity===entity);
         return {entity,count:rows.length,recent:rows.filter(row=>row.coverage==="recent").length,
@@ -387,13 +413,19 @@
     let taskSummary=null;
     if (coverageSummary && followUp?.day===day && Array.isArray(followUp.actions) && Array.isArray(followUp.gaps)) {
       const attention=followUp.actions.filter(task=>["overdue","today"].includes(task.timing)||task.status==="Blocked");
+      const privateGaps=followUp.gaps.filter(row=>bvReportingReviewLane(row)==="private-report-review");
+      const classificationGaps=followUp.gaps.length-privateGaps.length;
       const gaps=followUp.gaps.filter(row=>!row.hasReportTask);
+      const ordinaryUntracked=privateGaps.filter(row=>!row.hasReportTask);
+      const summarizeGap=row=>({company:clean(row.company),entity:clean(row.entity),date:row.date,coverage:row.coverage,status:row.status});
       taskSummary={open:followUp.actions.length,overdue:followUp.overdue,today:followUp.today,blocked:followUp.blocked,
         attentionCount:attention.length,attention:attention.slice(0,10).map(task=>({
           company:clean(task.company),entity:clean(task.entity),title:clean(task.title),status:clean(task.status),
           timing:task.timing,dueDate:task.dueDate,assignee:clean(task.assignee)||"Unassigned",priority:clean(task.priority)
         })),attentionOmitted:Math.max(0,attention.length-10),gapCount:followUp.gaps.length,
-        untrackedGaps:gaps.length,gapExamples:gaps.slice(0,5).map(row=>({company:clean(row.company),entity:clean(row.entity),date:row.date,coverage:row.coverage,status:row.status}))};
+        privateGapCount:privateGaps.length,classificationGapCount:classificationGaps,
+        untrackedGaps:gaps.length,gapExamples:gaps.slice(0,5).map(summarizeGap),
+        privateUntrackedGaps:ordinaryUntracked.length,privateGapExamples:ordinaryUntracked.slice(0,5).map(summarizeGap)};
     }
     const intake=buildBvIntelligenceStatus(intakeConfig,intakeRun);
     return {day,proposalSummary,coverageSummary,taskSummary,intake,
@@ -443,13 +475,22 @@
     else {
       lines.push(c.count+" positions: "+c.recent+" within 90 days, "+c.older+" older, "+c.missing+" missing dated reports.");
       for(const row of c.byEntity) lines.push("- "+row.entity+": "+row.count+" positions; "+row.recent+" recent; "+row.older+" older; "+row.missing+" missing.");
+      if(c.reportingReview) {
+        const r=c.reportingReview;
+        lines.push("Review routing (saved classifications unchanged): "+r.privateCount+" private-report review; "+r.classificationCount+" separate classification or statement review.");
+        for(const lane of r.lanes.filter(l=>l.count)) lines.push("- "+lane.label+": "+lane.count+" positions"+(lane.id==="private-report-review"?"; "+(lane.older+lane.missing)+" recorded report gaps":"; verify the appropriate statement or security, regardless of report age")+".");
+      }
       lines.push("Approved status does not confirm funding. Missing dates are not evidence of no activity; 90 days is a review aid.");
     }
     if(tasks) {
       lines.push("", "REPORTING GAP REVIEW");
-      lines.push(tasks.gapCount+" recorded gaps; "+tasks.untrackedGaps+" without an open linked task with an explicitly report-related title.");
-      for(const row of tasks.gapExamples) lines.push("- "+row.company+" / "+row.entity+": "+(row.date?"Last recorded "+row.date:"No dated report recorded")+(row.status==="Approved"?" (funding not inferred)":""));
-      if(tasks.untrackedGaps>tasks.gapExamples.length) lines.push("See all gaps in the portfolio follow-up panel.");
+      if(Number.isInteger(tasks.privateGapCount)) {
+        lines.push(tasks.gapCount+" recorded gaps in the saved private-position scope; "+tasks.privateGapCount+" ordinary private-report gaps, "+tasks.classificationGapCount+" separate statement or classification gaps.");
+        lines.push(tasks.privateUntrackedGaps+" ordinary private-report gaps without an open linked task with an explicitly report-related title.");
+      } else lines.push(tasks.gapCount+" recorded gaps; "+tasks.untrackedGaps+" without an open linked task with an explicitly report-related title.");
+      const examples=tasks.privateGapExamples??tasks.gapExamples;
+      for(const row of examples) lines.push("- "+row.company+" / "+row.entity+": "+(row.date?"Last recorded "+row.date:"No dated report recorded")+(row.status==="Approved"?" (funding not inferred)":""));
+      if((tasks.privateUntrackedGaps??tasks.untrackedGaps)>examples.length) lines.push("See all gaps in the portfolio follow-up panel.");
       lines.push("Examples are sorted by recorded report age, not investment urgency; verify before outreach.");
     }
     return lines.join("\n");
@@ -980,6 +1021,7 @@
     buildBvPortfolioCoverage,
     buildBvPublicStockReporting,
     bvReportingReviewLane,
+    buildBvReportingReviewQueue,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
     formatBvConsolidatedBriefText,
