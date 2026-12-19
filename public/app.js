@@ -13364,6 +13364,14 @@ async function inspectSkippedSourceClick(event,historical=null) {
           note.textContent="Unverified PDF excerpts. Check owner, vehicle, units, period and totals in the original. No numbers are applied."+
             (item.evidence.limited?" Some text was omitted or unreadable.":"");
           group.append(note);
+          if(item.evidence.scope?.pages?.length){
+            const cues=document.createElement("p");
+            cues.textContent="Document heading cues (not verified ownership): "+
+              (item.evidence.scope.types?.length?item.evidence.scope.types.join("; "):"Type not established")+
+              " · Owner-name cues: "+(item.evidence.scope.owners?.length?item.evidence.scope.owners.join("; "):"None found")+
+              " · Page(s): "+item.evidence.scope.pages.join(", ")+". Confirm legal owner, exact vehicle and valuation date on the original; cues may be incomplete.";
+            group.append(cues);
+          }
           for(const point of item.evidence.operating||[]){
             const excerpt=document.createElement("blockquote");
             excerpt.textContent="Page "+point.page+" · "+point.quote;

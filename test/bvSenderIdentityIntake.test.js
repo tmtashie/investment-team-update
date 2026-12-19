@@ -5,7 +5,7 @@ const { createAiEmailIntakeService } = require("../services/aiEmailIntakeService
 const user = { role: "master-editor", email: "reviewer@example.test" };
 const now = new Date("2026-12-18T12:00:00Z");
 const hold = /potential sender-impersonation warning/i;
-function fixture({ legacy = false, scoped = false, prior = null, proposals = [], warning = "Potential Impersonation", withPdf = true } = {}) {
+function fixture({ legacy = false, scoped = false, prior = null, proposals = [], warning = "Potential Impersonation", withPdf = true, pdfExtract = null } = {}) {
   const message = {
     id: "message-1", internetMessageId: "<message-1@example.test>", sender: "reports@example.test",
     subject: "Example Company operating update", receivedDateTime: "2026-12-17T12:00:00Z",
@@ -43,7 +43,7 @@ function fixture({ legacy = false, scoped = false, prior = null, proposals = [],
     readReportProposals: () => proposals,
     ...(legacy ? {} : { analyzePotentialNewDeals: async () => { counts.ai++; throw Error("Analyzer sentinel"); } }),
     analyzeInvestmentUpdate: async () => { counts.ai++; throw Error("Analyzer sentinel"); },
-    extractPdfTextFromUpload: async () => { counts.pdf++; throw Error("PDF sentinel"); },
+    extractPdfTextFromUpload: async () => { counts.pdf++; if(pdfExtract)return pdfExtract; throw Error("PDF sentinel"); },
     saveUpload: () => { counts.uploads++; throw Error("Unexpected upload"); },
     saveAiUpdateProposal: () => { counts.proposals++; throw Error("Unexpected write"); },
     reconcilePendingSourceOpportunities: () => { counts.reconciliations++; throw Error("Unexpected reconciliation"); }
@@ -286,4 +286,52 @@ test("document availability notices remain source review only across historical 
   for(const subject of ["Quarterly report Q3 2026","Account statement shows new balance","Financial statements are not available","Investor report discusses financial results"]){
     assert.notEqual(historicalAttentionForSubject(subject)?.kind,"portal-notice",subject);
   }
+});
+
+const valuationHold=/Valuation or appraisal document requires separate original-source review/;
+test("valuation correspondence is reviewed as original document evidence, never generic analysis",async()=>{
+  const {historicalAttentionForSubject}=require("../services/aiEmailIntakeService");
+  for(const subject of ["Example Property Valuation","Example LP valuation summary","Example appraisal report","Example valuation as of 2026"]){
+    assert.equal(historicalAttentionForSubject(subject)?.kind,"inspection-hold",subject);
+  }
+  assert.equal(historicalAttentionForSubject("Example Quarterly Report Q3 2026").kind,"portfolio-report");
+  assert.notEqual(historicalAttentionForSubject("Operating update discusses valuation and sales")?.kind,"inspection-hold");
+  const combinedText="Investment summary file\nInvestor(s): Lee A. Beaman\nExample Property LP\nValuation as of November 2026";
+  const pdfExtract={combinedText,pages:[{pageNumber:1,text:combinedText}],pageCount:1};
+  for(const byTitle of [true,false]){
+    for(const options of [{},{legacy:true},{scoped:true}]){
+      const f=fixture({...options,warning:"",pdfExtract});
+      f.message.subject=byTitle?"Example Property Valuation":"Example Company Update";
+      f.message.pdfAttachments[0].name=byTitle?"statement.pdf":"Example_Valuation_11_2026.pdf";
+      const inspected=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+      assert.equal(inspected.attention.kind,"inspection-hold");
+      assert.equal(inspected.historicalAnalysisAllowed,false);
+      assert.equal(inspected.recoveryPreview.status,"blocked");
+      assert.match(inspected.recoveryPreview.reason,valuationHold);
+      assert.equal(inspected.attachments[0].status,"Extracted");
+      assert.deepEqual(inspected.attachments[0].evidence.scope,{types:["Investment summary or valuation"],owners:["Lee Beaman"],pages:[1]});
+      await assert.rejects(f.service.recoverHistoricalSource({user,candidate:f.candidate,now}),e=>e.statusCode===409&&valuationHold.test(e.message));
+      await assert.rejects(f.service.stageHistoricalReportPreview({user,candidate:f.candidate,confirm:true,previewFingerprint:"a".repeat(64),now}),e=>e.statusCode===409&&valuationHold.test(e.message));
+      assert.deepEqual(f.counts,{ai:0,pdf:1,uploads:0,proposals:0,reconciliations:0,checkpoints:0});
+      const intake=await f.service.checkForNewEmails({user});
+      assert.equal(intake.skipped,1);assert.equal(intake.proposalsCreated,0);assert.match(f.entry().dispositionReason,valuationHold);
+      assert.deepEqual(f.counts,{ai:0,pdf:1,uploads:0,proposals:0,reconciliations:0,checkpoints:1});
+    }
+  }
+});
+test("valuation attachments in any provider metadata bucket hold reanalysis, preserving pending proposals",async()=>{
+  for(const key of ["attachments","unresolvedAttachments","skippedAttachments","pdfAttachments"]){
+    const proposals=[{id:"p",status:"pending",version:"unchanged"}];
+    const f=fixture({warning:"",proposals});
+    f.message[key]=[{id:"p",name:"Example_Valuation_11_2026.pdf",contentBytes:"YQ=="}];
+    await assert.rejects(f.service.reanalyzeMessage({user,graphMessageId:f.message.id}),e=>e.statusCode===409&&valuationHold.test(e.message));
+    assert.deepEqual(proposals,[{id:"p",status:"pending",version:"unchanged"}]);
+    assertNoAnalysis(f);
+  }
+});
+test("document heading cues preserve plural owner labels without asserting unique ownership",()=>{
+  const {statementScope}=require("../services/statementReview");
+  assert.deepEqual(statementScope({pages:[{pageNumber:1,text:"Investment summary file\nINVESTOR(S): Lee A. Beaman"},{pageNumber:2,text:"Investor name: Beaman Ventures LP"}]}),
+    {types:["Investment summary or valuation"],owners:["Lee Beaman","Beaman Ventures"],pages:[1,2]});
+  assert.deepEqual(statementScope({pages:[{pageNumber:1,text:"Mention of Lee A. Beaman and Beaman Ventures in correspondence"}]}),{types:[],owners:[],pages:[]});
 });
