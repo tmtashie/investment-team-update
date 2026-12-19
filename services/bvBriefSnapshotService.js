@@ -25,7 +25,7 @@ function formatAutomaticMonitorBrief(health, now = new Date()) {
   const lines = ["", "AUTOMATIC MAILBOX MONITOR"];
   const date = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && Date.parse(value) <= now.getTime() ? new Date(value).toISOString() : "";
   if (!health) return lines.concat("Monitoring status unavailable; no current coverage can be inferred.").join("\n");
-  if (!health.enabled) return lines.concat("Automatic monitoring disabled; manual intake status is shown above.").join("\n");
+  if (!health.enabled) return lines.concat("Automatic monitoring disabled; manual intake history is shown separately below.").join("\n");
   if (!health.configured) return lines.concat("Automatic monitoring needs configuration; no current coverage can be inferred.").join("\n");
   const checkpoint = date(health.checkpointAt);
   const fresh = checkpoint && now.getTime() - Date.parse(checkpoint) <= 45 * 60000;
@@ -196,7 +196,7 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
     if (user.role === "master-editor" && typeof getMonitorHealth === "function") {
       let health;
       try { health = getMonitorHealth(); } catch { health = null; }
-      monitorText = "\n" + formatAutomaticMonitorBrief(health,generated);
+      monitorText = formatAutomaticMonitorBrief(health,generated);
     }
     let attentionText = "";
     if (user.role === "master-editor" && typeof getHistoricalAttention === "function") {
@@ -204,7 +204,7 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
       try { attention = getHistoricalAttention(user,generated); } catch { attention = null; }
       attentionText = "\n" + formatPreservedSourceBrief(attention);
     }
-    return { generatedAt:generated.toISOString(), source:"saved-records", brief, text:formatBvConsolidatedBriefText(brief) + monitorText + attentionText +
+    return { generatedAt:generated.toISOString(), source:"saved-records", brief, text:formatBvConsolidatedBriefText(brief,{automaticMonitorText:monitorText}) + attentionText +
       "\n\nSaved-record snapshot. Includes existing saved tasks only; no reminder synchronization, email check, or delivery was triggered." };
   };
 }
