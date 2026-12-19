@@ -8955,9 +8955,22 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
         reviewList(output,label,data.rows.filter(r=>(!r.reportingReviewLane||r.reportingReviewLane==="private-report-review") && r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
       }
+      // Re-read the current scoped snapshots after the route request returns.
+      // The helper rejects stale, partial or contradictory snapshots.
+      const visible=getBvVisibleCoverage(), safety=getAiUpdateSafety();
+      const worklist=typeof safety.buildBvRecoveryWorklist==="function" ?
+        safety.buildBvRecoveryWorklist(visible,getBvPendingEvidenceReview(visible),getBvFollowUpQueue(visible),data) : null;
+      if(worklist){
+        appendText(output,"Consolidated reporting recovery worklist — "+worklist.ordinaryGapCount+" ordinary gaps","highlight-value");
+        appendText(output,"Each ordinary gap appears once. Pending evidence takes priority; a configured route or open task is not a received report. "+worklist.separateReviewCount+" separate classification/statement positions are not included. No task, email, proposal or sender setting is changed.");
+        for(const group of worklist.groups){
+          if(!group.count)appendText(output,group.label+" (0)");
+          reviewList(output,group.label,group.rows.map(r=>r.company+" · "+r.entity+" · "+(r.lastReportDate?"Last recorded "+r.lastReportDate:"No dated report")+" · "+routeLabels[r.route]+(r.pendingCount?" · "+r.pendingCount+" linked pending update(s)":"")+" · "+(r.hasReportTask?"Report-related task already open":"No explicitly report-related open task")));
+        }
+      }else appendText(output,"Consolidated recovery worklist unavailable: reload the current portfolio, proposals and tasks before comparing sender routes.");
       const lanes=new Map();
       for(const row of data.rows){
-        if(row.routingStatus==="configured-route"&&!["missing","older"].includes(row.reportCoverage))continue;
+        if(!row.reportingReviewLane||row.reportingReviewLane==="private-report-review")continue;
         const lane=recoveryLane(row);
         if(!lanes.has(lane))lanes.set(lane,[]);
         lanes.get(lane).push(row.company+" · "+row.entity+" · "+(row.lastReportDate||"No dated report"));

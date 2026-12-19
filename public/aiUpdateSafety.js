@@ -375,6 +375,69 @@
       withoutLinkedCount:gaps.length-review.length,pendingCount:review.reduce((sum,row)=>sum+row.pendingCount,0),rows:review};
   }
 
+  // A read-only recovery worklist joins independently scoped snapshots. Any
+  // mismatch is unavailable, not a zero-count claim or inferred route.
+  // Do not let a task or configured sender imply that a report was received.
+  function buildBvRecoveryWorklist(coverage,evidence,followUp,audit) {
+    if (!reportCalendarDate(coverage?.day)||!Array.isArray(coverage?.rows)||
+        !Array.isArray(evidence?.rows)||!Array.isArray(followUp?.gaps)||
+        !Array.isArray(audit?.rows)||followUp.day!==coverage.day||audit.day!==coverage.day||
+        audit.source!=="latest-saved-contact"||audit.total!==coverage.rows.length) return null;
+    const owners=new Set(["Beaman Ventures","Lee Beaman"]);
+    const key=row=>typeof row?.company==="string"&&row.company.trim()&&owners.has(row.entity)
+      ? JSON.stringify([row.entity,row.company]) : "";
+    function index(rows) {
+      const map=new Map();
+      for(const row of rows){
+        const k=key(row);
+        if(!k||map.has(k))return null;
+        map.set(k,row);
+      }
+      return map;
+    }
+    const positions=index(coverage.rows),routes=index(audit.rows),pending=index(evidence.rows),tasks=index(followUp.gaps);
+    if(!positions||!routes||!pending||!tasks||routes.size!==positions.size)return null;
+    const allGaps=coverage.rows.filter(r=>["missing","older"].includes(r.coverage));
+    if(tasks.size!==allGaps.length)return null;
+    const gaps=allGaps.filter(r=>bvReportingReviewLane(r)==="private-report-review");
+    if(evidence.ordinaryGapCount!==gaps.length||evidence.linkedGapCount!==pending.size||
+       evidence.withoutLinkedCount!==gaps.length-pending.size||evidence.pendingCount!==evidence.rows.reduce((sum,r)=>sum+r.pendingCount,0))return null;
+    const allowedRoutes=new Set(["configured-route","shared-advisor-only","no-known-route"]);
+    for(const row of coverage.rows){
+      const route=routes.get(key(row));
+      if(!route||route.reportCoverage!==row.coverage||route.lastReportDate!==row.date||
+         route.positionStatus!==row.status||route.reportingReviewLane!==bvReportingReviewLane(row)||
+         !allowedRoutes.has(route.routingStatus))return null;
+    }
+    for(const row of allGaps){
+      const task=tasks.get(key(row));
+      if(!task||task.coverage!==row.coverage||task.date!==row.date||task.status!==row.status||
+         typeof task.hasReportTask!=="boolean")return null;
+    }
+    const ordinary=index(gaps);
+    for(const row of evidence.rows){
+      const gap=ordinary.get(key(row));
+      if(!gap||gap.coverage!==row.coverage||!Number.isSafeInteger(row.pendingCount)||row.pendingCount<1)return null;
+    }
+    const definitions=[
+      ["pending","Review existing pending evidence"],
+      ["configured","Inspect prior correspondence on configured routes"],
+      ["shared","Verify holding identity in shared-advisor correspondence"],
+      ["contact","Find or verify a direct reporting contact"]
+    ];
+    const groups=definitions.map(([id,label])=>({id,label,rows:[]}));
+    for(const row of gaps){
+      const k=key(row),route=routes.get(k),p=pending.get(k),task=tasks.get(k);
+      const id=p?"pending":route.routingStatus==="configured-route"?"configured":route.routingStatus==="shared-advisor-only"?"shared":"contact";
+      groups.find(g=>g.id===id).rows.push({company:row.company,entity:row.entity,
+        coverage:row.coverage,lastReportDate:row.date,route:route.routingStatus,
+        pendingCount:p?.pendingCount||0,hasReportTask:task.hasReportTask});
+    }
+    return {day:coverage.day,ordinaryGapCount:gaps.length,separateReviewCount:coverage.rows.length-
+      coverage.rows.filter(r=>bvReportingReviewLane(r)==="private-report-review").length,
+      groups:groups.map(g=>({...g,count:g.rows.length}))};
+  }
+
   // A saved asset type, not a ticker or name match, determines public routing.
   // Records of both types are only flagged; a private instrument can coexist
   // with public shares in the same issuer and must not be migrated implicitly.
@@ -1090,6 +1153,7 @@
     bvReportingReviewLane,
     buildBvReportingReviewQueue,
     buildBvPendingEvidenceReview,
+    buildBvRecoveryWorklist,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
     formatBvConsolidatedBriefText,
