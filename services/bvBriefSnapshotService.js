@@ -190,7 +190,7 @@ function createBvBriefSnapshot({ files, readFile, normalizeInvestment, normalize
     const coverage = buildBvPortfolioCoverage(records,generated);
     const followUp = buildBvFollowUpQueue(coverage,filterTasks(tasks,user,investments).map(task=>({...task,entity:normalizeEntity(task.entity)})),generated);
     const authorizedProposals = filterProposals(proposals,user,investments).map(proposal=>serializeProposal(proposal,investments));
-    const brief = buildBvConsolidatedBrief({proposals:authorizedProposals,coverage,followUp,intakeConfig:intakeConfig(),
+    const brief = buildBvConsolidatedBrief({proposals:authorizedProposals,coverage,records,followUp,intakeConfig:intakeConfig(),
       intakeRun:getManualRun(user)},generated);
     if (!brief.ready) throw new Error("Briefing is incomplete.");
     let monitorText = "";

@@ -317,6 +317,64 @@
       classificationCount:coverage.rows.length-lanes[0].count,lanes};
   }
 
+  // A pending item is only a review lead, not a dated report or coverage.
+  // Match the current exact saved holding ID AND company/entity; do not
+  // associate a similarly named holding, former record, or new opportunity.
+  // Keep all record and source identifiers out of the returned view model.
+  function buildBvPendingEvidenceReview(coverage,records,proposals) {
+    if (!Array.isArray(coverage?.rows)||!Array.isArray(records)||!Array.isArray(proposals)||!reportCalendarDate(coverage.day)) return null;
+    const owners=new Set(["Beaman Ventures","Lee Beaman"]);
+    const statuses=new Set(["Approved","Funded","Active","Partially Realized"]);
+    const privateTypes=new Set(["Private Investment","Private Stock","Fund"]);
+    const norm=value=>typeof value==="string"?value.trim().toLowerCase():"";
+    const same=(a,b)=>Boolean(norm(a?.company))&&norm(a.company)===norm(b?.company)&&a.entity===b.entity;
+    const identities=new Map(),idCounts=new Map();
+    for(const record of records) {
+      const latest=record?.latest;
+      if(typeof latest?.id==="string"&&latest.id)idCounts.set(latest.id,(idCounts.get(latest.id)||0)+1);
+      if(!latest||typeof latest.id!=="string"||!latest.id||!owners.has(latest.entity)||!norm(latest.company)||latest.isWatchlistOnly||
+         !statuses.has(latest.status)||!privateTypes.has(latest.assetType))continue;
+      const holdingKey=JSON.stringify([latest.entity,norm(latest.company)]);
+      if(!identities.has(holdingKey))identities.set(holdingKey,[]);
+      identities.get(holdingKey).push(latest);
+    }
+    const pendingById=new Map(),proposalIdCounts=new Map();
+    for(const p of proposals)if(typeof p?.id==="string"&&p.id)proposalIdCounts.set(p.id,(proposalIdCounts.get(p.id)||0)+1);
+    for(const p of proposals) {
+      const date=reportCalendarDate(p?.sourceDate);
+      if(!p||p.status!=="pending"||p.proposalType!=="investment-update"||!p.id||proposalIdCounts.get(p.id)!==1||
+         typeof p.investmentId!=="string"||!p.investmentId||p.investment?.id!==p.investmentId||!date||date>coverage.day||
+         p.supersededAt||p.supersededByProposalIds?.length||p.matchResult?.status==="ambiguous")continue;
+      if(!pendingById.has(p.investmentId))pendingById.set(p.investmentId,[]);
+      pendingById.get(p.investmentId).push({p,date});
+    }
+    const gaps=coverage.rows.filter(row=>bvReportingReviewLane(row)==="private-report-review"&&["missing","older"].includes(row.coverage));
+    const review=[];
+    for(const gap of gaps) {
+      const matches=identities.get(JSON.stringify([gap.entity,norm(gap.company)]))||[];
+      if(matches.length!==1||idCounts.get(matches[0].id)!==1)continue;
+      const current=matches[0],linked=(pendingById.get(current.id)||[]).filter(({p})=>p.entityId===current.entity&&same(p.investment,current));
+      if(!linked.length)continue;
+      const periods=new Set();
+      for(const {p,date} of linked) {
+        const h=p.extractedData?.historicalReport;
+        const quarter=/^Q([1-4]) (20\d{2})$/.exec(h?.period||"");
+        const periodEnd=quarter?new Date(Date.UTC(Number(quarter[2]),Number(quarter[1])*3,0)).toISOString().slice(0,10):"";
+        // Only the dedicated controlled historical format supplies a period.
+        // General proposal subject, dates and model guesses are not periods.
+        if(/^historical-report-[a-f0-9]{24}$/.test(p.opportunityId||"")&&
+           ["Historical quarterly PDF","Historical quarterly email"].includes(p.sourceType)&&same(h,current)&&
+           periodEnd&&periodEnd<=date&&
+           /^[a-f0-9]{64}$/.test(h?.previewFingerprint||"")&&
+           Array.isArray(h.passages)&&h.passages.length&&Array.isArray(p.proposedChanges)&&p.proposedChanges.length===0)periods.add(h.period);
+      }
+      review.push({company:gap.company,entity:gap.entity,coverage:gap.coverage,
+        pendingCount:linked.length,latestSourceDate:linked.map(r=>r.date).sort().at(-1),controlledPeriods:[...periods].sort()});
+    }
+    return {ordinaryGapCount:gaps.length,linkedGapCount:review.length,
+      withoutLinkedCount:gaps.length-review.length,pendingCount:review.reduce((sum,row)=>sum+row.pendingCount,0),rows:review};
+  }
+
   // A saved asset type, not a ticker or name match, determines public routing.
   // Records of both types are only flagged; a private instrument can coexist
   // with public shares in the same issuer and must not be migrated implicitly.
@@ -380,7 +438,7 @@
   // One deterministic, bounded internal briefing model. Input arrays must
   // already be scoped to the current authorized account. Null means unavailable,
   // not zero; no mailbox read, model call, external delivery, or state mutation.
-  function buildBvConsolidatedBrief({proposals=null,coverage=null,followUp=null,intakeConfig={},intakeRun=undefined} = {}, now = new Date()) {
+  function buildBvConsolidatedBrief({proposals=null,coverage=null,records=null,followUp=null,intakeConfig={},intakeRun=undefined} = {}, now = new Date()) {
     const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
     const clean = (value, max=220) => typeof value === "string" ? value.replace(/\s+/g," ").trim().slice(0,max) : "";
     const brief = Array.isArray(proposals) ? buildBvDailyBrief(proposals,now) : null;
@@ -428,7 +486,8 @@
         privateUntrackedGaps:ordinaryUntracked.length,privateGapExamples:ordinaryUntracked.slice(0,5).map(summarizeGap)};
     }
     const intake=buildBvIntelligenceStatus(intakeConfig,intakeRun);
-    return {day,proposalSummary,coverageSummary,taskSummary,intake,
+    const pendingEvidence=coverage?.day===day?buildBvPendingEvidenceReview(coverage,records,proposals):null;
+    return {day,proposalSummary,coverageSummary,taskSummary,pendingEvidence,intake,
       ready:Boolean(day&&proposalSummary&&coverageSummary&&taskSummary)};
   }
 
@@ -481,6 +540,14 @@
         for(const lane of r.lanes.filter(l=>l.count)) lines.push("- "+lane.label+": "+lane.count+" positions"+(lane.id==="private-report-review"?"; "+(lane.older+lane.missing)+" recorded report gaps":"; verify the appropriate statement or security, regardless of report age")+".");
       }
       lines.push("Approved status does not confirm funding. Missing dates are not evidence of no activity; 90 days is a review aid.");
+    }
+    if(brief.pendingEvidence) {
+      const evidence=brief.pendingEvidence;
+      lines.push("", "PENDING EVIDENCE FOR ORDINARY REPORT GAPS");
+      lines.push(evidence.linkedGapCount+" of "+evidence.ordinaryGapCount+" ordinary report-gap positions have "+evidence.pendingCount+" exact-linked pending updates; "+evidence.withoutLinkedCount+" have no qualifying linked pending update in this view.");
+      for(const row of evidence.rows.slice(0,8)) lines.push("- "+row.company+" / "+row.entity+": "+row.pendingCount+" pending update(s); latest source correspondence "+row.latestSourceDate+(row.controlledPeriods.length?"; controlled historical review period(s): "+row.controlledPeriods.join(", "):"; period not established by this review")+".");
+      if(evidence.rows.length>8)lines.push("+"+(evidence.rows.length-8)+" more in the portfolio review panel.");
+      lines.push("Review existing pending evidence before pursuing another report. Pending updates are not approved reporting, and an unlinked gap is not proof that no report exists.");
     }
     if(tasks) {
       lines.push("", "REPORTING GAP REVIEW");
@@ -1022,6 +1089,7 @@
     buildBvPublicStockReporting,
     bvReportingReviewLane,
     buildBvReportingReviewQueue,
+    buildBvPendingEvidenceReview,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
     formatBvConsolidatedBriefText,
