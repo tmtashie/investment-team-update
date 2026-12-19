@@ -210,3 +210,52 @@ test("signature requests, subscription invitations and explicitly dated tax-form
   }
   assert.equal(historicalAttentionForSubject("Line of Credit operating update"),null);
 });
+
+const transactionHold=/Transaction-document attachment requires separate original-source review/;
+test("historical transaction-document filename holds the entire source before parse or analysis",async()=>{
+  for(const [key,name] of [
+    ["pdfAttachments","Example_SAFE_Investor.pdf"],
+    ["attachments","Subscription Agreement - Member.pdf"],
+    ["unresolvedAttachments","Convertible Promissory Note.docx"],
+    ["skippedAttachments","Distribution Notice.pdf"],
+    ["attachments","Simple Agreement for Future Equity.pdf"]
+  ]){
+    const f=fixture({warning:""});
+    f.message.subject="Re: Example Company Update";
+    f.message[key]=[{id:"transaction",name,contentBytes:"YQ=="}];
+    const result=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+    assert.equal(result.attention.kind,"inspection-hold");
+    assert.equal(result.historicalAnalysisAllowed,false);
+    assert.equal(result.recoveryPreview.status,"blocked");
+    assert.match(result.recoveryPreview.reason,transactionHold);
+    assert.ok(result.attachments.some(a=>a.name===name&&a.status.includes("Transaction document")));
+    assert.ok(result.attachments.every(a=>!a.text&&!a.evidence&&!a.continuation));
+    await assert.rejects(f.service.recoverHistoricalSource({user,candidate:f.candidate,now}),e=>e.statusCode===409&&transactionHold.test(e.message));
+    await assert.rejects(f.service.stageHistoricalReportPreview({user,candidate:f.candidate,confirm:true,previewFingerprint:"a".repeat(64),now}),e=>e.statusCode===409&&transactionHold.test(e.message));
+    await assert.rejects(f.service.inspectHistoricalSource({user,candidate:f.candidate,attachmentSelection:{index:0,fingerprint:"a".repeat(64),offset:0},now}),e=>e.statusCode===409&&transactionHold.test(e.message));
+    assertNoAnalysis(f);
+  }
+});
+test("transaction-document reanalysis refuses without altering a pending proposal",async()=>{
+  const proposals=[{id:"p",status:"pending",version:"unchanged"}];
+  const f=fixture({warning:"",proposals});
+  f.message.pdfAttachments=[{id:"p",name:"Example_SAFE_Investor.pdf",contentBytes:"YQ=="}];
+  await assert.rejects(f.service.reanalyzeMessage({user,graphMessageId:f.message.id}),e=>e.statusCode===409&&transactionHold.test(e.message));
+  assert.deepEqual(proposals,[{id:"p",status:"pending",version:"unchanged"}]);
+  assertNoAnalysis(f);
+});
+test("ordinary attachment names remain inspectable; ordinary safe wording is not a legal document filename",async()=>{
+  const f=fixture({warning:""});
+  f.message.pdfAttachments=[{id:"p",name:"Operating safe practices report.pdf",contentBytes:"YQ=="}];
+  const result=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+  assert.equal(result.historicalAnalysisAllowed,true);
+  assert.notEqual(result.attention?.kind,"inspection-hold");
+  assert.equal(f.counts.pdf,1);
+  assert.equal(f.counts.ai,0);
+});
+test("attachment-bearing historical analysis requires successful exact source inspection in client",()=>{
+  const app=require("node:fs").readFileSync(require("node:path").join(__dirname,"../public/app.js"),"utf8");
+  assert.match(app,/button\.dataset\.inspectionRequired==="true"&&button\.dataset\.inspectionAllowed!=="true"/);
+  assert.match(app,/if\(message\.hasAttachments\)\{\s*button\.dataset\.inspectionRequired="true";\s*button\.disabled=true/);
+  assert.match(app,/analysisButton\.dataset\.inspectionAllowed=result\.historicalAnalysisAllowed===true\?"true":"false"/);
+});
