@@ -8752,9 +8752,11 @@ function operatingComparisons(updates,day,history=null){
 }
 
 function recoveryLane(row){
-  const name=String(row.company||"").toLowerCase().replace(/[^a-z0-9]/g,"");
-  if(/^publicsquare(?:inc|llc)?$/.test(name))return "Check public filings and confirm security with custodian";
-  if(/^1500demon(?:breun|bruen)/.test(name))return "Separate parcel statements before attribution";
+  const lane=row.reportingReviewLane||getAiUpdateSafety().bvReportingReviewLane?.(row);
+  if(lane==="public-security-review")return "Check public filings and confirm security with custodian";
+  if(lane==="parcel-statement-review")return "Separate parcel statements before attribution";
+  if(lane==="custody-statement-review")return "Verify custody statements and asset classification";
+  if(lane==="loan-statement-review")return "Verify note and loan statements before attribution";
   if(row.routingStatus==="shared-advisor-only")return "Confirm holding and owner in each document";
   if(row.routingStatus!=="configured-route")return "Verify a reporting contact";
   return "Inspect prior correspondence";
@@ -8931,7 +8933,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match.");
       appendText(output,"No mailbox check, email, or sender settings change occurred.");
       for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
-        reviewList(output,label,data.rows.filter(r=>r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
+        reviewList(output,label,data.rows.filter(r=>(!r.reportingReviewLane||r.reportingReviewLane==="private-report-review") && r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
       }
       const lanes=new Map();
       for(const row of data.rows){
@@ -8941,8 +8943,8 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         lanes.get(lane).push(row.company+" · "+row.entity+" · "+(row.lastReportDate||"No dated report"));
       }
       for(const [lane,items] of lanes)reviewList(output,lane,items.sort());
-      reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
-      const gaps=data.rows.filter(row=>row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
+      reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.reportingReviewLane && r.reportingReviewLane!=="private-report-review"?recoveryLane(r):r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
+      const gaps=data.rows.filter(row=>(!row.reportingReviewLane||row.reportingReviewLane==="private-report-review") && row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
         .sort((a,b)=>(a.lastReportDate||"").localeCompare(b.lastReportDate||""));
       if (gaps.length) {
         const details=document.createElement("details"), summary=document.createElement("summary");
@@ -8956,7 +8958,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         const details=document.createElement("details"), summary=document.createElement("summary");
         summary.textContent="Review unique sender candidates ("+review.candidateCount+")";
         details.append(summary);
-        appendText(details,"Ordered by missing and older recorded reports, not investment urgency. A candidate is a saved contact, not independently verified authorization. "+review.domainHeldCount+" unique unapproved contacts fail the existing domain rule; "+review.internalHeldCount+" internal contacts and "+review.consumerHeldCount+" consumer-email addresses are held for separate review. "+review.policyHeldCount+" already have a sender policy and need separate review. Verify shared contacts cover each linked position before approval.");
+        appendText(details,"Ordered by missing and older recorded reports, not investment urgency. A candidate is a saved contact, not independently verified authorization. "+review.domainHeldCount+" unique unapproved contacts fail the existing domain rule; "+review.internalHeldCount+" internal contacts and "+review.consumerHeldCount+" consumer-email addresses are held for separate review. "+review.policyHeldCount+" already have a sender policy and need separate review. "+(review.reportingLaneHeldCount||0)+" contacts are held for security, custody, loan or parcel classification review. Verify shared contacts cover each linked position before approval.");
         const chosen=new Set(), copy=document.createElement("button"), packetCopy=document.createElement("button"), feedback=document.createElement("p"), projection=document.createElement("p");
         copy.type="button"; copy.className="secondary-button"; copy.disabled=true;
         copy.textContent="Copy selected addresses for review";
@@ -13136,6 +13138,7 @@ async function inspectSkippedSourceClick(event,historical=null) {
       result.subject || "", formatDiagnosticDateTime(result.receivedDateTime),
       ...(result.eligibilityStatus==="not-yet-ingested"?["Not yet ingested — this was inspection only."]:result.eligibilityStatus==="retry-eligible"?["Earlier failed or stale attempt — this was inspection only."]:[]),
       ...(result.attention?.kind==="funding-action"?["Funding notice — source inspection only. No proposal, payment, or transaction is authorized."]:[]),
+      ...(result.attention?.kind==="inspection-hold"&&result.recoveryPreview?.reason?[result.recoveryPreview.reason]:[]),
       ...(historical&&result.investmentIdentity?["SAVED INVESTMENT IDENTITY — READ ONLY",
         ...(result.investmentIdentity.status==="candidate"?[
           "Candidate: "+result.investmentIdentity.company+" • "+result.investmentIdentity.entity,

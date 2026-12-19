@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const {normalizeSenderList,senderAllowlistOutcome}=require("./aiEmailIntakeService");
 const {isHouseDomain}=require("./investmentMatchService");
 const {parseSenderInvestmentScopes,parseSharedAdvisorSenders}=require("./senderInvestmentScopeService");
-const { buildBvPortfolioCoverage, buildBvFollowUpQueue, buildBvConsolidatedBrief, formatBvConsolidatedBriefText, reportCalendarDate } = require("../public/aiUpdateSafety");
+const { buildBvPortfolioCoverage, bvReportingReviewLane, buildBvFollowUpQueue, buildBvConsolidatedBrief, formatBvConsolidatedBriefText, reportCalendarDate } = require("../public/aiUpdateSafety");
 
 // Never use the application's migration-writing or fallback-to-empty readers here.
 function readSnapshotRows(file, readFile = fs.readFileSync) {
@@ -118,7 +118,7 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",hous
     const internalContact=Boolean(contactEmail) && isHouseDomain(contactEmail,houseDomains);
     const consumerEmailContact=Boolean(contactEmail) && CONSUMER_EMAIL_DOMAINS.has(contactEmail.split("@").pop());
     return {company:position.company,entity:position.entity,contactEmail,status,domainPermitted,internalContact,consumerEmailContact,
-      contactPolicy,scopedSenderCount,routingStatus,reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
+      contactPolicy,scopedSenderCount,routingStatus,reportingReviewLane:bvReportingReviewLane(position),reportCoverage:position.coverage,lastReportDate:position.date,positionStatus:position.status};
   });
   const expansionReview=buildBvExpansionReview(rows);
   return {day:scope.day,source:"latest-saved-contact",approvedSenderCount:exactSenders.size,expansionReview,
@@ -132,9 +132,10 @@ function buildBvSenderCoverage(records,{allowedSenders="",allowedDomains="",hous
 // recorded reporting gaps, not investment urgency or size. Domain-blocked
 // addresses are explicitly held out; never suggest changing that safeguard.
 function buildBvExpansionReview(rows) {
-  const unique=new Map(), blocked=new Set(), internal=new Set(), consumer=new Set(), policyHeld=new Set();
+  const unique=new Map(), blocked=new Set(), internal=new Set(), consumer=new Set(), policyHeld=new Set(), reportingLaneHeld=new Set(rows.filter(row=>row.contactEmail && row.reportingReviewLane!=="private-report-review").map(row=>row.contactEmail));
   for (const row of rows) {
     if (row.status!=="not-approved" || !row.contactEmail) continue;
+    if (reportingLaneHeld.has(row.contactEmail)) continue;
     if (!row.domainPermitted) { blocked.add(row.contactEmail); continue; }
     if (row.internalContact) { internal.add(row.contactEmail); continue; }
     if (row.consumerEmailContact) { consumer.add(row.contactEmail); continue; }
@@ -147,7 +148,7 @@ function buildBvExpansionReview(rows) {
   }
   const candidates=[...unique.values()].sort((a,b)=>b.missing-a.missing||b.older-a.older||
     b.positions.length-a.positions.length||a.email.localeCompare(b.email));
-  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,policyHeldCount:policyHeld.size,candidates};
+  return {candidateCount:candidates.length,domainHeldCount:blocked.size,internalHeldCount:internal.size,consumerHeldCount:consumer.size,policyHeldCount:policyHeld.size,reportingLaneHeldCount:[...reportingLaneHeld].filter(email=>rows.some(row=>row.contactEmail===email&&row.status==="not-approved")).length,candidates};
 }
 
 // This section is metadata-only, limited to preserved skipped sources and

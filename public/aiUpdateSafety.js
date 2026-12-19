@@ -280,6 +280,19 @@
     return {day,rows,recent:rows.filter(row=>row.coverage==="recent").length,older:rows.filter(row=>row.coverage==="older").length,missing:rows.filter(row=>row.coverage==="missing").length};
   }
 
+  // Review hints for specifically identified legacy holdings. These do not
+  // change asset type, ownership, reporting dates, or the saved denominator.
+  // Do not recommend expanding automatic private-report senders for an
+  // ambiguous security, physical asset or note until the owner confirms it.
+  function bvReportingReviewLane(row) {
+    const name=String(row?.company||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+    if (/^publicsquare(?:inc|llc)?$/.test(name))return "public-security-review";
+    if (/^1500demon(?:breun|bruen)(?:parcel)?$/.test(name))return "parcel-statement-review";
+    if (name==="gold")return "custody-statement-review";
+    if (/^tynehouseproperties(?:llc)?$/.test(name)||name==="huseyinustunkaya")return "loan-statement-review";
+    return "private-report-review";
+  }
+
   // A saved asset type, not a ticker or name match, determines public routing.
   // Records of both types are only flagged; a private instrument can coexist
   // with public shares in the same issuer and must not be migrated implicitly.
@@ -720,7 +733,7 @@
     if (emails.some(email=>!email || !eligible.has(email) || !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) return fail("The selection contains a held or unavailable address. Refresh the audit.");
     const rows=audit.rows.filter(row=>selected.has(row.contactEmail));
     if (emails.some(email=>!rows.some(row=>row.contactEmail===email)) ||
-        rows.some(row=>row.status!=="not-approved" || row.domainPermitted!==true || row.internalContact!==false || row.consumerEmailContact!==false || row.contactPolicy!=="standard")) return fail("A selected contact is no longer eligible. Refresh the audit.");
+        rows.some(row=>row.status!=="not-approved" || row.domainPermitted!==true || row.internalContact!==false || row.consumerEmailContact!==false || row.contactPolicy!=="standard" || bvReportingReviewLane(row)!=="private-report-review")) return fail("A selected contact is no longer eligible. Refresh the audit.");
     const currentMatches=audit.rows.filter(row=>row.status==="approved-contact").length;
     const currentSenders=audit.approvedSenderCount;
     const linked=emails.map(email=>({email,positions:rows.filter(row=>row.contactEmail===email).map(row=>({company:row.company,entity:row.entity}))}));
@@ -966,6 +979,7 @@
     buildBvRecentProposalActivity,
     buildBvPortfolioCoverage,
     buildBvPublicStockReporting,
+    bvReportingReviewLane,
     buildBvFollowUpQueue,
     buildBvConsolidatedBrief,
     formatBvConsolidatedBriefText,

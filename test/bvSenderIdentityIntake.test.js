@@ -132,3 +132,68 @@ test("benign external-email notices still reach ordinary analysis", async () => 
     assert.equal(f.counts.proposals, 0);
   }
 });
+
+const workbookHold=/Spreadsheet attachment requires owner-specific review/i;
+test("mixed investor workbook packages are held before automatic body, PDF, AI and proposal actions", async () => {
+  for (const options of [{}, { legacy:true }, { scoped:true }]) {
+    for (const [key,attachment] of [
+      ["attachments",{id:"w1",name:"Class A Accounts.xlsx",contentBytes:"YQ=="}],
+      ["unresolvedAttachments",{id:"w2",name:"Capital.xlsm"}],
+      ["skippedAttachments",{id:"w3",name:"Accounts.XLSB"}],
+      ["attachments",{id:"w4",name:"report.bin",contentType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}],
+      ["skippedAttachments",{id:"w5",name:"financial.csv"}]
+    ]) {
+      const f=fixture({...options,warning:""});
+      f.message[key]=[attachment];
+      const result=await f.service.checkForNewEmails({user});
+      assert.equal(result.skipped,1);
+      assert.equal(result.proposalsCreated,0);
+      assert.match(result.results[0].reason,workbookHold);
+      assert.deepEqual(f.entry().proposalIds,[]);
+      assertNoAnalysis(f,1);
+    }
+  }
+});
+
+test("spreadsheet inspection is metadata-only and blocks historical preview staging or replay",async()=>{
+  const f=fixture({warning:""});
+  f.message.attachments=[{id:"x",name:"Class A accounts.xlsx",contentBytes:"YQ=="}];
+  f.message.skippedAttachments=[{id:"y",name:"Class B accounts.xls"}];
+  const inspected=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+  assert.equal(inspected.recoveryPreview.status,"blocked");
+  assert.equal(inspected.attention.kind,"inspection-hold");
+  assert.equal(inspected.investmentIdentity.status,"unresolved");
+  assert.match(inspected.recoveryPreview.reason,workbookHold);
+  assert.deepEqual(inspected.attachments.filter(a=>a.status.includes("Spreadsheet")).map(a=>a.name),["Class A accounts.xlsx","Class B accounts.xls"]);
+  assert.ok(inspected.attachments.every(a=>!a.text&&!a.evidence&&!a.continuation));
+  assertNoAnalysis(f);
+  await assert.rejects(f.service.stageHistoricalReportPreview({user,candidate:f.candidate,confirm:true,previewFingerprint:"a".repeat(64),now}),e=>e.statusCode===409&&workbookHold.test(e.message));
+  await assert.rejects(f.service.recoverHistoricalSource({user,candidate:f.candidate,now}),e=>e.statusCode===409&&workbookHold.test(e.message));
+  await assert.rejects(f.service.inspectHistoricalSource({user:{role:"editor"},candidate:f.candidate,now}),e=>e.statusCode===403);
+  assertNoAnalysis(f);
+});
+
+test("spreadsheet reanalysis preserves existing pending proposals, including MIME-only detection",async()=>{
+  const proposals=[{id:"p",status:"pending",version:"unchanged"}];
+  const f=fixture({warning:"",proposals});
+  f.message.unresolvedAttachments=[{id:"w",name:"unknown.dat",contentType:"application/vnd.ms-excel"}];
+  await assert.rejects(f.service.reanalyzeMessage({user,graphMessageId:f.message.id}),e=>e.statusCode===409&&workbookHold.test(e.message));
+  assert.deepEqual(proposals,[{id:"p",status:"pending",version:"unchanged"}]);
+  assertNoAnalysis(f);
+});
+
+test("monthly report and investor meeting titles provide discoverability, loan sources require review",async()=>{
+  const {historicalAttentionForSubject}=require("../services/aiEmailIntakeService");
+  assert.equal(historicalAttentionForSubject("Example Reporting August 2026").kind,"portfolio-report");
+  assert.equal(historicalAttentionForSubject("2026 Investor Meeting - Zoom and deck").kind,"portfolio-report");
+  assert.equal(historicalAttentionForSubject("Loan to Example Borrower").kind,"inspection-hold");
+  assert.equal(historicalAttentionForSubject("Distribution Notice – Example Fund").kind,"fund-notice");
+  assert.equal(historicalAttentionForSubject("Monthly sale on wine"),null);
+  for(const legacy of [false,true]){
+    const f=fixture({legacy,warning:"",withPdf:false});
+    f.message.subject="Loan to Example Borrower";
+    const result=await f.service.checkForNewEmails({user});
+    assert.equal(result.skipped,1);
+    assertNoAnalysis(f,1);
+  }
+});
