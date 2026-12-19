@@ -14,7 +14,7 @@ test("exclude future, conflicting and incomparable marks",()=>{
 });
 test("dashboard shows only eligible moves; filtering preserves original source controls",()=>{
   const element=tag=>({tag,children:[],append(...children){this.children.push(...children)},setAttribute(){},addEventListener(event,fn){this[event]=fn}});
-  const {executiveReview,sourceSearch}=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";({executiveReview,sourceSearch})",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
+  const {executiveReview,sourceSearch}=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";({executiveReview,sourceSearch})",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x,getAiUpdateSafety:()=>require("../public/aiUpdateSafety")});
   const parent=element("section"),r={company:"Example",entity:"Beaman Ventures",status:"Active",assetType:"Fund",coverage:"missing"};
   executiveReview(parent,{day:"2026-12-17",rows:[r]},[r,{...r,status:"Approved"},{...r,isWatchlistOnly:true}].map(latest=>({latest,updates:[a,b]})));
   assert.match(parent.children[0].textContent,/2 official/);
@@ -27,11 +27,21 @@ test("dashboard shows only eligible moves; filtering preserves original source c
 });
 test("distinguish unavailable comparisons from zero alerts",()=>{
   const element=()=>({children:[],append(...children){this.children.push(...children)}});
-  const review=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";executiveReview",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x});
+  const review=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";executiveReview",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x,getAiUpdateSafety:()=>require("../public/aiUpdateSafety")});
   const latest={company:"Example",entity:"Lee Beaman",assetType:"Public Stock"};
   for(const status of ["Under Review","Approved","Funded"]){
     const node=element();
     review(node,{day:"2026-12-17",rows:[]},[{latest:{...latest,status},updates:[a,{...b,officialValue:101}]}]);
     assert.match(node.children[0].textContent,status==="Under Review"?/changes unavailable/:/0 official valuations.*1 comparable/);
   }
+});
+
+test("dashboard preserves separate classification hints even for recent dated reports",()=>{
+  const element=tag=>({tag,children:[],append(...children){this.children.push(...children)}});
+  const review=require("node:vm").runInNewContext(app.slice(app.indexOf("function reviewMove("),app.indexOf("function entityOverview("))+";executiveReview",{document:{createElement:element},normalizeEntityName:x=>x,normalizeStatusName:x=>x,getAiUpdateSafety:()=>require("../public/aiUpdateSafety")});
+  const parent=element("section");review(parent,{day:"2026-12-19",rows:[{company:"Example",entity:"Beaman Ventures",coverage:"missing"},{company:"Gold",entity:"Lee Beaman",coverage:"recent",date:"2026-12-01"}]},[]);
+  assert.match(parent.children[0].textContent,/1 ordinary private-report gaps; 1 positions need separate classification/);
+  assert.match(parent.children[1].children[1].textContent,/Example/);
+  assert.match(parent.children[2].children[0].textContent,/Custody and asset classification review/);
+  assert.match(parent.children[2].children[1].textContent,/Gold · Lee Beaman/);
 });
