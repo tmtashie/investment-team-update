@@ -3901,13 +3901,13 @@ function serveStaticFile(response, filePath) {
   });
 }
 
-function parseRequestBody(request) {
+function parseRequestBody(request, maxBodySize=MAX_BODY_SIZE_BYTES) {
   return new Promise((resolve, reject) => {
     let body = "";
 
     request.on("data", (chunk) => {
       body += chunk.toString();
-      if (body.length > MAX_BODY_SIZE_BYTES) {
+      if (body.length > maxBodySize) {
         reject(new Error("Request body too large"));
         request.destroy();
       }
@@ -5551,6 +5551,29 @@ const server = http.createServer(async (request, response) => {
       sendJson(response,200,preview,headers);
     }catch{
       sendJson(response,400,{error:"Use a readable PDF up to 5 MB with financial or ownership text."},headers);
+    }
+    return;
+  }
+
+  // Deliberately separate from email intake and financial proposal APIs.
+  // Review a small, locally selected workbook in an isolated worker. No
+  // file save, model call, investment lookup, or record update.
+  if(request.method==="POST" && url.pathname==="/api/bv-intelligence/workbook-scope-review"){
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user||user.role!=="master-editor"||TEAM_USERS[user.email]?.role!=="master-editor"){
+      sendJson(response,user?403:401,{error:"Current Master Editor access required."},headers);return;
+    }
+    if(!/^application\/json(?:;|$)/i.test(request.headers["content-type"]||"")||
+      request.headers["sec-fetch-site"]==="cross-site"){
+      sendJson(response,400,{error:"Use the signed-in workbook scope review."},headers);return;
+    }
+    try{
+      const payload=await parseRequestBody(request,1400000);
+      const preview=await require("./services/workbookScopeReview").reviewWorkbookIsolated(payload);
+      sendJson(response,200,preview,headers);
+    }catch(error){
+      sendJson(response,error?.statusCode===429?429:400,{error:error?.statusCode===429?"Workbook review is busy; try again later.":"This workbook is held. Choose a small, plain .xlsx without external links, macros, encryption or unsupported archive features."},headers);
     }
     return;
   }
