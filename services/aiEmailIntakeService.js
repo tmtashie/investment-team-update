@@ -1956,7 +1956,9 @@ function createAiEmailIntakeService({
       throw reject("Fetched source does not match the preserved skipped message.", 409);
     }
     const bodyText = normalizeEmailBody(message);
-    const prepared = spreadsheetHold(message)?{pdfExtractions:new Map()}:await prepareNewDealSource(message, bodyText);
+    // Preserve the existing read-only PDF inspection path; never parse a
+    // spreadsheet masquerading as a PDF or allow a mixed-source staging action.
+    const prepared = await prepareNewDealSource({...message,pdfAttachments:(message.pdfAttachments||[]).filter(a=>!isSpreadsheetAttachment(a))}, bodyText);
     const current = eligible();
     if (current.internetMessageId !== entry.internetMessageId || current.processedAt !== entry.processedAt) {
       throw reject("Source state changed during inspection.", 409);
