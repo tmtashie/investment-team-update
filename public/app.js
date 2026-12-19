@@ -8096,7 +8096,8 @@ function syncBvHistoricalPreviewControls() {
   bvHistoricalFrom.disabled=bvHistoricalThrough.disabled=bvHistoricalPreviewPending;
   bvHistoricalPreviewButton.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling;
   for (const button of bvHistoricalPreviewOutput?.querySelectorAll("[data-historical-recovery]")||[]) {
-    button.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling;
+    button.disabled=!enabled || bvHistoricalPreviewPending || manualIntakeRunning || manualIntakePolling ||
+      (button.dataset.inspectionRequired==="true"&&button.dataset.inspectionAllowed!=="true");
   }
   for(const container of [bvHistoricalPreviewOutput,bvHistoricalAttentionOutput]){
     for(const button of container?.querySelectorAll("[data-historical-inspection]")||[]){
@@ -8227,6 +8228,11 @@ function renderBvHistoricalPreview(result) {
       const button=document.createElement("button");
       button.type="button";button.className="secondary-button";button.dataset.historicalRecovery="";
       button.textContent="Analyze this source for review";
+      if(message.hasAttachments){
+        button.dataset.inspectionRequired="true";
+        button.disabled=true;
+        append(row,"Inspect this attachment-bearing source before generic historical analysis.");
+      }
       button.addEventListener("click",()=>{
         if (!row.isConnected || !isMasterEditor() || manualIntakeRunning || manualIntakePolling || bvHistoricalPreviewPending || button.disabled) return;
         if (!window.confirm("Analyze only this selected email and supported attachments? Any investment proposals will be pending your review. No portfolio records will be updated and no email sent.")) return;
@@ -13224,6 +13230,14 @@ async function inspectSkippedSourceClick(event,historical=null) {
   clearSkippedSourceInspection();
   button.disabled = true;
   button.dataset.inspecting="true";
+  if(historical){
+    const analysisButton=button.parentElement?.querySelector("[data-historical-recovery]");
+    if(analysisButton){
+      analysisButton.dataset.inspectionRequired="true";
+      analysisButton.dataset.inspectionAllowed="false";
+      analysisButton.disabled=true;
+    }
+  }
   const panel = document.createElement("section");
   panel.dataset.skippedInspection = "";
   panel.className = "digest-preview-item";
@@ -13250,6 +13264,15 @@ async function inspectSkippedSourceClick(event,historical=null) {
       body: JSON.stringify(historical?{inspectionToken:historical.token,source:historical.source}:{graphMessageId:button.dataset.inspectSkippedId})
     });
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== email) return;
+    if(historical){
+      const analysisButton=button.parentElement?.querySelector("[data-historical-recovery]");
+      if(analysisButton){
+        analysisButton.dataset.inspectionRequired="true";
+        analysisButton.dataset.inspectionAllowed=result.historicalAnalysisAllowed===true?"true":"false";
+        analysisButton.textContent=result.historicalAnalysisAllowed===true?"Analyze this source for review":"Source held for inspection";
+        syncBvHistoricalPreviewControls();
+      }
+    }
     const describe = item => (item.text || "(No text available)") +
       (item.truncated ? "\n[Excerpt limited; " + item.characters + " total characters]" : "");
     const lines = ["No proposal or intake state was changed. Text is untrusted source material, not verified investment facts.",
