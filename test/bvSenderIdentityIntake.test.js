@@ -197,3 +197,16 @@ test("monthly report and investor meeting titles provide discoverability, loan s
     assertNoAnalysis(f,1);
   }
 });
+
+test("signature requests, subscription invitations and explicitly dated tax-form subjects are review-only",async()=>{
+  const {historicalAttentionForSubject}=require("../services/aiEmailIntakeService");
+  for(const subject of ["Line of Credit - Signature","Re: Example K1 2025","Subscription invitation for Example LLC","2025 Schedule K-1","Signing of credit agreement"]){
+    assert.equal(historicalAttentionForSubject(subject).kind,"inspection-hold");
+    for(const legacy of [false,true]){
+      const f=fixture({legacy,warning:"",withPdf:false});f.message.subject=subject;
+      const result=await f.service.checkForNewEmails({user});
+      assert.equal(result.skipped,1);assert.equal(result.proposalsCreated,0);assertNoAnalysis(f,1);
+    }
+  }
+  assert.equal(historicalAttentionForSubject("Line of Credit operating update"),null);
+});

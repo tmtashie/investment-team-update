@@ -254,6 +254,11 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:updated (?:offering )?documents available|(?:financial statements|capital account statements) (?:are )?available)\b/i.test(value)) {
     return {kind:"portal-notice",priority:2,label:"Possible document availability notice — inspect only"};
   }
+  // Transaction and tax-form subject cues are review-only, even when the
+  // same correspondence also refers to a company or reporting period.
+  if (/\b(?:line of credit|credit agreement|loan agreement)\b.{0,80}\b(?:signature|signing|execution)\b|\b(?:signature|signing|execution)\b.{0,80}\b(?:line of credit|credit agreement|loan agreement)\b|\bsubscription invitation\b|\bK[ -]?1\s+(?:20\d{2}|tax (?:form|document))\b|\b20\d{2}\s+(?:schedule\s+)?K[ -]?1\b/i.test(value)) {
+    return {kind:"inspection-hold",priority:2,label:"Possible transaction or tax document — inspect separately"};
+  }
   if (/\b(?:distribution notice|capital account statement|capital account report)\b/i.test(value)) {
     return {kind:"fund-notice",priority:2,label:"Possible fund notice — review"};
   }
@@ -280,7 +285,7 @@ function forwardedReviewPolicy(message, { historical = false } = {}) {
   if (!attention) return { mode: "normal" };
   if (attention.kind === "funding-action") return { mode: "review", reason: "Funding notice preserved for source verification; no investment proposal or transaction is authorized." };
   if (attention.kind === "portal-notice") return {mode:"review",reason:"Document availability notice preserved for read-only review; no investment facts inferred."};
-  if (attention.kind === "inspection-hold") return {mode:"review",reason:"Loan correspondence preserved for separate note review; no investment facts inferred."};
+  if (attention.kind === "inspection-hold") return {mode:"review",reason:"Financial document or loan correspondence preserved for separate review; no investment facts inferred."};
   if (!/^(?:fw|fwd)\s*:/i.test(subject)) return { mode: "normal" };
   if (attention.kind !== "portfolio-report" || !historical) return { mode: "review", reason: "Forwarded correspondence preserved for explicit Master Editor source review." };
   const raw = cleanString(message.body,60000);

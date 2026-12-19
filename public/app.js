@@ -8081,6 +8081,7 @@ function syncBvHistoricalPreviewControls() {
     host.id="bvManualQuarterReview";host.dataset.owner=currentUser.email;
     bvHistoricalPreviewPanel.append(host);
     statementReviewPanel(host);
+    workbookScopeReviewPanel(host);
     mountRecoveryBatch(host);
     mountReportReview(host);
   }
@@ -12906,6 +12907,82 @@ function clearSkippedSourceInspection() {
 }
 
 // Display only: never follow a message URL or trust it as an issuer identity.
+// Explicit small workbook scope verification. Server returns visible tab labels
+// and exact owner-cell coordinates only; no rows, balances, formula values,
+// staging or account changes. Clear selections on file change/close/account switch.
+function workbookScopeReviewPanel(parent){
+  const account=currentUser.email;
+  const panel=document.createElement("details");
+  const add=(p,tag,text="")=>{const n=document.createElement(tag);n.textContent=text;p.append(n);return n;};
+  const heading=add(panel,"summary","Check downloaded investor workbook scope");
+  add(panel,"p","Choose a trusted, small .xlsx investor workbook (up to 1 MB). Review first lists visible worksheet names. Select the exact legal owner, month and sheet to check for matching title and owner cues. Files are sent to the BV server for isolated review only; no file is saved and no financial values, formula results, proposals or investment changes are returned.");
+  const file=add(add(panel,"label","Workbook"),"input");
+  file.type="file";file.accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const inventory=add(panel,"button","Review workbook tabs");inventory.type="button";inventory.className="secondary-button";
+  const controls=add(panel,"div");controls.hidden=true;
+  const sheet=add(add(controls,"label","Visible worksheet"),"select");
+  const owner=add(add(controls,"label","Exact legal owner"),"select");
+  const month=add(add(controls,"label","Reporting month"),"input");month.type="month";
+  const check=add(controls,"button","Check owner and period cues");check.type="button";check.className="secondary-button";
+  const status=add(panel,"p");status.setAttribute("role","status");
+  const result=add(panel,"div");
+  function option(select,value,label){const o=add(select,"option",label);o.value=value;}
+  option(owner,"","Select exact owner");
+  for(const value of ["Beaman Ventures LP","Beaman Ventures, LP","Lee Beaman","Lee A. Beaman"])option(owner,value,value);
+  let version=0,expected="";
+  const valid=token=>token===version&&panel.isConnected&&panel.open&&parent.isConnected&&isMasterEditor()&&currentUser?.email===account;
+  function reset(){version++;expected="";controls.hidden=true;sheet.replaceChildren();owner.value="";month.value="";status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;}
+  file.addEventListener("change",reset);
+  panel.addEventListener("toggle",()=>{if(!panel.open){reset();file.value="";}});
+  for(const input of [sheet,owner,month])input.addEventListener("change",()=>{version++;status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;});
+  async function review(selection){
+    const selected=file.files[0];
+    if(!selected||!selected.size||selected.size>1048576||!/\.xlsx$/i.test(selected.name)){
+      status.textContent="Select a readable .xlsx file no larger than 1 MB.";return;
+    }
+    if(selection&&(!expected||!sheet.value||!owner.value||!month.value)){
+      status.textContent="Select the exact worksheet, legal owner and reporting month.";return;
+    }
+    if(!selection)reset();
+    const token=++version;
+    const selectedScope=selection?{sheet:sheet.value,owner:owner.value,period:month.value}:{};
+    inventory.disabled=check.disabled=true;result.replaceChildren();status.textContent="Reviewing workbook scope…";
+    try{
+      const bytes=await selected.arrayBuffer();
+      const fingerprint=await crypto.subtle.digest("SHA-256",bytes);
+      const digest=Array.from(new Uint8Array(fingerprint),b=>b.toString(16).padStart(2,"0")).join("");
+      if(!valid(token))return;
+      if(selection&&digest!==expected)throw Error("selection changed");
+      const fileData=await readFileAsBase64(selected);
+      if(!valid(token))return;
+      const data=await fetchJson("/api/bv-intelligence/workbook-scope-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData,...selectedScope})});
+      if(!valid(token))return;
+      if(data.digest!==digest||!Array.isArray(data.visibleSheets))throw Error("mismatched response");
+      if(!selection){
+        if(data.status!=="selection-required")throw Error("unexpected response");
+        expected=digest;
+        sheet.replaceChildren();option(sheet,"","Select visible worksheet");
+        for(const label of data.visibleSheets)option(sheet,label,label);
+        controls.hidden=false;
+        status.textContent=data.visibleSheets.length+" visible worksheets; "+data.hiddenSheetCount+" hidden worksheets excluded. Choose one sheet. No financial values were returned.";
+        return;
+      }
+      if(data.sheet!==selectedScope.sheet||data.owner!==selectedScope.owner||data.period!==selectedScope.period)throw Error("mismatched scope");
+      const labels={"exact-owner-cue":"One exact visible owner-name cue in the scanned area.","ambiguous":"Multiple or ambiguous owner-name cues; check the original.","owner-unconfirmed":"Exact owner name not confirmed.","period-unconfirmed":"The sheet title does not establish the selected month.","partial":"Scan was limited; no unique owner attribution can be made."};
+      status.textContent=(labels[data.status]||"Scope requires manual review.")+" No financial fields or records were changed.";
+      add(result,"p","Selected scope: "+data.sheet+" • "+data.owner+" • "+data.period);
+      if(Array.isArray(data.matchCells)&&data.matchCells.length)add(result,"p","Exact visible owner-name cell references: "+data.matchCells.join(", "));
+      if(data.truncated)add(result,"p","Some rows or columns were outside the bounded scan.");
+      if(data.hiddenRowsOrColumns)add(result,"p","Hidden rows and columns were excluded.");
+      add(result,"p","A name cell and month in a sheet title are not proof of ownership, account balance, source authenticity or reporting period. Check the original workbook and saved investment separately.");
+    }catch(error){if(valid(token))status.textContent="Workbook scope review held or unavailable. Confirm the source and use a small plain .xlsx without external links or unsupported archive features.";}
+    finally{if(valid(token))inventory.disabled=check.disabled=false;}
+  }
+  inventory.addEventListener("click",()=>review(false));
+  check.addEventListener("click",()=>review(true));
+  parent.append(panel);
+}
+
 function statementReviewPanel(parent){
   const owner=currentUser.email;
   const box=document.createElement("details");
