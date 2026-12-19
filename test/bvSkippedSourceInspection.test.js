@@ -37,7 +37,11 @@ test("inspection returns bounded current text, extraction and stored audit witho
   assert.equal(result.attachments[0].characters,15000);
   assert.equal(result.attachments[0].text.length,12000);
   assert.equal(result.attachments[0].truncated,true);
-  assert.deepEqual(result.attachments.slice(1).map(x=>x.status),["Not parsed","Not parsed"]);
+  assert.deepEqual(result.attachments.slice(1).map(x=>x.status),["Not parsed","Spreadsheet — read-only owner-specific review required"]);
+  assert.equal(result.recoveryPreview.status,"blocked");
+  assert.equal(result.attention.kind,"inspection-hold");
+  assert.equal(result.attachments[2].name,"sheet.xlsx");
+  assert.equal("text" in result.attachments[2],false);
   assert.deepEqual(result.audits[0].warnings,["Prior warning"]);
   assert.equal(JSON.stringify(f.entry),before);
   assert.equal(f.calls(),1);

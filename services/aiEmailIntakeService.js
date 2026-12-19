@@ -208,7 +208,37 @@ function mailReview({period,message,text,investments,visibleIds,allowed,readRepo
     filename:"Email body • "+period,receivedDateTime:message.receivedDateTime,extractedCharacters:text.length,passages,reason}};
 }
 
+// Workbook collections can contain other investors, hidden tabs and
+// formulas. Never send their contents or a partial body/PDF from the same
+// message through automatic analysis. Metadata only; no workbook evaluation.
+const spreadsheetReviewReason = "Spreadsheet attachment requires owner-specific review; automated analysis and historical staging are disabled.";
+function isSpreadsheetAttachment(attachment) {
+  const name=String(attachment?.name||attachment?.filename||"").trim();
+  const mime=String(attachment?.contentType||attachment?.mimeType||"").split(";")[0].trim().toLowerCase();
+  return /\.(?:xlsx|xlsm|xlsb|xls|ods|csv|tsv)$/i.test(name) ||
+    /^(?:application\/(?:vnd\.ms-excel(?:\.[a-z0-9.]+)?|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.oasis\.opendocument\.spreadsheet)|text\/(?:csv|tab-separated-values))$/.test(mime);
+}
+function spreadsheetAttachments(message) {
+  const unique=new Map();
+  for(const key of ["attachments","unresolvedAttachments","skippedAttachments","pdfAttachments"]){
+    for(const attachment of Array.isArray(message?.[key])?message[key]:[]){
+      if(!isSpreadsheetAttachment(attachment))continue;
+      const name=cleanString(attachment.name||attachment.filename,500)||"(Unnamed spreadsheet)";
+      const id=String(attachment.id||attachment.graphAttachmentId||name);
+      if(!unique.has(id))unique.set(id,{name,status:"Spreadsheet — read-only owner-specific review required"});
+    }
+  }
+  return [...unique.values()];
+}
+function spreadsheetHold(message) {
+  return spreadsheetAttachments(message).length>0;
+}
+
 function recoveryAttention(message){
+  const workbook=spreadsheetHold(message) || String(message?.dispositionReason||"").includes(spreadsheetReviewReason);
+  const subjectAttention=historicalAttentionForSubject(message.subject);
+  if(subjectAttention?.kind==="funding-action" || subjectAttention?.kind==="portal-notice")return subjectAttention;
+  if(workbook)return {kind:"inspection-hold",priority:2,label:"Spreadsheet reporting package — verify owner and period separately"};
   if(reviewedKey(message))return {kind:"portfolio-report",priority:3,label:"Reviewed historical correspondence"};
   const standard=historicalAttentionForSubject(message.subject);
   if(standard?.kind==="funding-action"||standard?.kind==="portal-notice")return standard;
@@ -227,8 +257,14 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:distribution notice|capital account statement|capital account report)\b/i.test(value)) {
     return {kind:"fund-notice",priority:2,label:"Possible fund notice — review"};
   }
-  if (/\b(?:investor (?:updates?|letters?|reports?)|shareholder letters?|portfolio updates?|quarterly (?:reports?|updates?|letters?)|annual (?:reports?|updates?|letters?)|newsletters?)\b/i.test(value)) {
+  if (/\b(?:investor (?:updates?|letters?|reports?|meetings?)|shareholder letters?|portfolio updates?|quarterly (?:reports?|updates?|letters?)|annual (?:reports?|updates?|letters?)|newsletters?)\b/i.test(value)) {
     return {kind:"portfolio-report",priority:3,label:"Possible portfolio reporting — verify relevance"};
+  }
+  if (/\b(?:reporting|monthly (?:report|update))\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+20\d{2}\b/i.test(value)) {
+    return {kind:"portfolio-report",priority:3,label:"Possible monthly portfolio reporting — verify relevance"};
+  }
+  if (/\b(?:loan to|note receivable|promissory note|loan statement)\b/i.test(value)) {
+    return {kind:"inspection-hold",priority:2,label:"Possible loan correspondence — verify note and borrower separately"};
   }
   return null;
 }
@@ -244,6 +280,7 @@ function forwardedReviewPolicy(message, { historical = false } = {}) {
   if (!attention) return { mode: "normal" };
   if (attention.kind === "funding-action") return { mode: "review", reason: "Funding notice preserved for source verification; no investment proposal or transaction is authorized." };
   if (attention.kind === "portal-notice") return {mode:"review",reason:"Document availability notice preserved for read-only review; no investment facts inferred."};
+  if (attention.kind === "inspection-hold") return {mode:"review",reason:"Loan correspondence preserved for separate note review; no investment facts inferred."};
   if (!/^(?:fw|fwd)\s*:/i.test(subject)) return { mode: "normal" };
   if (attention.kind !== "portfolio-report" || !historical) return { mode: "review", reason: "Forwarded correspondence preserved for explicit Master Editor source review." };
   const raw = cleanString(message.body,60000);
@@ -953,6 +990,7 @@ function createAiEmailIntakeService({
   }) {
     // Hold before relevance, matching, PDF extraction, AI or proposal persistence.
     if (hasSenderIdentityWarning(message, bodyText)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:senderIdentityHoldReason}]};
+    if (spreadsheetHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:spreadsheetReviewReason}]};
     const forward = applyForwardedReviewPolicy ? forwardedReviewPolicy(message,{historical:historicalForwardedReview}) : {mode:"normal"};
     if (forward.mode === "review") return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:forward.reason}]};
     if (forward.mode === "existing-only") {
@@ -1338,7 +1376,7 @@ function createAiEmailIntakeService({
         const childResults = [];
 
         // Also cover the legacy direct body/PDF path when no deal analyzer is configured.
-        if (hasSenderIdentityWarning(message, bodyText) || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
+        if (hasSenderIdentityWarning(message, bodyText) || spreadsheetHold(message) || historicalAttentionForSubject(message.subject)?.kind==="inspection-hold" || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
             message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user,
             applyForwardedReviewPolicy:true, allowEntityDisambiguation:true
@@ -1596,7 +1634,7 @@ function createAiEmailIntakeService({
     if(typeof stateService.readState!=="function")throw Object.assign(new Error("Source history unavailable."),{statusCode:502});
     const since=now.getTime()-30*86400000;
     const candidates=stateService.readState().flatMap(entry=>{
-      const attention=historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
+      const attention=String(entry.dispositionReason||"").includes(spreadsheetReviewReason)?recoveryAttention(entry):historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
       if(!attention || entry.status!=="skipped" || (entry.proposalIds||[]).length ||
         !Number.isFinite(stamp)||stamp<since||stamp>now.getTime()||
         !historicalExactSenders().has(cleanString(entry.sender,320).toLowerCase())||
@@ -1641,6 +1679,7 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
     if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
     if (hasSenderIdentityWarning(message, normalizeEmailBody(message))) throw reject(senderIdentityHoldReason,409);
+    if (spreadsheetHold(message)) throw reject(spreadsheetReviewReason,409);
     if(recoveryAttention(message)?.kind==="inspection-hold"||recoveryAttention(candidate)?.kind==="inspection-hold")
       throw reject("Inspect the underlying property or fund document separately. No proposal was staged.");
     if(historicalAttentionForSubject(message.subject)?.kind==="portfolio-report"&&
@@ -1733,6 +1772,15 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:matches});
     if(!matches(message))throw reject("The selected source changed during inspection.");
     const bodyText=normalizeEmailBody(message);
+    if(spreadsheetHold(message)){
+      if(stageFingerprint!==null || attachmentSelection!==null)throw reject(spreadsheetReviewReason);
+      const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+      result.attention=recoveryAttention(message);
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:spreadsheetReviewReason;
+      result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};
+      return result;
+    }
     // Continue a single exact PDF, never a new mailbox source. No extracted
     // text or document is persisted, and the same eligibility checks apply.
     if(attachmentSelection!==null){
@@ -1908,12 +1956,21 @@ function createAiEmailIntakeService({
       throw reject("Fetched source does not match the preserved skipped message.", 409);
     }
     const bodyText = normalizeEmailBody(message);
-    const prepared = await prepareNewDealSource(message, bodyText);
+    // Preserve the existing read-only PDF inspection path; never parse a
+    // spreadsheet masquerading as a PDF or allow a mixed-source staging action.
+    const prepared = await prepareNewDealSource({...message,pdfAttachments:(message.pdfAttachments||[]).filter(a=>!isSpreadsheetAttachment(a))}, bodyText);
     const current = eligible();
     if (current.internetMessageId !== entry.internetMessageId || current.processedAt !== entry.processedAt) {
       throw reject("Source state changed during inspection.", 409);
     }
-    return formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
+    const result=formatSourceInspection({message,bodyText,prepared,current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
+    if(spreadsheetHold(message)){
+      result.attention=recoveryAttention(message);
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:spreadsheetReviewReason;
+      result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};
+    }
+    return result;
   }
 
   function pdfExcerptFingerprint(attachment,text) {
@@ -1927,6 +1984,7 @@ function createAiEmailIntakeService({
     };
     let budget = 24000;
     const attachments = (message.pdfAttachments || []).map((attachment,index) => {
+      if(isSpreadsheetAttachment(attachment))return null;
       const extraction = prepared.pdfExtractions.get(attachment.id || attachment.name);
       const preview = excerpt(extraction?.error ? "" : extraction?.combinedText, Math.min(12000, budget));
       budget -= preview.text.length;
@@ -1936,11 +1994,11 @@ function createAiEmailIntakeService({
         ...(includeOriginalBody && preview.truncated && attachment.contentBytes ? {
           continuation:{index,fingerprint:pdfExcerptFingerprint(attachment,extraction.combinedText),offset:preview.text.length}
         }:{}) };
-    });
-    const unresolved = (message.unresolvedAttachments || []).map(attachment => ({
+    }).filter(Boolean);
+    const unresolved = (message.unresolvedAttachments || []).filter(attachment=>!isSpreadsheetAttachment(attachment)).map(attachment => ({
       name: cleanString(attachment.name, 500), status: "Not parsed"
     }));
-    const notParsed = (message.attachments || []).filter(attachment => !attachment.isPdf).map(attachment => ({
+    const notParsed = (message.attachments || []).filter(attachment => !attachment.isPdf && !isSpreadsheetAttachment(attachment)).map(attachment => ({
       name: cleanString(attachment.name, 500), status: "Not parsed"
     }));
     const audits = (current?.analysisAudits || []).slice(-4).map(audit => ({
@@ -1954,7 +2012,7 @@ function createAiEmailIntakeService({
     return { subject: cleanString(message.subject,500), receivedDateTime: cleanString(message.receivedDateTime,80),
       body: excerpt(bodyText,12000), eligibilityStatus, attention:historicalAttentionForSubject(message.subject),
       ...(includeOriginalBody?{originalBody:excerpt(originalText,12000)}:{}),
-      attachments: [...attachments,...notParsed,...unresolved], audits };
+      attachments: [...attachments,...notParsed,...unresolved,...spreadsheetAttachments(message)], audits };
   }
 
   async function reanalyzeMessage({ user, graphMessageId, expectedInternetMessageId = "", recoverSkipped = false }) {
@@ -2001,6 +2059,7 @@ function createAiEmailIntakeService({
     // Reject rather than reconciling an empty proposal set: an existing pending
     // proposal must remain unchanged when the refreshed source is on hold.
     if (hasSenderIdentityWarning(message, bodyText)) throw Object.assign(new Error(senderIdentityHoldReason), { statusCode: 409 });
+    if (spreadsheetHold(message)) throw Object.assign(new Error(spreadsheetReviewReason), { statusCode: 409 });
     const sourceMessageKey = stateService.messageDedupeKey(message);
     if (typeof sourceProposalSnapshot !== "function" || typeof reconcilePendingSourceOpportunities !== "function") {
       const error = new Error("Atomic source-opportunity reconciliation is not configured.");
