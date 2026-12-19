@@ -8481,7 +8481,7 @@ function getBvConsolidatedBrief(coverage = getBvVisibleCoverage()) {
   if (!currentUser || typeof safety.buildBvConsolidatedBrief !== "function") return null;
   return safety.buildBvConsolidatedBrief({
     proposals: bvBriefLoadedFor === bvTaskScopeKey() ? allAiUpdateProposals : null,
-    coverage, followUp: getBvFollowUpQueue(coverage),
+    coverage, records: getBvCoverageRecords(), followUp: getBvFollowUpQueue(coverage),
     intakeConfig: aiEmailIntakeConfig, intakeRun: latestBvManualRun
   });
 }
@@ -8536,14 +8536,24 @@ function renderBvDailyBrief(coverage = getBvVisibleCoverage()) {
   bvDailyBriefContent.prepend(button, message);
 }
 
-function getBvVisibleCoverage() {
-  const safety = getAiUpdateSafety();
-  if (!currentUser || bvCoverageLoadedFor !== bvTaskScopeKey() || typeof safety.buildBvPortfolioCoverage !== "function") return null;
-  const records = getCompanyCollections(allInvestments).map(record => ({...record,
+function getBvCoverageRecords() {
+  if (!currentUser || bvCoverageLoadedFor !== bvTaskScopeKey()) return null;
+  return getCompanyCollections(allInvestments).map(record => ({...record,
     latest: {...record.latest, entity: normalizeEntityName(record.latest.entity), status: normalizeStatusName(record.latest.status)},
     reportUpdates: (record.reportUpdates || []).map(report => ({...report, entity: normalizeEntityName(report.entity)}))
   }));
-  return safety.buildBvPortfolioCoverage(records);
+}
+function getBvVisibleCoverage() {
+  const safety = getAiUpdateSafety(),records=getBvCoverageRecords();
+  return records&&typeof safety.buildBvPortfolioCoverage==="function"?safety.buildBvPortfolioCoverage(records):null;
+}
+function getBvPendingEvidenceReview(coverage=getBvVisibleCoverage()) {
+  const safety=getAiUpdateSafety();
+  if(!currentUser||bvBriefLoadedFor!==bvTaskScopeKey()||typeof safety.buildBvPendingEvidenceReview!=="function")return null;
+  return safety.buildBvPendingEvidenceReview(coverage,getBvCoverageRecords(),allAiUpdateProposals);
+}
+function bvGapHasLinkedEvidence(evidence,row) {
+  return evidence?.rows.some(item=>item.company===row.company&&item.entity===row.entity)===true;
 }
 
 function publicIssuerCik(row) {
@@ -8892,6 +8902,12 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
     title.textContent="Portfolio by entity";
     summary.append(title);
     executiveReview(summary,coverage,getCompanyCollections(allInvestments));
+    const evidence=getBvPendingEvidenceReview(coverage);
+    const evidenceNote=document.createElement("p");
+    evidenceNote.className="update-meta";
+    evidenceNote.textContent=evidence?evidence.linkedGapCount+" ordinary report-gap positions have "+evidence.pendingCount+" exact-linked pending updates; "+evidence.withoutLinkedCount+" have no qualifying linked pending update in this view. Review pending evidence first; none counts as an approved report.":"Pending-evidence review unavailable until the current proposal inbox loads.";
+    summary.append(evidenceNote);
+    if(evidence)reviewList(summary,"Ordinary report gaps with linked pending evidence",evidence.rows.map(r=>r.company+" · "+r.entity+" · "+r.pendingCount+" pending update(s) · Latest correspondence "+r.latestSourceDate+(r.controlledPeriods.length?" · Controlled historical review: "+r.controlledPeriods.join(", "):" · Period unconfirmed")));
     for(const group of entityOverview(coverage.rows,publicRows)){
       const card=document.createElement("article");
       card.className="digest-preview-item";
@@ -9063,6 +9079,7 @@ function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
   const privateGap=row=>getAiUpdateSafety().bvReportingReviewLane(row)==="private-report-review";
   const ordinaryGaps=queue.gaps.filter(privateGap);
   const separateGaps=queue.gaps.filter(row=>!privateGap(row));
+  const evidence=getBvPendingEvidenceReview(coverage);
   const edit = canEditWorkspace();
   bvFollowUpContent.innerHTML = `
     <p class="update-meta">${escapeHtml(queue.day)} (Central time) • ${queue.actions.length} open portfolio tasks • ${queue.overdue} overdue • ${queue.today} due today • ${queue.blocked} blocked</p>
@@ -9075,8 +9092,8 @@ function renderBvFollowUp(coverage = getBvVisibleCoverage()) {
       <p class="update-meta">${ordinaryGaps.filter(row=>!row.hasReportTask).length} gaps have no open linked task with an explicitly report-related title. This is a review suggestion, not proof that follow-up is required or a contractual due date.</p>
       ${ordinaryGaps.length ? '<div class="digest-preview-list">' + ordinaryGaps.map(row=>`<article class="digest-preview-item">
         <p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p>
-        <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : "Review suggested"}</p>
-        ${edit && !row.hasReportTask ? `<button type="button" class="secondary-button" data-bv-gap-company="${escapeHtml(row.company)}" data-bv-gap-entity="${escapeHtml(row.entity)}">Draft follow-up task</button>` : ""}
+        <p class="update-meta">${escapeHtml(row.coverage === "missing" ? "No dated report recorded" : "Last recorded " + row.date)} • ${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${row.hasReportTask ? "Report-related task already open" : bvGapHasLinkedEvidence(evidence,row) ? "Review linked pending evidence first" : !evidence ? "Pending evidence unavailable; review inbox first" : "Review suggested"}</p>
+        ${edit && !row.hasReportTask && evidence && !bvGapHasLinkedEvidence(evidence,row) ? `<button type="button" class="secondary-button" data-bv-gap-company="${escapeHtml(row.company)}" data-bv-gap-entity="${escapeHtml(row.entity)}">Draft follow-up task</button>` : ""}
       </article>`).join("") + '</div>' : '<p class="update-meta">No gaps in this scope.</p>'}
     </details>
     <details><summary>Separate classification or statement gaps (${separateGaps.length})</summary>
@@ -9123,7 +9140,8 @@ addListener(bvFollowUpContent,"click",event=>{
     beginEditTask(action.id);
   } else if (gapButton) {
     const gap = queue.gaps.find(row=>row.company === gapButton.dataset.bvGapCompany && row.entity === gapButton.dataset.bvGapEntity && !row.hasReportTask && getAiUpdateSafety().bvReportingReviewLane(row)==="private-report-review");
-    if (!gap) return;
+    const evidence=getBvPendingEvidenceReview();
+    if (!gap||!evidence||bvGapHasLinkedEvidence(evidence,gap)) return;
     openBvTaskDraft({title:"Review report coverage — " + gap.company,company:gap.company,entity:gap.entity,
       description:(gap.coverage === "missing" ? "No dated report is recorded in the app." : "Latest recorded report: " + gap.date + ".") +
       " Check whether a newer report exists and follow up if appropriate. " + (gap.status === "Approved" ? "Confirm current funding/holding status before outreach." : "")});
