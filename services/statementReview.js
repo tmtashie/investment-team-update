@@ -12,7 +12,8 @@ function statementScope(pdf) {
     if(/\b(?:partner.s? capital account statement|capital account statement|statement of (?:partner.s? |investor.s? )?capital account|individual partner statement)\b/i.test(text))mark("Partner account");
     if(/\b(?:consolidated financial statements|financial statements|statement of assets and liabilities|balance sheets?)\b/i.test(text))mark("Financial statements");
     if(/\b(?:quarterly report|investor letter|quarterly update)\b/i.test(text))mark("Issuer report");
-    for(const m of text.matchAll(/\b(?:investor(?: name)?|limited partner(?: name)?|partner name|account name|shareholder)\s*[:\-]\s*(Beaman Ventures|Lee (?:A\.? )?Beaman)\b/gi)){
+    if(/\b(?:investment summary file|valuation (?:statement|report|summary)|appraisal report)\b/i.test(text))mark("Investment summary or valuation");
+    for(const m of text.matchAll(/\b(?:investor(?:s|\(s\))?(?: name)?|limited partner(?: name)?|partner name|account name|shareholder)\s*[:\-]\s*(Beaman Ventures|Lee (?:A\.? )?Beaman)\b/gi)){
       owners.add(/^Lee/i.test(m[1])?"Lee Beaman":"Beaman Ventures");
       pages.add(page.pageNumber);
     }
@@ -35,7 +36,7 @@ function statementEvidence(pdf){
   const topics=[
     ["Owner and vehicle",/\b(?:investor|limited partner|partner name|account name|fund name|shareholder|investment summary|partnership)\b/i],
     ["Period",/\b(?:as of|period ended|quarter ended|year ended|Q[1-4]|[1-4]Q\d{2}|20\d\d)\b/i],
-    ["Balances",/\b(?:capital account|balance|net asset value|NAV|fair value|implied value|equity)\b/i],
+    ["Balances",/\b(?:capital account|balance|net asset value|NAV|fair (?:market )?value|implied value|valuation|appraisal|equity)\b/i],
     ["Capital flows",/\b(?:contributions?|distributions?|capital returned|commitments?|capital called|paid.in)\b/i],
     ["Operations",/\b(?:revenue|EBITDA|operating income|net income|net loss|profit)\b/i]
   ];
@@ -93,7 +94,8 @@ function historicalEvidence(pdf,message,attachment){
     message.pdfAttachments.filter(a=>(a.id||a.name)===attachment.id).length!==1)return null;
   try{
     const evidence=statementEvidence(pdf);
-    return {limited:evidence.limited,operating:evidence.operating,...(evidence.quarter?{quarter:evidence.quarter}:{}),sections:evidence.sections.filter(s=>s.items.length)};
+    const scope=statementScope(pdf);
+    return {...(scope.pages.length?{scope}:{}),limited:evidence.limited,operating:evidence.operating,...(evidence.quarter?{quarter:evidence.quarter}:{}),sections:evidence.sections.filter(s=>s.items.length)};
   }catch{return null;}
 }
 module.exports={statementScope,statementReview,statementEvidence,historicalEvidence};
