@@ -1075,6 +1075,76 @@
     };
   }
 
+  const inspectionLabels=Object.freeze({
+    "controlled-report":"Controlled report preview",
+    "shared-issuer":"Shared issuer report",
+    "portal":"Document availability notice",
+    "funding":"Funding notice",
+    "separate-document":"Separate document review",
+    "report-needs-review":"Report needs source verification",
+    "other":"Other correspondence / source review"
+  });
+
+  // A session inventory is not an approved report or an authorization to
+  // stage. Never retain originals, amounts, raw source IDs, or recovery tokens.
+  function sessionInspectionRow(result,coverage) {
+    if(!/^[a-f0-9]{64}$/.test(result?.sourceReviewKey||"") || result.attachmentExcerpt)return null;
+    const report=inspectedReport(result);
+    const guide=historicalReviewGuide(result,coverage);
+    const identity=result.investmentIdentity;
+    const shared=identity?.status==="shared-report" && Array.isArray(identity.positions) ?
+      identity.positions.filter(p=>typeof p?.company==="string"&&typeof p?.entity==="string").slice(0,20)
+        .map(p=>({company:p.company,entity:p.entity})):null;
+    const row=report||{company:"",entity:"",period:"",date:reportCalendarDate(result.receivedDateTime),
+      subject:String(result.subject||"Untitled correspondence").slice(0,180),
+      hold:String(result.recoveryPreview?.reason||identity?.reason||result.attention?.label||
+        "Read-only correspondence — no controlled report preview").slice(0,240)};
+    let category="other";
+    if(result.attention?.kind==="funding-action")category="funding";
+    else if(guide?.portal||result.attention?.kind==="portal-notice")category="portal";
+    else if(shared?.length)category="shared-issuer";
+    else if(result.attention?.kind==="inspection-hold")category="separate-document";
+    else if(report && !row.hold && result.recoveryPreview?.status==="preview-only")category="controlled-report";
+    else if(report||result.attention?.kind==="portfolio-report")category="report-needs-review";
+    if(shared?.length){row.shared=shared;row.hold=String(identity.reason||"Shared issuer report — owner-specific figures not established").slice(0,240);}
+    if(category!=="controlled-report"&&!row.hold)row.hold="Separate source verification required";
+    if(row.hold&&guide)row.guide=guide;
+    const types=new Set(),owners=new Set();
+    for(const a of (Array.isArray(result.attachments)?result.attachments:[]).slice(0,20)){
+      if(a?.status!=="Extracted")continue;
+      for(const t of (Array.isArray(a.evidence?.scope?.types)?a.evidence.scope.types:[]))
+        if(["Partner account","Financial statements","Issuer report","Investment summary or valuation"].includes(t))types.add(t);
+      for(const o of (Array.isArray(a.evidence?.scope?.owners)?a.evidence.scope.owners:[]))
+        if(["Lee Beaman","Beaman Ventures"].includes(o))owners.add(o);
+    }
+    return {...row,category,documentCues:{types:[...types],owners:[...owners]}};
+  }
+
+  function sessionInspectionSummary(rows) {
+    const reviewed=reviewInspections(rows);
+    const counts=Object.fromEntries(Object.keys(inspectionLabels).map(k=>[k,0]));
+    for(const r of reviewed)counts[Object.hasOwn(inspectionLabels,r.category)?r.category:"other"]++;
+    return {total:reviewed.length,ready:reviewed.filter(r=>r.category==="controlled-report"&&!r.hold).length,
+      groups:Object.entries(counts).filter(([,count])=>count>0).map(([category,count])=>({category,count,label:inspectionLabels[category]}))};
+  }
+  function formatSessionInspectionSummary(rows){
+    const summary=sessionInspectionSummary(rows);
+    const lines=["HISTORICAL SOURCE REVIEW — SESSION ONLY","Read-only metadata summary; not approved reporting, verified ownership, or complete mailbox coverage.",
+      summary.total+" inspected sources; "+summary.ready+" unheld controlled report previews.",
+      ...summary.groups.map(g=>g.label+": "+g.count),"","SOURCE REVIEW ENTRIES"];
+    for(const row of reviewInspections(rows)){
+      const category=Object.hasOwn(inspectionLabels,row.category)?inspectionLabels[row.category]:inspectionLabels.other;
+      const positions=row.shared?.length?row.shared.map(p=>p.company+" / "+p.entity).join("; "):
+        row.company&&row.entity?row.company+" / "+row.entity:"No unique holding established";
+      const period=/^Q[1-4] 20\d{2}$/.test(row.period||"")?" | "+row.period:"";
+      const owners=(row.documentCues?.owners||[]).filter(o=>["Lee Beaman","Beaman Ventures"].includes(o));
+      lines.push((row.date||"Date unavailable")+" | "+category+" | "+positions+period+
+        (row.hold?" | Review required":" | Unheld preview")+(owners.length?" | Unverified owner-name cues: "+owners.join(", "):""));
+    }
+    lines.push("Original subjects, sender addresses, filenames, message IDs, review keys, selection tokens and financial excerpts omitted. Reinspect the original before taking any action.");
+    return lines.join("\n");
+  }
+
   function reviewInspections(rows) {
     const keys = rows.map(r => r.reviewKey ? "hint:"+r.reviewKey : r.company && r.entity && r.period ?
       JSON.stringify([r.company,r.entity,r.period].map(s=>s.trim().toLowerCase().replace(/\s+/g," "))) : null);
@@ -1121,6 +1191,7 @@
 
   const api = {
     historicalReviewGuide,
+    sessionInspectionRow, sessionInspectionSummary, formatSessionInspectionSummary,
     recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
