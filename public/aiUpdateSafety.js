@@ -1120,6 +1120,45 @@
     return {...row,category,documentCues:{types:[...types],owners:[...owners]}};
   }
 
+  // Keep only bounded scan metadata, never selection tokens, subjects or message IDs.
+  function historicalWindowRow(result) {
+    if(result?.source!=="historical-metadata-only"||!Array.isArray(result.messages))return null;
+    const {fromDate,throughDate}=result.window||{};
+    const day=value=>{
+      if(typeof value!=="string"||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return null;
+      const ms=Date.parse(value+"T00:00:00Z");
+      return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value?ms/86400000:null;
+    };
+    const from=day(fromDate),through=day(throughDate);
+    if(from===null||through===null||through<from||through-from>=30||
+      typeof result.scanLimitReached!=="boolean"||
+      ![result.configuredSenderCount,result.scannedMessages,result.pagesScanned,result.messages.length].every(n=>Number.isSafeInteger(n)&&n>=0)||
+      result.messages.length>result.scannedMessages)return null;
+    return {fromDate,throughDate,from,through,partial:result.scanLimitReached,
+      senderCount:result.configuredSenderCount,scanned:result.scannedMessages,pages:result.pagesScanned,candidates:result.messages.length};
+  }
+  function historicalWindowSummary(rows) {
+    const unique=new Map();
+    for(const row of rows)unique.set(row.fromDate+"|"+row.throughDate,row);
+    const windows=[...unique.values()].sort((a,b)=>b.from-a.from||b.through-a.through);
+    const finishedDays=new Set(),partialDays=new Set();
+    for(const row of windows)for(let n=row.from;n<=row.through;n++)
+      (row.partial?partialDays:finishedDays).add(n);
+    for(const n of finishedDays)partialDays.delete(n);
+    return {windows,finished:windows.filter(r=>!r.partial).length,partial:windows.filter(r=>r.partial).length,
+      finishedDays:finishedDays.size,partialOnlyDays:partialDays.size,zeroCandidates:windows.filter(r=>!r.partial&&!r.candidates).length};
+  }
+  function formatHistoricalWindowSummary(rows) {
+    const s=historicalWindowSummary(rows);
+    return ["HISTORICAL DATE WINDOW REVIEW — SESSION ONLY",
+      s.windows.length+" distinct date ranges; "+s.finished+" bounded scans finished; "+s.partial+" partial scans.",
+      s.finishedDays+" distinct calendar days in finished bounded scans; "+s.partialOnlyDays+" partial-only calendar days.",
+      s.zeroCandidates+" finished ranges with zero eligible candidates. No candidates does not mean no reports exist.",
+      "Scan counts are snapshots of the configured folder and sender scope at each scan. Overlapping candidate and metadata counts must not be summed. Finished scans do not establish complete email or portfolio coverage.",
+      ...s.windows.map(r=>r.fromDate+" through "+r.throughDate+" Central | "+(r.partial?"PARTIAL — narrow and rescan":"Bounded scan finished")+" | "+r.senderCount+" configured addresses | "+r.pages+" pages | "+r.scanned+" metadata rows | "+r.candidates+" eligible candidates"),
+      "Session only; no saved records, addresses, subjects, identifiers, tokens, attachments or financial excerpts."].join("\n");
+  }
+
   function sessionInspectionSummary(rows) {
     const reviewed=reviewInspections(rows);
     const counts=Object.fromEntries(Object.keys(inspectionLabels).map(k=>[k,0]));
@@ -1192,6 +1231,7 @@
   const api = {
     historicalReviewGuide,
     sessionInspectionRow, sessionInspectionSummary, formatSessionInspectionSummary,
+    historicalWindowRow, historicalWindowSummary, formatHistoricalWindowSummary,
     recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,

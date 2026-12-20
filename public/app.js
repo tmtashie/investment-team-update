@@ -7903,6 +7903,12 @@ function mountReportReview(host) {
       }catch{if(copyStatus.isConnected)copyStatus.textContent="Clipboard unavailable. Review the list below.";}
     };
     panel.append(copy,copyStatus);
+    const fallback=document.createElement("details"),fallbackTitle=document.createElement("summary"),safeText=document.createElement("pre");
+    fallbackTitle.textContent="View metadata-only summary";
+    safeText.className="update-meta";safeText.style && (safeText.style.whiteSpace="pre-wrap");
+    safeText.textContent=getAiUpdateSafety().formatSessionInspectionSummary([...records.values()]);
+    fallback.append(fallbackTitle,safeText);
+    panel.append(fallback);
     const portals=rows.filter(row=>row.category==="portal").length;
     const ambiguous=rows.filter(row=>row.guide?.clues.length>1).length;
     if(portals||ambiguous) {
@@ -8071,6 +8077,49 @@ function mountRecoveryBatch(host) {
   };
 }
 
+function mountHistoricalWindowReview(host) {
+  const owner=currentUser.email, windows=new Map();
+  const panel=document.createElement("details");
+  panel.id="bvHistoricalWindowReview";
+  host.append(panel);
+  const active=()=>panel.isConnected&&isMasterEditor()&&currentUser.email===owner;
+  function draw() {
+    panel.replaceChildren();
+    panel.hidden=!windows.size;
+    if(!windows.size)return;
+    const summary=getAiUpdateSafety().historicalWindowSummary([...windows.values()]);
+    const heading=document.createElement("summary");
+    heading.textContent="Historical date windows • "+summary.windows.length+" ranges • "+summary.finished+" finished • "+summary.partial+" partial";
+    panel.append(heading);
+    const add=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;panel.append(el);return el;};
+    add("p","Session-only window snapshots. Rescanning the same date range replaces its previous snapshot. No search runs from this list, no records are saved, and no coverage is approved.");
+    add("p",summary.finishedDays+" distinct days in finished bounded scans • "+summary.partialOnlyDays+" partial-only days • "+summary.zeroCandidates+" finished ranges with zero candidates.");
+    add("p","Finished scans are not proof of complete mailbox coverage. Overlapping message and candidate counts must not be summed. Narrow partial scans manually; zero candidates does not establish that no report exists.");
+    const pre=add("pre",getAiUpdateSafety().formatHistoricalWindowSummary([...windows.values()]));
+    pre.className="update-meta";
+    pre.style.whiteSpace="pre-wrap";
+    const copy=add("button","Copy date-window summary");
+    copy.type="button";copy.className="secondary-button";copy.disabled=!navigator.clipboard?.writeText;
+    const status=add("p","Metadata only. No source text, senders, IDs, or financial details.");
+    status.setAttribute("role","status");
+    copy.onclick=async()=>{
+      if(!active()||!copy.isConnected||!navigator.clipboard?.writeText)return;
+      try {
+        await navigator.clipboard.writeText(getAiUpdateSafety().formatHistoricalWindowSummary([...windows.values()]));
+        if(status.isConnected)status.textContent="Date-window summary copied. No records saved or email sent.";
+      } catch {if(status.isConnected)status.textContent="Clipboard unavailable; select and copy the visible summary above.";}
+    };
+  }
+  panel.recordWindow=result=>{
+    if(!active())return;
+    const row=getAiUpdateSafety().historicalWindowRow(result);
+    if(!row)return;
+    windows.set(row.fromDate+"|"+row.throughDate,row);
+    draw();
+  };
+  draw();
+}
+
 function resetBvHistoricalPreview() {
   document.getElementById("bvManualQuarterReview")?.remove();
   bvHistoricalPreviewGeneration++;
@@ -8099,6 +8148,7 @@ function syncBvHistoricalPreviewControls() {
     workbookScopeReviewPanel(host);
     mountRecoveryBatch(host);
     mountReportReview(host);
+    mountHistoricalWindowReview(host);
   }
   const today=getAiUpdateSafety().reportCalendarDate?.(new Date().toISOString());
   if (today) {
@@ -8309,6 +8359,7 @@ addListener(bvHistoricalPreviewButton,"click",async()=>{
     if (!current()) return;
     if (result.source!=="historical-metadata-only" || !Array.isArray(result.messages) || !result.window) throw new Error("Historical preview unavailable.");
     renderBvHistoricalPreview(result);
+    document.getElementById("bvHistoricalWindowReview")?.recordWindow(result);
   } catch(error) {
     if (current()) bvHistoricalPreviewOutput.textContent=error.message||"Historical preview unavailable. No records changed.";
   } finally {
