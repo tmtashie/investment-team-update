@@ -7879,14 +7879,31 @@ function mountReportReview(host) {
     panel.hidden = !records.size;
     if (!records.size) return;
     const rows = getAiUpdateSafety().reviewInspections([...records.values()]);
+    const summary = getAiUpdateSafety().sessionInspectionSummary([...records.values()]);
     const held = rows.filter(row=>row.hold).length;
     const heading = document.createElement("summary");
-    heading.textContent = "Inspected reports • "+(rows.length-held)+" for source review • "+held+" held";
+    heading.textContent = "Inspected historical sources • "+summary.total+" inspected • "+summary.ready+" unheld controlled previews • "+held+" held";
     panel.append(heading);
     const note = document.createElement("p");
-    note.textContent = "Session snapshots across date windows. Reinspect each original before staging. Clearing this list does not change any records.";
+    note.textContent = "Session-only source snapshots across date windows. Reinspecting the same exact source replaces its row while the server instance remains the same. No approved coverage or saved marks change. Reinspect the original before staging.";
     panel.append(note);
-    const portals=rows.filter(row=>row.guide?.portal).length;
+    const tally=document.createElement("p");
+    tally.textContent=summary.groups.map(g=>g.label+": "+g.count).join(" • ");
+    panel.append(tally);
+    const copy=document.createElement("button"),copyStatus=document.createElement("p");
+    copy.type="button";copy.className="secondary-button";copy.textContent="Copy session review summary";
+    copy.disabled=!navigator.clipboard?.writeText;
+    copyStatus.setAttribute("role","status");
+    copyStatus.textContent="Metadata only; excludes subjects, senders, filenames, IDs, tokens and financial excerpts. No email is sent.";
+    copy.onclick=async()=>{
+      if(!panel.isConnected||!isMasterEditor()||currentUser.email!==owner||!navigator.clipboard?.writeText)return;
+      try{
+        await navigator.clipboard.writeText(getAiUpdateSafety().formatSessionInspectionSummary([...records.values()]));
+        if(copyStatus.isConnected)copyStatus.textContent="Session review summary copied. No records were saved or email sent.";
+      }catch{if(copyStatus.isConnected)copyStatus.textContent="Clipboard unavailable. Review the list below.";}
+    };
+    panel.append(copy,copyStatus);
+    const portals=rows.filter(row=>row.category==="portal").length;
     const ambiguous=rows.filter(row=>row.guide?.clues.length>1).length;
     if(portals||ambiguous) {
       const summary=document.createElement("p");
@@ -7904,7 +7921,7 @@ function mountReportReview(host) {
         return el;
       };
       line(overview,"h4","Historical review by holding");
-      line(overview,"p","Quarter lists show unheld previews only, not approved reports. Gaps refer only to this session. "+plan.unmatched+" sources not linked to a unique visible private position.");
+      line(overview,"p","Quarter lists show unheld previews only, not approved reports. Gaps refer only to this session. "+plan.unmatched+" review entries without a unique visible private-position link.");
       for(const group of plan.reviewed) {
         const item=line(overview,"article","");
         item.className="digest-preview-item";
@@ -7928,6 +7945,12 @@ function mountReportReview(host) {
       const decision = document.createElement("p");
       decision.textContent = row.hold ? "Held: "+row.hold : "Review original passages";
       item.append(title,source,decision);
+      if(row.documentCues?.types.length||row.documentCues?.owners.length){
+        const cues=document.createElement("p");
+        cues.textContent="Document heading cues only: "+(row.documentCues.types.join("; ")||"Type unconfirmed")+
+          " • Unverified owner-name cues: "+(row.documentCues.owners.join("; ")||"None found");
+        item.append(cues);
+      }
       if (row.shared) {
         for(const position of row.shared) {
           const owner=document.createElement("p");
@@ -7949,18 +7972,20 @@ function mountReportReview(host) {
     }
     const clear = document.createElement("button");
     clear.type = "button";
-    clear.textContent = "Clear inspected reports";
+    clear.textContent = "Clear session inspection list";
     clear.onclick = () => { records.clear(); draw(); };
     panel.append(clear);
   }
   const attempts = new Set();
   const groupOf = row => JSON.stringify([row.company,row.entity,row.period].map(s=>s.trim().toLowerCase().replace(/\s+/g," ")));
   const attemptNotice = "Staging attempted this session — check the pending inbox";
-  const keyFor = (token,result) => result.recoveryPreview?.previewFingerprint || token;
+  const keyFor = result => /^[a-f0-9]{64}$/.test(result?.sourceReviewKey||"") ? result.sourceReviewKey : "";
   panel.reserveReport = (token,result) => {
-    const key = keyFor(token,result);
+    const key = keyFor(result);
     const row = records.get(key);
-    if (!row || !panel.isConnected || !isMasterEditor() || currentUser.email !== owner)
+    if (!row || !panel.isConnected || !isMasterEditor() || currentUser.email !== owner ||
+      row.selectionToken!==token || row.previewFingerprint!==result.recoveryPreview?.previewFingerprint ||
+      row.category!=="controlled-report")
       return "Reinspect this source before staging.";
     const reviewed = getAiUpdateSafety().reviewInspections([...records].map(([id,r])=>({...r,id})));
     const current = reviewed.find(r=>r.id===key);
@@ -7974,25 +7999,15 @@ function mountReportReview(host) {
   };
   panel.recordInspection = (token,result) => {
     if (!panel.isConnected || !isMasterEditor() || currentUser.email !== owner || !token) return;
-    const safety=getAiUpdateSafety();
-    let row=safety.inspectedReport(result);
-    const shared=result.investmentIdentity?.status==="shared-report" ? result.investmentIdentity.positions : null;
-    if(row && shared?.length) {
-      records.set(token,{...row,shared,hold:result.investmentIdentity.reason});
-      draw();
-      return;
+    const key=keyFor(result);
+    if(!key)return;
+    const row=getAiUpdateSafety().sessionInspectionRow(result,typeof getBvVisibleCoverage==="function"?getBvVisibleCoverage():null);
+    if(row){
+      if(!row.hold&&attempts.has(groupOf(row)))row.hold=attemptNotice;
+      // Tokens/fingerprints stay in this live panel solely for the exact
+      // staging reservation check; neither is shown or copied in the summary.
+      records.set(key,{...row,selectionToken:token,previewFingerprint:result.recoveryPreview?.previewFingerprint});
     }
-    const guide=safety.historicalReviewGuide?.(result,typeof getBvVisibleCoverage==="function"?getBvVisibleCoverage():null);
-    if (guide?.portal && !result.recoveryPreview?.previewFingerprint && !row) {
-      row={company:"",entity:"",period:"",subject:String(result.subject||"").slice(0,180),
-        date:safety.reportCalendarDate(result.receivedDateTime),hold:"Portal notice — source document required"};
-    }
-    if (row?.hold && guide) row.guide=guide;
-    const key = keyFor(token,result);
-    if (row) {
-      if (!row.hold && attempts.has(groupOf(row))) row.hold = attemptNotice;
-      records.set(key,row);
-    } else records.delete(token);
     draw();
   };
   draw();

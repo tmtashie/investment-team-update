@@ -335,3 +335,20 @@ test("document heading cues preserve plural owner labels without asserting uniqu
     {types:["Investment summary or valuation"],owners:["Lee Beaman","Beaman Ventures"],pages:[1,2]});
   assert.deepEqual(statementScope({pages:[{pageNumber:1,text:"Mention of Lee A. Beaman and Beaman Ventures in correspondence"}]}),{types:[],owners:[],pages:[]});
 });
+
+test("exact historical inspection returns a stable viewer-and-source scoped display key, not an access token",async()=>{
+  const f=fixture({warning:"",withPdf:false});
+  f.message.subject="Example Account Statement is Now Available";
+  const first=await f.service.inspectHistoricalSource({user,candidate:f.candidate,now});
+  const repeat=await f.service.inspectHistoricalSource({user,candidate:{...f.candidate},now});
+  assert.match(first.sourceReviewKey,/^[a-f0-9]{64}$/);
+  assert.equal(first.sourceReviewKey,repeat.sourceReviewKey);
+  const other=await f.service.inspectHistoricalSource({user:{...user,email:"another@example.test"},candidate:f.candidate,now});
+  assert.notEqual(other.sourceReviewKey,first.sourceReviewKey);
+  // Exact duplicate subject/date but different original source.
+  f.message.id="message-2";f.message.internetMessageId="<message-2@example.test>";
+  const distinct=await f.service.inspectHistoricalSource({user,candidate:{...f.candidate,graphMessageId:f.message.id,internetMessageId:f.message.internetMessageId},now});
+  assert.notEqual(distinct.sourceReviewKey,first.sourceReviewKey);
+  await assert.rejects(f.service.inspectHistoricalSource({user,candidate:{...f.candidate,graphMessageId:first.sourceReviewKey},now}));
+  assertNoAnalysis(f);
+});

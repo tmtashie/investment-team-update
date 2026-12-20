@@ -829,6 +829,9 @@ function createAiEmailIntakeService({
   senderInvestmentScopes = "",
   sharedAdvisorSenders = ""
 }) {
+  // Opaque, viewer-specific identity for the in-memory inspection list.
+  // It only deduplicates display rows and is never accepted as an access token.
+  const inspectionReviewSalt=crypto.randomBytes(32);
   const senderAllowlist = normalizeSenderList(allowedSenders);
   const domainAllowlist = normalizeSenderList(allowedDomains);
   const senderScopeRules = parseSenderInvestmentScopes(senderInvestmentScopes);
@@ -1784,7 +1787,14 @@ function createAiEmailIntakeService({
   // New, failed/stale and previously skipped sources can be inspected without
   // reserving a source, invoking AI, saving an attachment, or staging a proposal.
   async function inspectHistoricalSource({user,candidate,now=new Date(),attachmentSelection=null}={}) {
-    return inspectHistoricalSourceInternal({user,candidate,now,attachmentSelection});
+    const result=await inspectHistoricalSourceInternal({user,candidate,now,attachmentSelection});
+    if(attachmentSelection!==null)return result;
+    // Only after the original service has revalidated and inspected the exact
+    // source. Duplicate subjects/timestamps may represent different emails.
+    const sourceReviewKey=crypto.createHmac("sha256",inspectionReviewSalt)
+      .update(JSON.stringify([user.email,candidate.graphMessageId,candidate.internetMessageId,
+        cleanString(candidate.sender,320).toLowerCase(),Date.parse(candidate.receivedDateTime)])).digest("hex");
+    return {...result,sourceReviewKey};
   }
   async function stageHistoricalReportPreview({user,candidate,previewFingerprint,confirm,now=new Date()}={}) {
     if(user?.role!=="master-editor")throw Object.assign(Error("Master Editor access is required."),{statusCode:403});
