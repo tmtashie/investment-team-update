@@ -275,6 +275,44 @@ function valuationReviewHold(message){
     Array.isArray(message?.[key])&&message[key].some(a=>valuationTitle(a?.name||a?.filename)));
 }
 
+// Abbreviated member updates are report-discovery cues, not generic intake
+// instructions. The candidate may be inspected but never processed/staged on
+// the basis of initials or a filename date.
+const memberReportHoldReason="Abbreviated quarterly member report — inspect the original and independently verify the legal holding, owner and period; historical analysis and staging are disabled.";
+function memberReportTitle(value) {
+  return /^(?:(?:fw|fwd|re):\s*)*([a-z]{3,5})\s+Q([1-4])(?:\s+20\d{2})?\s+Member\s+(?:Update|Report|Letter)$/i.exec(cleanString(value,500));
+}
+function memberReportIdentity({message,prepared,investments,visibleIds,allowsOwner=()=>false}) {
+  const unresolved=reason=>({status:"unresolved",reason});
+  const title=memberReportTitle(message?.subject);
+  if(!title||/^(?:fw|fwd|re):/i.test(message.subject))return unresolved("Forwarded or replied member report requires direct original-source verification.");
+  const acronym=title[1].toLowerCase(),q=Number(title[2]);
+  const norm=s=>cleanString(s,3000).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const has=(text,term)=>(" "+norm(text)+" ").includes(" "+term+" ");
+  const initials=value=>{
+    const name=norm(value).replace(/\s+(?:llc|inc|corp|corporation|ltd|lp)$/,"");
+    const words=name.split(" ");
+    return words.length>=3&&words.length<=5&&words.every(w=>/^[a-z]+$/.test(w))?words.map(w=>w[0]).join(""):"";
+  };
+  // Include hidden, inactive and other-owner records in ambiguity screening.
+  const rows=(Array.isArray(investments)?investments:[]).filter(r=>initials(r?.company)===acronym);
+  if(rows.length!==1)return unresolved("Initials do not identify exactly one saved holding across owners.");
+  const row=rows[0],sender=normalizeEmail(message.sender),contact=normalizeEmail(row.contactEmail);
+  if(!row.id||!visibleIds.has(row.id)||!allowsOwner(row.id)||!strictContactDomain(sender)||sender!==contact||
+     !["Lee Beaman","Beaman Ventures"].includes(row.entity)||row.isWatchlistOnly||
+     !["Approved","Funded","Active","Partially Realized"].includes(row.status))return unresolved("The saved contact, holding status, visibility or configured scope does not corroborate the member report.");
+  const docs=prepared?.source?.attachments||[];
+  const pdfs=docs.filter(doc=>/\.pdf$/i.test(doc?.name)&&has(doc.name,acronym)&&
+     has(doc.name,"q"+q)&&/\bmember (?:update|report|letter)\b/i.test(norm(doc.name))&&
+     typeof doc.text==="string"&&doc.text.length>=80&&doc.text.length<60000&&
+     (has(doc.text.slice(0,3000),acronym)||has(doc.text.slice(0,3000),norm(row.company))));
+  if(pdfs.length!==1||docs.length!==1||(message.pdfAttachments||[]).length!==1||(message.attachments||[]).length>1||(message.unresolvedAttachments||[]).length||(message.skippedAttachments||[]).length)
+    return unresolved("One extracted member-report PDF must corroborate the initials and quarter, without unresolved or competing attachments.");
+  return {status:"candidate",company:cleanString(row.company,200),entity:row.entity,
+    evidence:"Initials of one saved company match the direct member-report title and extracted PDF; the actual sender exactly matches its saved contact.",
+    reason:"Read-only identity cue only. Confirm the legal holding and the reporting year/period from original evidence; sender authenticity and investor-specific figures are not established. No proposal or record change."};
+}
+
 function recoveryAttention(message){
   const workbook=spreadsheetHold(message) || String(message?.dispositionReason||"").includes(spreadsheetReviewReason);
   const subjectAttention=historicalAttentionForSubject(message.subject);
@@ -307,6 +345,7 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:distribution notice|capital account statement|capital account report)\b/i.test(value)) {
     return {kind:"fund-notice",priority:2,label:"Possible fund notice — review"};
   }
+  if(memberReportTitle(value))return {kind:"inspection-hold",priority:2,label:"Abbreviated member report — inspect original and verify holding"};
   if (/\b(?:investor (?:updates?|letters?|reports?|meetings?)|shareholder letters?|portfolio updates?|quarterly (?:reports?|updates?|letters?)|annual (?:reports?|updates?|letters?)|newsletters?)\b/i.test(value)) {
     return {kind:"portfolio-report",priority:3,label:"Possible portfolio reporting — verify relevance"};
   }
@@ -1058,6 +1097,7 @@ function createAiEmailIntakeService({
     if (hasSenderIdentityWarning(message, bodyText)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:senderIdentityHoldReason}]};
     if (spreadsheetHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:spreadsheetReviewReason}]};
     if (valuationReviewHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:valuationReviewReason}]};
+    if(memberReportTitle(message.subject))return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:memberReportHoldReason}]};
     const forward = applyForwardedReviewPolicy ? forwardedReviewPolicy(message,{historical:historicalForwardedReview}) : {mode:"normal"};
     if (forward.mode === "review") return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:forward.reason}]};
     if (forward.mode === "existing-only") {
@@ -1892,6 +1932,7 @@ function createAiEmailIntakeService({
       return result;
     }
     if(stageFingerprint!==null && valuationReviewHold(message))throw reject(valuationReviewReason);
+    if(stageFingerprint!==null && memberReportTitle(message.subject))throw reject(memberReportHoldReason);
     // Continue a single exact PDF, never a new mailbox source. No extracted
     // text or document is persisted, and the same eligibility checks apply.
     if(attachmentSelection!==null){
@@ -1925,6 +1966,16 @@ function createAiEmailIntakeService({
       result.attention=recoveryAttention(message);
       result.investmentIdentity={status:"unresolved",reason:valuationReviewReason};
       result.recoveryPreview={status:"blocked",reason:valuationReviewReason};
+    }else if(memberReportTitle(message.subject)){
+      result.attention=recoveryAttention(message);
+      result.recoveryPreview={status:"blocked",reason:memberReportHoldReason};
+      try{
+        const investments=readInvestments();
+        const visibleIds=new Set(filterInvestmentsForUser(investments,user).map(r=>r.id));
+        result.investmentIdentity=memberReportIdentity({message,prepared,investments,visibleIds,allowsOwner:id=>allowsHolding(message.sender,id)});
+      }catch{
+        result.investmentIdentity={status:"unresolved",reason:"Saved holding/contact scope could not be checked."};
+      }
     }else if(reviewed){
       result.attention=recoveryAttention(message);
       result.investmentIdentity={status:"unresolved",reason:"Verify the original source and holding."};
@@ -2102,6 +2153,12 @@ function createAiEmailIntakeService({
       result.investmentIdentity={status:"unresolved",reason};
       result.recoveryPreview={status:"blocked",reason};
       result.historicalAnalysisAllowed=false;
+    }else if(memberReportTitle(message.subject)){
+      result.attention=recoveryAttention(message);
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:memberReportHoldReason;
+      result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};
+      result.historicalAnalysisAllowed=false;
     }else if(spreadsheetHold(message)){
       result.attention=recoveryAttention(message);
       const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:spreadsheetReviewReason;
@@ -2202,6 +2259,7 @@ function createAiEmailIntakeService({
     if (spreadsheetHold(message)) throw Object.assign(new Error(spreadsheetReviewReason), { statusCode: 409 });
     if (historicalTransactionHold(message)) throw Object.assign(new Error(historicalTransactionHoldReason), {statusCode:409});
     if (valuationReviewHold(message)) throw Object.assign(new Error(valuationReviewReason), {statusCode:409});
+    if(memberReportTitle(message.subject))throw Object.assign(new Error(memberReportHoldReason),{statusCode:409});
     const sourceMessageKey = stateService.messageDedupeKey(message);
     if (typeof sourceProposalSnapshot !== "function" || typeof reconcilePendingSourceOpportunities !== "function") {
       const error = new Error("Atomic source-opportunity reconciliation is not configured.");
@@ -2351,6 +2409,7 @@ module.exports = {
   forwardedReviewPolicy,
   resolveForwardedPortfolioMatch,
   historicalReportIdentity,
+  memberReportIdentity,
   historicalQuarterLabels,
   historicalReportPassages,
   historicalRecoveryPreview
