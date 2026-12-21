@@ -1061,6 +1061,15 @@
         company:"",entity:"",period:"",reviewKey:supplement.key,
         hold:supplement.label+" — review only. "+(result.recoveryPreview?.reason || result.investmentIdentity?.reason || "No verified staging preview.")};
     }
+    if(result?.attention?.kind==="inspection-hold" &&
+       result.recoveryPreview?.status==="blocked" &&
+       result.attention.label==="Abbreviated member report — inspect original and verify holding"){
+      const identity=result.investmentIdentity;
+      const matched=identity?.status==="candidate"&&identity.company&&["Lee Beaman","Beaman Ventures"].includes(identity.entity);
+      return {date:reportCalendarDate(result.receivedDateTime),subject:String(result.subject||"Member report").slice(0,180),
+        company:matched?identity.company:"",entity:matched?identity.entity:"",period:"",
+        hold:String(result.recoveryPreview.reason||"Member report — inspection only").slice(0,240)};
+    }
     if (result?.attention?.kind !== "portfolio-report") return null;
     const identity = result.investmentIdentity;
     const preview = result.recoveryPreview;
