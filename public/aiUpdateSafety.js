@@ -402,12 +402,14 @@
     const gaps=allGaps.filter(r=>bvReportingReviewLane(r)==="private-report-review");
     if(evidence.ordinaryGapCount!==gaps.length||evidence.linkedGapCount!==pending.size||
        evidence.withoutLinkedCount!==gaps.length-pending.size||evidence.pendingCount!==evidence.rows.reduce((sum,r)=>sum+r.pendingCount,0))return null;
-    const allowedRoutes=new Set(["configured-route","shared-advisor-only","no-known-route"]);
+    const allowedRoutes=new Set(["configured-route","report-review-only","shared-advisor-only","no-known-route"]);
     for(const row of coverage.rows){
       const route=routes.get(key(row));
       if(!route||route.reportCoverage!==row.coverage||route.lastReportDate!==row.date||
          route.positionStatus!==row.status||route.reportingReviewLane!==bvReportingReviewLane(row)||
          !allowedRoutes.has(route.routingStatus))return null;
+      if(route.routingStatus==="report-review-only" &&
+         (!Number.isSafeInteger(route.reviewOnlySenderCount)||route.reviewOnlySenderCount<1||route.scopedSenderCount!==0))return null;
     }
     for(const row of allGaps){
       const task=tasks.get(key(row));
@@ -421,14 +423,15 @@
     }
     const definitions=[
       ["pending","Review existing pending evidence"],
-      ["configured","Inspect prior correspondence on configured routes"],
+      ["configured","Inspect prior correspondence on configured automatic routes"],
+      ...(gaps.some(r=>routes.get(key(r))?.routingStatus==="report-review-only")?[["review-only","Inspect original report-only sources manually"]]:[]),
       ["shared","Verify holding identity in shared-advisor correspondence"],
       ["contact","Find or verify a direct reporting contact"]
     ];
     const groups=definitions.map(([id,label])=>({id,label,rows:[]}));
     for(const row of gaps){
       const k=key(row),route=routes.get(k),p=pending.get(k),task=tasks.get(k);
-      const id=p?"pending":route.routingStatus==="configured-route"?"configured":route.routingStatus==="shared-advisor-only"?"shared":"contact";
+      const id=p?"pending":route.routingStatus==="configured-route"?"configured":route.routingStatus==="report-review-only"?"review-only":route.routingStatus==="shared-advisor-only"?"shared":"contact";
       groups.find(g=>g.id===id).rows.push({company:row.company,entity:row.entity,
         coverage:row.coverage,lastReportDate:row.date,route:route.routingStatus,
         pendingCount:p?.pendingCount||0,hasReportTask:task.hasReportTask});
