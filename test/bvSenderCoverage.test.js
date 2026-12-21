@@ -149,7 +149,7 @@ test("holding routing is separate from an exact mailbox approval and never cross
     senderInvestmentScopes:JSON.stringify({"billy-new@coffee.example":["coffee-bv"],"billy-previous@coffee.example":["coffee-bv"],"private-source@fund.example":["alternate"]}),
     sharedAdvisorSenders:"advisor@fund.example"
   },now);
-  assert.deepEqual(result.routingCounts,{"configured-route":3,"shared-advisor-only":2,"no-known-route":1});
+  assert.deepEqual(result.routingCounts,{"configured-route":3,"report-review-only":0,"shared-advisor-only":2,"no-known-route":1});
   const by=(company,entity)=>result.rows.find(row=>row.company===company && row.entity===entity);
   const bv=by("Sling Shot Coffee","Beaman Ventures"),lee=by("Sling Shot Coffee","Lee Beaman");
   assert.equal(bv.contactPolicy,"restricted-to-this-holding");
@@ -179,7 +179,7 @@ test("dormant, domain-blocked, and stale-ID restrictions do not produce a known 
     sharedAdvisorSenders:"shared@fund.example",
     senderInvestmentScopes:JSON.stringify({"reports@fund.example":["outdated-record"],"no@other.example":["domain"],"waiting@fund.example":["dormant"]})
   },now);
-  assert.deepEqual(result.routingCounts,{"configured-route":0,"shared-advisor-only":0,"no-known-route":5});
+  assert.deepEqual(result.routingCounts,{"configured-route":0,"report-review-only":0,"shared-advisor-only":0,"no-known-route":5});
   assert.equal(result.rows.find(row=>row.company==="Old ID").contactPolicy,"restricted-elsewhere");
   assert.equal(result.rows.find(row=>row.company==="Domain blocked").status,"domain-blocked");
   assert.equal(result.expansionReview.policyHeldCount,2);

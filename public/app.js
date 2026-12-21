@@ -8838,6 +8838,7 @@ function recoveryLane(row){
   if(lane==="parcel-statement-review")return "Separate parcel statements before attribution";
   if(lane==="custody-statement-review")return "Verify custody statements and asset classification";
   if(lane==="loan-statement-review")return "Verify note and loan statements before attribution";
+  if(row.routingStatus==="report-review-only")return "Inspect approved original report subjects manually; no automatic analysis";
   if(row.routingStatus==="shared-advisor-only")return "Confirm holding and owner in each document";
   if(row.routingStatus!=="configured-route")return "Verify a reporting contact";
   return "Inspect prior correspondence";
@@ -9017,10 +9018,10 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         const p=document.createElement("p"); p.className=cls||"update-meta"; p.textContent=text; parent.append(p);
       };
       appendText(output,data.total+" private positions • "+data.counts["approved-contact"]+" exact contact matches • "+data.counts["not-approved"]+" not approved • "+data.counts["domain-blocked"]+" blocked by domain rule • "+data.counts["missing-contact"]+" missing or invalid contacts","highlight-value");
-      const routeLabels={"configured-route":"Configured sender route","shared-advisor-only":"Shared advisor only","no-known-route":"No known sender route"};
-      const policyLabels={"restricted-to-this-holding":"Saved contact restricted to this holding","restricted-elsewhere":"Saved contact restricted to other holdings","shared-advisor":"Shared advisor — message must identify one holding"};
-      appendText(output,data.routingCounts["configured-route"]+" configured routes • "+data.routingCounts["shared-advisor-only"]+" shared-advisor only • "+data.routingCounts["no-known-route"]+" no known route");
-      appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match.");
+      const routeLabels={"configured-route":"Configured automatic route","report-review-only":"Report review only — manual inspection","shared-advisor-only":"Shared advisor only","no-known-route":"No known sender route"};
+      const policyLabels={"restricted-to-this-holding":"Saved contact restricted to this holding","restricted-elsewhere":"Saved contact restricted to other holdings","review-only-this-holding":"Saved report-review contact for this holding; no automatic analysis","review-only-elsewhere":"Saved report-review contact scoped elsewhere","shared-advisor":"Shared advisor — message must identify one holding"};
+      appendText(output,data.routingCounts["configured-route"]+" configured automatic routes • "+(data.routingCounts["report-review-only"]||0)+" report-review-only routes • "+data.routingCounts["shared-advisor-only"]+" shared-advisor only • "+data.routingCounts["no-known-route"]+" no known route");
+      appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses ("+(data.automaticSenderCount??data.approvedSenderCount)+" automatic, "+(data.reportReviewSenderCount||0)+" report-review only) and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match. Review-only contacts are excluded from automatic analysis and staging.");
       appendText(output,"No mailbox check, email, or sender settings change occurred.");
       for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
         reviewList(output,label,data.rows.filter(r=>(!r.reportingReviewLane||r.reportingReviewLane==="private-report-review") && r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
@@ -9046,12 +9047,12 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         lanes.get(lane).push(row.company+" · "+row.entity+" · "+(row.lastReportDate||"No dated report"));
       }
       for(const [lane,items] of lanes)reviewList(output,lane,items.sort());
-      reviewList(output,"All private positions without a dedicated route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.reportingReviewLane && r.reportingReviewLane!=="private-report-review"?recoveryLane(r):r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
+      reviewList(output,"All private positions without a configured automatic route",data.rows.filter(r=>r.routingStatus!=="configured-route").map(r=>r.company+" · "+r.entity+" · "+routeLabels[r.routingStatus]+" · "+(r.lastReportDate||"No dated report")+" · "+(r.reportingReviewLane && r.reportingReviewLane!=="private-report-review"?recoveryLane(r):r.routingStatus==="report-review-only"?"Inspect permitted direct subjects read-only":r.routingStatus==="shared-advisor-only"?"Verify identity in each report":"Verify a direct reporting contact")));
       const gaps=data.rows.filter(row=>(!row.reportingReviewLane||row.reportingReviewLane==="private-report-review") && row.routingStatus!=="configured-route" && ["missing","older"].includes(row.reportCoverage))
         .sort((a,b)=>(a.lastReportDate||"").localeCompare(b.lastReportDate||""));
       if (gaps.length) {
         const details=document.createElement("details"), summary=document.createElement("summary");
-        summary.textContent="Reporting gaps that need sender review ("+gaps.length+")";
+        summary.textContent="Reporting gaps that need manual source or contact review ("+gaps.length+")";
         details.append(summary);
         for (const row of gaps) appendText(details,row.company+" • "+row.entity+" • "+routeLabels[row.routingStatus]+" • "+labels[row.reportCoverage]);
         output.append(details);
@@ -9130,7 +9131,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
         for (const row of rows) {
           appendText(details,row.company+" • "+row.entity+(row.contactEmail?" • "+row.contactEmail:"")+
             " • "+routeLabels[row.routingStatus]+(policyLabels[row.contactPolicy]?" • "+policyLabels[row.contactPolicy]:"")+
-            (row.scopedSenderCount?" • "+row.scopedSenderCount+" approved address"+(row.scopedSenderCount===1?"":"es")+" scoped to this holding":"")+
+            (row.scopedSenderCount?" • "+row.scopedSenderCount+" approved automatic address"+(row.scopedSenderCount===1?"":"es")+" scoped to this holding":"")+(row.reviewOnlySenderCount?" • "+row.reviewOnlySenderCount+" review-only contact"+(row.reviewOnlySenderCount===1?"":"s")+" scoped to this holding":"")+
             (row.internalContact?" • Internal contact":"")+(row.consumerEmailContact?" • Consumer email — verify separately":""));
         }
         output.append(details);
