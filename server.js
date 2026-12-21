@@ -1574,7 +1574,8 @@ const aiEmailIntakeService = createAiEmailIntakeService({
   allowedSenders: process.env.AI_EMAIL_ALLOWED_SENDERS || "",
   allowedDomains: process.env.AI_EMAIL_ALLOWED_DOMAINS || "",
   senderInvestmentScopes: process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES || "",
-  sharedAdvisorSenders: process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS || ""
+  sharedAdvisorSenders: process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS || "",
+  reportReviewSubjects: process.env.AI_EMAIL_REPORT_REVIEW_SUBJECTS || ""
 });
 
 const bvIntelligenceAgent = createBvIntelligenceAgent({ intakeService: aiEmailIntakeService });
@@ -1601,7 +1602,7 @@ const manualEmailIntakeRuns = createManualEmailIntakeRunService({
 });
 
 // Count the normalized exact addresses without logging the addresses.
-const configuredAutomaticSenderCount = new Set(normalizeSenderList(process.env.AI_EMAIL_ALLOWED_SENDERS || "").filter(sender=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(sender))).size;
+const configuredAutomaticSenderCount = aiEmailIntakeService.automaticExactSenderCount();
 const aiEmailPollingService = createAiEmailPollingService({
   stateFile: AI_EMAIL_POLLING_STATE_FILE,
   lockFile: AI_EMAIL_POLLING_LOCK_FILE,
@@ -1627,7 +1628,7 @@ const internalEmailMonitor = createInternalEmailMonitor({
     autoEnabled: AI_EMAIL_AUTO_MONITOR_ENABLED,
     intakeEnabled: AI_EMAIL_INTAKE_ENABLED,
     graphConfigured: microsoftGraphMailService.isConfigured(),
-    allowedSendersConfigured: splitCsv(process.env.AI_EMAIL_ALLOWED_SENDERS || "").some(sender => /^[^\s@]+@[^\s@]+$/.test(sender)),
+    allowedSendersConfigured: configuredAutomaticSenderCount > 0,
     user: getConfiguredAiEmailMonitorUser()
   }),
   coordinator: intakeCoordinator,
