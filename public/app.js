@@ -8079,6 +8079,7 @@ function mountRecoveryBatch(host) {
 
 function mountHistoricalWindowReview(host) {
   const owner=currentUser.email, windows=new Map();
+  let targetFrom="",targetThrough="",latestSenderCount=null;
   const panel=document.createElement("details");
   panel.id="bvHistoricalWindowReview";
   host.append(panel);
@@ -8095,6 +8096,53 @@ function mountHistoricalWindowReview(host) {
     add("p","Session-only window snapshots. Rescanning the same date range replaces its previous snapshot. No search runs from this list, no records are saved, and no coverage is approved.");
     add("p",summary.finishedDays+" distinct days in finished bounded scans • "+summary.partialOnlyDays+" partial-only days • "+summary.zeroCandidates+" finished ranges with zero candidates.");
     add("p","Finished scans are not proof of complete mailbox coverage. Overlapping message and candidate counts must not be summed. Narrow partial scans manually; zero candidates does not establish that no report exists.");
+    // Preparing dates is deliberately separate from the existing preview action.
+    const today=bvHistoricalThrough.max;
+    const earliest=bvHistoricalThrough.min;
+    if(today&&earliest&&latestSenderCount>0){
+      const planner=document.createElement("section");
+      panel.append(planner);
+      const heading=document.createElement("h4");heading.textContent="Plan the next historical date range";
+      planner.append(heading);
+      if(!targetFrom||!targetThrough){
+        targetThrough=today;
+        targetFrom=new Date(Date.parse(today+"T00:00:00Z")-89*86400000).toISOString().slice(0,10);
+      }
+      const from=document.createElement("input"),through=document.createElement("input");
+      for(const [label,input,value] of [["Review target from",from,targetFrom],["Review target through",through,targetThrough]]){
+        const field=document.createElement("label");field.textContent=label+" ";
+        input.type="date";input.min=earliest;input.max=today;input.value=value;
+        field.append(input);planner.append(field);
+      }
+      const note=document.createElement("p"),status=document.createElement("p"),prepare=document.createElement("button");
+      note.textContent="Planning only, for the current session and latest observed sender count. The same count does not verify identical sender identities. Finished bounded scans never establish complete mailbox or report coverage.";
+      prepare.type="button";prepare.className="secondary-button";prepare.textContent="Prepare next date range (no search)";
+      status.setAttribute("role","status");planner.append(note,status,prepare);
+      function update(){
+        targetFrom=from.value;targetThrough=through.value;
+        const plan=getAiUpdateSafety().historicalRecoveryWindowPlan([...windows.values()],targetFrom,targetThrough,today,latestSenderCount);
+        const next=plan?.suggestions[0];
+        prepare.disabled=!next||!active();
+        if(!plan){status.textContent="Choose a valid target within the permitted historical date range.";return;}
+        const d=plan.days;
+        status.textContent=plan.targetDays+" target days • "+d.finished+" finished bounded-scan days • "+d.partial+" partial-only days to narrow • "+d.unscanned+" not yet scanned under this observed sender count • "+d.limited+" single-day limits requiring separate manual review."+
+          (plan.differentCount?" "+plan.differentCount+" range snapshot(s) with a different sender count excluded.":"")+
+          (next?" Next "+(next.kind==="partial"?"narrow retry":"unscanned range")+": "+next.fromDate+" through "+next.throughDate+".":" No additional range suggested.")+
+          (plan.limitedDates.length?" Single-day limited dates: "+plan.limitedDates.join(", ")+".":"");
+      }
+      from.onchange=through.onchange=update;
+      prepare.onclick=()=>{
+        if(!active()||!prepare.isConnected||bvHistoricalPreviewPending||manualIntakeRunning||manualIntakePolling)return;
+        const plan=getAiUpdateSafety().historicalRecoveryWindowPlan([...windows.values()],from.value,through.value,bvHistoricalThrough.max,latestSenderCount);
+        const next=plan?.suggestions[0];
+        if(!next)return;
+        bvHistoricalFrom.value=next.fromDate;bvHistoricalThrough.value=next.throughDate;
+        bvHistoricalPreviewGeneration++;
+        if(bvHistoricalPreviewOutput)bvHistoricalPreviewOutput.textContent="Dates prepared. Run the historical preview to see candidates.";
+        status.textContent="Prepared "+next.fromDate+" through "+next.throughDate+". No search started. Use the existing historical preview button to inspect the range.";
+      };
+      update();
+    }
     const pre=add("pre",getAiUpdateSafety().formatHistoricalWindowSummary([...windows.values()]));
     pre.className="update-meta";
     pre.style.whiteSpace="pre-wrap";
@@ -8114,6 +8162,7 @@ function mountHistoricalWindowReview(host) {
     if(!active())return;
     const row=getAiUpdateSafety().historicalWindowRow(result);
     if(!row)return;
+    latestSenderCount=row.senderCount;
     windows.set(row.fromDate+"|"+row.throughDate,row);
     draw();
   };
