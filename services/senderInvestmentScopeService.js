@@ -34,6 +34,39 @@ function parseSharedAdvisorSenders(value) {
   return new Set(senders);
 }
 
+// A report-review contact is not an automatic intake contact. The exact
+// approved subject list controls discoverable headers only; it cannot verify
+// authenticity, document contents, ownership, reporting period, or authorize analysis.
+function normalReportSubject(value) {
+  return typeof value==="string" && value.length<=500 && !/[\r\n\u0000-\u001f\u007f]/.test(value) ?
+    value.trim().replace(/[ \t]+/g," ").toLowerCase() : "";
+}
+function parseReportReviewSubjects(value,{exactSenders,holdingScopes,sharedAdvisors}={}) {
+  const raw=String(value||"").trim();
+  if(!raw)return new Map();
+  let obj;
+  try{obj=JSON.parse(raw);}catch{throw Error("AI_EMAIL_REPORT_REVIEW_SUBJECTS must be valid JSON.");}
+  if(!obj||Array.isArray(obj)||typeof obj!=="object")throw Error("Report review subjects must be a JSON object.");
+  const rules=new Map();
+  for(const [key,items] of Object.entries(obj)){
+    const sender=normalizeEmail(key);
+    if(!EMAIL.test(sender)||rules.has(sender)||!exactSenders?.has(sender)||holdingScopes?.get(sender)?.size!==1||sharedAdvisors?.has(sender)||
+      !Array.isArray(items)||!items.length||items.length>40)throw Error("Each report-review contact requires prior exact sender approval, one exact holding scope, and 1–40 literal subjects.");
+    const subjects=new Set();
+    for(const item of items){
+      const subject=normalReportSubject(item);
+      if(!subject||/^(?:re|fw|fwd)\s*:/.test(subject)||subjects.has(subject))throw Error("Report-review subjects must be unique literal direct-message subjects.");
+      subjects.add(subject);
+    }
+    rules.set(sender,subjects);
+  }
+  return rules;
+}
+function reportReviewSubjectAllowed(rules,sender,subject) {
+  const subjects=rules.get(normalizeEmail(sender));
+  return !subjects||subjects.has(normalReportSubject(subject));
+}
+
 // Remove address/domain strings before looking for independently named holdings.
 function identityText(value) {
   return String(value || "").slice(0, 60000)
@@ -98,4 +131,4 @@ function matchPolicyHolding({ source, investments, restrictedInvestments = [], a
   return holding;
 }
 
-module.exports = { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding };
+module.exports = { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding, parseReportReviewSubjects, reportReviewSubjectAllowed };

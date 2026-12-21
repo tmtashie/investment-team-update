@@ -1,7 +1,7 @@
 const { generateInvestmentMatchCandidates, getInvestmentAliasValues, isHouseDomain } = require("./investmentMatchService");
 const crypto = require("crypto");
 const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
-const { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding } = require("./senderInvestmentScopeService");
+const { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding, parseReportReviewSubjects, reportReviewSubjectAllowed } = require("./senderInvestmentScopeService");
 
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
@@ -827,7 +827,8 @@ function createAiEmailIntakeService({
   allowedSenders = "",
   allowedDomains = "",
   senderInvestmentScopes = "",
-  sharedAdvisorSenders = ""
+  sharedAdvisorSenders = "",
+  reportReviewSubjects = ""
 }) {
   // Opaque, viewer-specific identity for the in-memory inspection list.
   // It only deduplicates display rows and is never accepted as an access token.
@@ -839,6 +840,17 @@ function createAiEmailIntakeService({
   for (const sender of sharedAdvisors) {
     if (senderScopeRules.has(sender)) throw new Error("Shared advisors cannot also have a restricted holding list.");
   }
+  const reportReviewRules=parseReportReviewSubjects(reportReviewSubjects,{
+    exactSenders:new Set(senderAllowlist),holdingScopes:senderScopeRules,sharedAdvisors
+  });
+  for(const sender of reportReviewRules.keys())if(!senderAllowed(sender,senderAllowlist,domainAllowlist))
+    throw Error("Report-review contact is outside the configured sender/domain scope.");
+  const isReportReviewOnly=sender=>reportReviewRules.has(normalizeEmail(sender));
+  const automaticExactSenderCount=()=>new Set(senderAllowlist.filter(s=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(s)&&!isReportReviewOnly(s))).size;
+  const matchesReviewSubject=message=>reportReviewSubjectAllowed(reportReviewRules,message.sender,message.subject);
+  const reportReviewReason="Report-review contact — original source review only. Automated analysis and historical staging are disabled.";
+  const reviewAttention=message=>isReportReviewOnly(message.sender)?
+    {kind:"inspection-hold",priority:2,label:"Restricted report-review contact — inspect original separately"}:recoveryAttention(message);
   const hasSenderPolicy = sender => senderScopeRules.has(normalizeEmail(sender)) || sharedAdvisors.has(normalizeEmail(sender));
   const allowsHolding = (sender, id) => {
     const scope = senderScopeRules.get(normalizeEmail(sender));
@@ -1041,6 +1053,7 @@ function createAiEmailIntakeService({
     historicalForwardedReview = false,
     allowEntityDisambiguation = false
   }) {
+    if(isReportReviewOnly(message.sender))return policyReview(reportReviewReason);
     // Hold before relevance, matching, PDF extraction, AI or proposal persistence.
     if (hasSenderIdentityWarning(message, bodyText)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:senderIdentityHoldReason}]};
     if (spreadsheetHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:spreadsheetReviewReason}]};
@@ -1320,13 +1333,14 @@ function createAiEmailIntakeService({
   }
 
   function selectManualMessage(message, now = new Date()) {
+    if(isReportReviewOnly(message.sender))return false;
     const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
     if (!allowlist.allowed) return false;
     return previewMessageEligibility(message, stateService.findByMessage(message), allowlist, now).status === "eligible";
   }
 
   async function checkForNewEmails({ user, since = "", continuationCursor = "", onProgress = () => {} }) {
-    if ((since || continuationCursor) && !senderAllowlist.some(sender => /^[^\s@]+@[^\s@]+$/.test(sender))) {
+    if ((since || continuationCursor) && !automaticExactSenderCount()) {
       return { checked: 0, processed: 0, skipped: 0, failed: 1, proposalsCreated: 0,
         configured: false, error: "Scheduled intake requires explicit approved sender addresses.", results: [] };
     }
@@ -1352,6 +1366,7 @@ function createAiEmailIntakeService({
     let run;
     const metadataSkips = new Map();
     const selectScopedMessageForRun = (message) => {
+      if(isReportReviewOnly(message.sender))return false;
       const allowlist = senderAllowlistOutcome(message.sender, senderAllowlist, domainAllowlist);
       if (!allowlist.allowed) return false;
       const state = stateService.findByMessage(message);
@@ -1399,6 +1414,9 @@ function createAiEmailIntakeService({
     for (const message of run.messages) {
       const base = { ...resultSkeleton(message), kind: "message" };
       try {
+        if(isReportReviewOnly(message.sender)){
+          results.push({...base,status:"skipped",reason:reportReviewReason});continue;
+        }
         if (!senderAllowed(message.sender, senderAllowlist, domainAllowlist)) {
           results.push({ ...base, status: "skipped", reason: "Sender is outside the configured intake allowlist." });
           continue;
@@ -1590,7 +1608,7 @@ function createAiEmailIntakeService({
         messages: []
       };
     }
-    const messages = run.messages.map((message) => {
+    const messages = run.messages.filter(message=>!isReportReviewOnly(message.sender)).map((message) => {
       const lookupMessage = {
         id: message.graphMessageId,
         graphMessageId: message.graphMessageId,
@@ -1669,11 +1687,11 @@ function createAiEmailIntakeService({
     const messages=[];
     for (const message of run.messages||[]) {
       const eligibility=classify(message);
-      if (!eligibility || seen.has(message.internetMessageId)) continue;
+      if (!eligibility || !matchesReviewSubject(message) || seen.has(message.internetMessageId)) continue;
       seen.add(message.internetMessageId);
       messages.push({graphMessageId:message.graphMessageId,internetMessageId:message.internetMessageId,sender:message.sender,
         subject:cleanString(message.subject,500),receivedDateTime:message.receivedDateTime,hasAttachments:message.hasAttachments===true,
-        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason,attention:recoveryAttention(message)});
+        eligibilityStatus:eligibility.status,eligibilityReason:eligibility.reason,attention:reviewAttention(message)});
     }
     return {configured:true,source:"historical-metadata-only",window,folderName:run.folderName,configuredSenderCount:exact.size,
       scannedMessages:run.scannedMessages,pagesScanned:run.pagesScanned,scanLimitReached:run.scanLimitReached===true,
@@ -1689,11 +1707,12 @@ function createAiEmailIntakeService({
     const since=now.getTime()-30*86400000;
     const candidates=stateService.readState().flatMap(entry=>{
       const attention=(String(entry.dispositionReason||"").includes(spreadsheetReviewReason)||String(entry.dispositionReason||"").includes(historicalTransactionHoldReason)||String(entry.dispositionReason||"").includes(valuationReviewReason))?recoveryAttention(entry):historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
+      if(!matchesReviewSubject(entry))return [];
       if(!attention || entry.status!=="skipped" || (entry.proposalIds||[]).length ||
         !Number.isFinite(stamp)||stamp<since||stamp>now.getTime()||
         !historicalExactSenders().has(cleanString(entry.sender,320).toLowerCase())||
         !senderAllowed(entry.sender,senderAllowlist,domainAllowlist))return [];
-      return [{entry,attention,stamp}];
+      return [{entry,attention:isReportReviewOnly(entry.sender)?reviewAttention(entry):attention,stamp}];
     }).sort((a,b)=>a.attention.priority-b.attention.priority||b.stamp-a.stamp);
     const rows=[],seen=new Set();
     for(const {entry,attention} of candidates.slice(0,100)){
@@ -1716,6 +1735,7 @@ function createAiEmailIntakeService({
     if (!candidate || typeof candidate.graphMessageId!=="string" || typeof candidate.internetMessageId!=="string" ||
         !candidate.graphMessageId || !candidate.internetMessageId || !candidate.sender || !Number.isFinite(Date.parse(candidate.receivedDateTime)) ||
         !["not-yet-ingested","previously-skipped","retry-eligible"].includes(candidate.eligibilityStatus)) throw reject("A valid historical preview selection is required.",400);
+    if(isReportReviewOnly(candidate.sender))throw reject(reportReviewReason);
     if (!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById!=="function" ||
         typeof sourceProposalSnapshot!=="function" || typeof reconcilePendingSourceOpportunities!=="function") throw reject("Historical recovery is not configured.",400);
     const classification=message=>classifyHistoricalMessage(message,now);
@@ -1816,6 +1836,7 @@ function createAiEmailIntakeService({
       !candidate.internetMessageId || candidate.internetMessageId.length>500 || !candidate.sender ||
       !Number.isFinite(Date.parse(candidate.receivedDateTime)) ||
       !["not-yet-ingested","previously-skipped","retry-eligible"].includes(candidate.eligibilityStatus))throw reject("A valid historical source selection is required.",400);
+    if(isReportReviewOnly(candidate.sender) && (stageFingerprint!==null || attachmentSelection!==null || !matchesReviewSubject(candidate)))throw reject(reportReviewReason);
     if(!historicalExactSenders().size)throw reject("Historical source inspection requires explicit approved sender addresses.",403);
     if(!graphMailService?.isConfigured() || typeof graphMailService.fetchIntakeMessageById!=="function")throw reject("Microsoft 365 source inspection is not configured.",400);
     const classification=message=>classifyHistoricalMessage(message,now);
@@ -1829,6 +1850,7 @@ function createAiEmailIntakeService({
       if((message?.id||message?.graphMessageId)!==id || message.internetMessageId!==candidate.internetMessageId ||
         cleanString(message.sender,320).toLowerCase()!==cleanString(candidate.sender,320).toLowerCase() ||
         Date.parse(message.receivedDateTime)!==stamp)return false;
+      if(isReportReviewOnly(message.sender)&&message.subject&&!matchesReviewSubject(message))return false;
       const current=classification(message);
       return current?.status===candidate.eligibilityStatus && JSON.stringify(current.prior)===fingerprint;
     };
@@ -1837,6 +1859,18 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:matches});
     if(!matches(message))throw reject("The selected source changed during inspection.");
     const bodyText=normalizeEmailBody(message);
+    if(isReportReviewOnly(message.sender)){
+      if(!matchesReviewSubject(message)||stageFingerprint!==null||attachmentSelection!==null)throw reject(reportReviewReason);
+      // No PDF parser, model, uploads, state or proposal changes. Only bounded
+      // inspection of the exact original and attachment names/types.
+      const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:reportReviewReason;
+      result.attention=reviewAttention(message);
+      result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};
+      result.historicalAnalysisAllowed=false;
+      return result;
+    }
     if(spreadsheetHold(message)){
       if(stageFingerprint!==null || attachmentSelection!==null)throw reject(spreadsheetReviewReason);
       const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
@@ -2017,6 +2051,7 @@ function createAiEmailIntakeService({
           !senderAllowed(entry.sender, senderAllowlist, domainAllowlist) || hasAnySourceProposal(entry)) {
         throw reject("Only a preserved, allowed, skipped source without prior proposals may be inspected.", 409);
       }
+      if(isReportReviewOnly(entry.sender))throw reject(reportReviewReason+" Use a fresh historical date preview.",409);
       if(expectedCandidate && (expectedCandidate.graphMessageId!==entry.graphMessageId || expectedCandidate.internetMessageId!==entry.internetMessageId ||
         cleanString(expectedCandidate.sender,320).toLowerCase()!==cleanString(entry.sender,320).toLowerCase() ||
         Date.parse(expectedCandidate.receivedDateTime)!==Date.parse(entry.receivedDateTime) ||
@@ -2130,6 +2165,7 @@ function createAiEmailIntakeService({
     if (recoverSkipped) {
       if (user?.role !== "master-editor") throw Object.assign(new Error("Master Editor access is required."), { statusCode: 403 });
       recoveryState = ensureRecoveryEligible();
+      if(isReportReviewOnly(recoveryState.sender))throw Object.assign(Error(reportReviewReason),{statusCode:409});
       expectedInternetMessageId = recoveryState.internetMessageId;
     }
     if (!graphMailService || !graphMailService.isConfigured() || typeof graphMailService.fetchIntakeMessageById !== "function") {
@@ -2137,7 +2173,8 @@ function createAiEmailIntakeService({
       error.statusCode = 400;
       throw error;
     }
-    const message = await graphMailService.fetchIntakeMessageById(graphMessageId, { expectedInternetMessageId, selectMessage: (message) => senderAllowed(message.sender, senderAllowlist, domainAllowlist) });
+    const message = await graphMailService.fetchIntakeMessageById(graphMessageId, { expectedInternetMessageId, selectMessage: (message) => !isReportReviewOnly(message.sender) && senderAllowed(message.sender, senderAllowlist, domainAllowlist) });
+    if(isReportReviewOnly(message.sender))throw Object.assign(Error(reportReviewReason),{statusCode:409});
     if (recoverSkipped && (message.id !== graphMessageId || message.sender.toLowerCase() !== recoveryState.sender.toLowerCase())) {
       throw Object.assign(new Error("The fetched source differs from the preserved skipped message."), { statusCode: 409 });
     }
@@ -2280,6 +2317,7 @@ function createAiEmailIntakeService({
   }
 
   return {
+    automaticExactSenderCount,
     checkForNewEmails,
     isMeaningfulBody,
     normalizeEmailBody,
