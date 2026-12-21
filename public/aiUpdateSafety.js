@@ -1162,6 +1162,56 @@
       "Session only; no saved records, addresses, subjects, identifiers, tokens, attachments or financial excerpts."].join("\n");
   }
 
+  // Plan the next bounded read-only preview; this is not mailbox or report coverage.
+  // Only same-count, latest exact-range snapshots may reduce the planning gap.
+  function historicalRecoveryWindowPlan(rows,fromDate,throughDate,today,senderCount) {
+    const day=value=>{
+      if(typeof value!=="string"||!/^20\d{2}-\d{2}-\d{2}$/.test(value))return null;
+      const ms=Date.parse(value+"T00:00:00Z");
+      return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value?ms/86400000:null;
+    };
+    const date=n=>new Date(n*86400000).toISOString().slice(0,10);
+    const start=day(fromDate),end=day(throughDate),current=day(today);
+    if(!Array.isArray(rows)||rows.length>11000||start===null||end===null||current===null||
+       start<current-365||end>current||end<start||
+       !Number.isSafeInteger(senderCount)||senderCount<1)return null;
+    const latest=new Map();
+    for(const row of rows){
+      const a=day(row?.fromDate),b=day(row?.throughDate);
+      if(a===null||b===null||row.from!==a||row.through!==b||b<a||b-a>=30||
+         typeof row.partial!=="boolean"||!Number.isSafeInteger(row.senderCount)||row.senderCount<0)return null;
+      latest.set(row.fromDate+"|"+row.throughDate,row);
+    }
+    const finished=new Set(),partial=new Map();
+    let differentCount=0;
+    for(const row of latest.values()){
+      if(row.senderCount!==senderCount){differentCount++;continue;}
+      for(let n=Math.max(start,row.from);n<=Math.min(end,row.through);n++){
+        if(row.partial)partial.set(n,Math.min(partial.get(n)??Infinity,row.through-row.from+1));
+        else finished.add(n);
+      }
+    }
+    const days={finished:0,partial:0,unscanned:0,limited:0},suggestions=[];
+    let run=null;
+    const flush=()=>{if(run){suggestions.push({fromDate:date(run.low),throughDate:date(run.high),kind:run.kind});run=null;}};
+    // Prefer narrow retries of unresolved partial dates; never suggest looping
+    // on a single-day scan which has already hit the connector limit.
+    for(let n=end;n>=start;n--){
+      const length=partial.get(n);
+      const kind=finished.has(n)?"finished":length===1?"limited":length?"partial":"unscanned";
+      days[kind]++;
+      if(kind==="finished"||kind==="limited"){flush();continue;}
+      const max=kind==="partial"?(length<=3?1:3):7;
+      if(!run||run.kind!==kind||run.max!==max||run.high-n+1>max){flush();run={kind,high:n,low:n,max};}
+      else run.low=n;
+    }
+    flush();
+    suggestions.sort((a,b)=>(a.kind==="partial"?0:1)-(b.kind==="partial"?0:1)||b.throughDate.localeCompare(a.throughDate));
+    const limitedDates=[];
+    for(let n=end;n>=start;n--)if(!finished.has(n)&&partial.get(n)===1)limitedDates.push(date(n));
+    return {fromDate,throughDate,senderCount,targetDays:end-start+1,days,differentCount,suggestions,limitedDates};
+  }
+
   function sessionInspectionSummary(rows) {
     const reviewed=reviewInspections(rows);
     const counts=Object.fromEntries(Object.keys(inspectionLabels).map(k=>[k,0]));
@@ -1234,7 +1284,7 @@
   const api = {
     historicalReviewGuide,
     sessionInspectionRow, sessionInspectionSummary, formatSessionInspectionSummary,
-    historicalWindowRow, historicalWindowSummary, formatHistoricalWindowSummary,
+    historicalWindowRow, historicalWindowSummary, formatHistoricalWindowSummary, historicalRecoveryWindowPlan,
     recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
