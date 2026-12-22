@@ -393,7 +393,7 @@
     for(const p of proposals)if(typeof p?.id==="string"&&p.id)proposalIdCounts.set(p.id,(proposalIdCounts.get(p.id)||0)+1);
     for(const p of proposals) {
       const date=reportCalendarDate(p?.sourceDate);
-      if(!p||p.status!=="pending"||p.proposalType!=="investment-update"||!p.id||proposalIdCounts.get(p.id)!==1||
+      if(!p||p.status!=="pending"||p.proposalType!=="investment-update"||bvDecisionDocumentSource(p)||!p.id||proposalIdCounts.get(p.id)!==1||
          typeof p.investmentId!=="string"||!p.investmentId||p.investment?.id!==p.investmentId||!date||date>coverage.day||
          p.supersededAt||p.supersededByProposalIds?.length||p.matchResult?.status==="ambiguous")continue;
       if(!pendingById.has(p.investmentId))pendingById.set(p.investmentId,[]);
