@@ -48,6 +48,15 @@ test("generic subject is not a verified period and malformed controlled format c
  ]);
  assert.equal(result.pendingCount,6);assert.deepEqual(result.rows[0].controlledPeriods,[]);
 });
+test("decision documents stay in separate pending review, never evidence toward an ordinary report gap",()=>{
+ const r=record("r","Example Fund","Lee Beaman"),other=record("other","Ordinary Fund"),records=[r,other],coverage=buildBvPortfolioCoverage(records,now);
+ const proposals=[linked("consent",r,{subject:"Class B Shareholder Consent - Important"}),linked("vote",r,{documents:[{name:"Proxy_Voting_Instructions.pdf"}]}),linked("report",other)];
+ const before=JSON.stringify(proposals),result=buildBvPendingEvidenceReview(coverage,records,proposals);
+ assert.equal(result.ordinaryGapCount,2);assert.equal(result.linkedGapCount,1);assert.equal(result.pendingCount,1);assert.equal(result.withoutLinkedCount,1);
+ assert.equal(result.rows[0].company,"Ordinary Fund");
+ const brief=buildBvConsolidatedBrief({coverage,records,proposals},now);
+ assert.equal(brief.pipelineReview.decisionReview.count,2);assert.equal(brief.pendingEvidence.linkedGapCount,1);assert.equal(JSON.stringify(proposals),before);
+});
 test("shared daily brief keeps aggregate report counts and tasks unchanged and limits pending evidence to safe summary",()=>{
  const r=record("one","Example Fund"),records=[r],coverage=buildBvPortfolioCoverage(records,now);
  const followUp=buildBvFollowUpQueue(coverage,[],now);
