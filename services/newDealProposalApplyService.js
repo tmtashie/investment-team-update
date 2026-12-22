@@ -1,3 +1,5 @@
+const { bvDecisionDocumentSource } = require("../public/aiUpdateSafety");
+
 function cleanString(value, maxLength = 2000) {
   return String(value || "").trim().slice(0, maxLength);
 }
@@ -53,6 +55,7 @@ function createNewDealProposalApplyService({
     if (!proposal || proposal.proposalType !== "new-deal") throw Object.assign(new Error("Potential New Deal proposal not found."), { statusCode: 404 });
     if (proposal.createdInvestmentId) return;
     if (proposal.status !== "pending") throw Object.assign(new Error("Only pending Potential New Deal proposals can be approved."), { statusCode: 409 });
+    if (bvDecisionDocumentSource(proposal)) throw Object.assign(new Error("Decision-document source requires separate original-source review; it cannot be approved as a pipeline deal."), { statusCode: 409 });
     if (!proposal.entityConfirmed || !cleanString(proposal.proposedEntity, 120)) {
       throw Object.assign(new Error("Confirm an investment entity before approval."), { statusCode: 409 });
     }

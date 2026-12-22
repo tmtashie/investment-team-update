@@ -162,13 +162,14 @@ function buildBvExpansionReview(rows) {
 function formatPreservedSourceBrief(result) {
   const lines = ["","PRESERVED CORRESPONDENCE — REVIEW REQUIRED"];
   if (!result || !Array.isArray(result.messages)) return lines.concat("Source review availability unknown; do not infer that there are no notices.").join("\n");
-  const labels = {"funding-action":"Possible funding notice","fund-notice":"Possible fund notice","portfolio-report":"Possible portfolio report"};
-  const rows = result.messages.filter(row=>Object.hasOwn(labels,row?.attention?.kind)).slice(0,20);
+  const labels = {"funding-action":"Possible funding notice","fund-notice":"Possible fund notice","portfolio-report":"Possible portfolio report","potential-opportunity":"Possible investment opportunity — inspect source"};
+  const labelFor=row=>labels[row?.attention?.kind] || (row?.attention?.kind==="inspection-hold"&&["Possible decision document — inspect original separately","Possible investment opportunity from a holding-scoped sender — inspect only"].includes(row.attention.label)?row.attention.label:"");
+  const rows = result.messages.filter(row=>Boolean(labelFor(row))).slice(0,20);
   if (!rows.length) lines.push("No matching preserved skipped notices in the available 30-day review list.");
   for (const row of rows) {
     const subject = String(row.subject||"").replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,220);
     const date = Number.isFinite(Date.parse(row.receivedDateTime)) ? new Date(row.receivedDateTime).toISOString().slice(0,10) : "date unavailable";
-    lines.push(labels[row.attention.kind]+" ("+date+" UTC): "+(subject||"Untitled source"));
+    lines.push(labelFor(row)+" ("+date+" UTC): "+(subject||"Untitled source"));
   }
   if (result.partial || result.messages.length>20) lines.push("Review list is bounded and may omit additional preserved sources.");
   lines.push("Subject cues only; verify the original documents and claims in the AI Update Inbox. No payment, task or portfolio change is authorized.");
