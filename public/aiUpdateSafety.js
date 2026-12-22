@@ -251,6 +251,57 @@
       approved:newest(approved,"reviewedAt"),dismissedCount};
   }
 
+  // Explicit decision-document titles only; a report about liquidation
+  // preferences or a deck describing voting rights is not itself a consent.
+  // Shared by inbox/briefing and server routing. Labels are review cues, not
+  // conclusions about legal obligations or issuer status.
+  function bvDecisionDocumentTitle(value) {
+    const title = String(value || "").slice(0,500).replace(/\.[a-z0-9]{1,10}$/i,"").replace(/[_–—-]+/g," ");
+    return /\b(?:(?:shareholder|stockholder|member|board|partner) (?:written )?consent|written consent of (?:the )?(?:shareholders|stockholders|members|board|partners)|consent solicitation|consent to (?:liquidation|dissolution)|(?:notice of |plan of )(?:liquidation|dissolution)|(?:liquidation|dissolution) (?:notice|plan|vote|resolution)|chapter (?:7|11) (?:liquidation|bankruptcy|notice)|bankruptcy notice|proxy (?:ballot|voting|vote)|voting instructions|(?:shareholder|stockholder|member) (?:written )?resolution)\b/i.test(title);
+  }
+
+  function bvDecisionDocumentSource(source) {
+    if (bvDecisionDocumentTitle(source?.subject)||bvDecisionDocumentTitle(source?.filename)) return true;
+    return ["documents","attachments","pdfAttachments","unresolvedAttachments","skippedAttachments"].some(key=>
+      Array.isArray(source?.[key]) && source[key].some(doc=>bvDecisionDocumentTitle(doc?.name || doc?.filename)));
+  }
+
+  // This is a source-metadata cue, never a confirmed offer, legal entity,
+  // transaction, or permission to widen an existing sender scope.
+  function bvOpportunityTitle(value) {
+    return /\b(?:investment opportunit(?:y|ies)|co[ -]?investment opportunit(?:y|ies)|invitation to invest|new fund (?:launch|offering)|new investment offering|fundraising opportunity|investment solicitation)\b/i.test(String(value||"").slice(0,500).replace(/[_–—]+/g," "));
+  }
+
+  // Pending intake is the discovery pipeline, NOT the saved investment
+  // pipeline. Unknown scope is unavailable, not zero. Never count existing
+  // updates, ambiguous matches, legal decisions or reviewed items as new leads.
+  function buildBvPipelineReview(proposals, now = new Date()) {
+    if (!Array.isArray(proposals)) return null;
+    const recent = buildBvRecentProposalActivity(proposals,now);
+    const recentIds = new Set((recent?.newPending||[]).map(item=>item.id));
+    const pending = proposals.filter(item=>item?.id && item.status==="pending");
+    const seen = new Set();
+    const rows = [];
+    const clean=(v,max=160)=>typeof v==="string"?v.replace(/\s+/g," ").trim().slice(0,max):"";
+    for(const item of pending) {
+      if(seen.has(item.id)) continue;
+      seen.add(item.id);
+      const name=clean(item.dealData?.companyName?.value || item.opportunityName || item.investment?.company);
+      const decision=bvDecisionDocumentSource(item);
+      if(!decision && item.proposalType!=="new-deal")continue;
+      const claim=item.dealData?.companyName;
+      const literal=value=>String(value||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+      const exactName=literal(claim?.value);
+      const supportedName=exactName&&(claim?.evidenceStatus==="confirmed"||(claim?.evidenceStatus==="verified"&&(" "+literal(claim.sourceEvidence)+" ").includes(" "+exactName+" ")));
+      const lane=decision?"decision-review":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
+      rows.push({id:item.id,lane,name:name||"Unidentified source",entity:clean(item.investment?.entity)||(item.entityConfirmed===true?clean(item.proposedEntity)||"Entity unconfirmed":"Entity unconfirmed"),
+        date:reportCalendarDate(item.sourceDate),createdAt:clean(item.createdAt,80),recent:recentIds.has(item.id)});
+    }
+    rows.sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)||a.name.localeCompare(b.name));
+    const group=lane=>{const items=rows.filter(row=>row.lane===lane);return {count:items.length,newlyStaged:recent?items.filter(item=>item.recent).length:null,items:items.slice(0,8),omitted:Math.max(0,items.length-8)};};
+    return {opportunities:group("potential-opportunity"),identityReview:group("identity-review"),decisionReview:group("decision-review")};
+  }
+
   // Coverage is about recorded dated reports, not real-time mailbox coverage.
   // Only explicitly funded/active private positions in the two target entities.
   function buildBvPortfolioCoverage(records, now = new Date()) {
@@ -511,7 +562,7 @@
     const proposalRow = item => ({
       company:clean(item.investment?.company || item.dealData?.companyName?.value || item.opportunityName) || "Unmatched investment",
       entity:clean(item.investment?.entity || item.proposedEntity || item.entityId) || "Entity not identified",
-      type:item.proposalType === "new-deal" ? (item.matchResult?.status === "ambiguous" ? "Ambiguous review" : "Potential new deal") : "Existing investment update",
+      type:bvDecisionDocumentSource(item)?"Decision-document review":item.proposalType === "new-deal" ? (item.matchResult?.status === "ambiguous" ? "Ambiguous review" : "Potential new deal") : "Existing investment update",
       subject:clean(item.subject) || "No subject",
       sourceDate:reportCalendarDate(item.sourceDate),
       summary:clean(formatAiUpdateProposalSummary(item),360) || "No summary recorded"
@@ -553,7 +604,7 @@
     }
     const intake=buildBvIntelligenceStatus(intakeConfig,intakeRun);
     const pendingEvidence=coverage?.day===day?buildBvPendingEvidenceReview(coverage,records,proposals):null;
-    return {day,proposalSummary,coverageSummary,taskSummary,pendingEvidence,intake,
+    return {day,proposalSummary,coverageSummary,taskSummary,pendingEvidence,intake,pipelineReview:buildBvPipelineReview(proposals,now),
       ready:Boolean(day&&proposalSummary&&coverageSummary&&taskSummary)};
   }
 
@@ -578,6 +629,17 @@
       lines.push(tasks.open+" open linked tasks; "+tasks.overdue+" overdue; "+tasks.today+" due today; "+tasks.blocked+" blocked.");
       for(const item of tasks.attention) lines.push("- "+item.title+" — "+item.company+" / "+item.entity+" | "+item.status+" | "+(item.dueDate||"No valid due date")+" | "+item.assignee);
       if(tasks.attentionOmitted) lines.push("+"+tasks.attentionOmitted+" more attention tasks in the follow-up panel.");
+    }
+    lines.push("", "NEW INVESTMENT OPPORTUNITIES — PENDING PIPELINE REVIEW");
+    const pipeline=brief.pipelineReview;
+    if(!pipeline)lines.push("Opportunity review unavailable until authorized proposals load.");
+    else {
+      for(const [label,group] of [["Potential new opportunities",pipeline.opportunities],["Identity or existing-match review",pipeline.identityReview],["Separate decision-document review",pipeline.decisionReview]]) {
+        lines.push(label+": "+group.count+(group.newlyStaged===null?"":" ("+group.newlyStaged+" newly staged in the reporting window)"));
+        for(const item of group.items)lines.push("- "+item.name+" | "+(item.date||"Source date unknown")+" | "+item.entity);
+        if(group.omitted)lines.push("+"+group.omitted+" more in the full inbox.");
+      }
+      lines.push("Pending detections are not saved pipeline records, commitments or funded investments. Verify source, legal vehicle, owner and duplicate checks before approving a new lead.");
     }
     lines.push("", "INVESTMENT REVIEW");
     const p=brief.proposalSummary;
@@ -1321,6 +1383,7 @@
     buildBvIntelligenceStatus,
     buildBvDailyBrief,
     buildBvRecentProposalActivity,
+    bvDecisionDocumentTitle, bvDecisionDocumentSource, bvOpportunityTitle, buildBvPipelineReview,
     buildBvPortfolioCoverage,
     buildBvPublicStockReporting,
     bvReportingReviewLane,

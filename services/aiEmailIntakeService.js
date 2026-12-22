@@ -1,6 +1,7 @@
 const { generateInvestmentMatchCandidates, getInvestmentAliasValues, isHouseDomain } = require("./investmentMatchService");
 const crypto = require("crypto");
 const { evaluateEmailRelevance, isMaterialPortfolioCorrespondence } = require("./bvIntelligenceAgent");
+const { bvDecisionDocumentSource, bvDecisionDocumentTitle, bvOpportunityTitle } = require("../public/aiUpdateSafety");
 const { normalizeEmail, parseSenderInvestmentScopes, parseSharedAdvisorSenders, matchPolicyHolding, parseReportReviewSubjects, reportReviewSubjectAllowed } = require("./senderInvestmentScopeService");
 
 function cleanString(value, maxLength = 2000) {
@@ -249,13 +250,13 @@ function historicalTransactionHold(message){
   return ["attachments","unresolvedAttachments","skippedAttachments","pdfAttachments"].some(key=>
     Array.isArray(message?.[key])&&message[key].some(transactionDocumentAttachment));
 }
-function transactionInspectionAttachments(message){
+function transactionInspectionAttachments(message,decision=false){
   const names=new Map();
   for(const key of ["attachments","unresolvedAttachments","skippedAttachments","pdfAttachments"]){
     for(const attachment of Array.isArray(message?.[key])?message[key]:[]){
       const name=cleanString(attachment?.name||attachment?.filename,500)||"(Unnamed attachment)";
-      const held=transactionDocumentAttachment(attachment);
-      if(!names.has(name)||held)names.set(name,{name,status:held?"Transaction document — separate original-source review":"Not parsed — transaction-document source held"});
+      const held=decision?bvDecisionDocumentTitle(name):transactionDocumentAttachment(attachment);
+      if(!names.has(name)||held)names.set(name,{name,status:held?(decision?"Decision document — separate original-source review":"Transaction document — separate original-source review"):(decision?"Not parsed — decision-document source held":"Not parsed — transaction-document source held")});
     }
   }
   return [...names.values()];
@@ -264,6 +265,8 @@ function transactionInspectionAttachments(message){
 // A valuation package can be original investor evidence without authorizing
 // a mark or a portfolio update. Allow read-only PDF excerpts, not generic AI.
 const valuationReviewReason="Valuation or appraisal document requires separate original-source review; verify legal owner, vehicle and valuation date without applying any mark.";
+const decisionReviewReason="Shareholder consent, vote, liquidation or other decision document requires separate original-source review; no investment proposal, signature, transaction or pipeline record is authorized.";
+const scopedOpportunityHoldReason="Possible investment opportunity from a holding-scoped sender; inspect original separately. The configured scope cannot authorize a new investment lead.";
 function valuationTitle(value){
   const title=cleanString(value,500).replace(/\.[a-z0-9]{1,10}$/i,"").replace(/[_–—-]+/g," ").trim();
   return /\b(?:valuation (?:statement|report|summary)|appraisal report|investment summary file)\b/i.test(title)||
@@ -317,6 +320,7 @@ function recoveryAttention(message){
   const workbook=spreadsheetHold(message) || String(message?.dispositionReason||"").includes(spreadsheetReviewReason);
   const subjectAttention=historicalAttentionForSubject(message.subject);
   if(subjectAttention?.kind==="funding-action" || subjectAttention?.kind==="portal-notice")return subjectAttention;
+  if(bvDecisionDocumentSource(message)||String(message?.dispositionReason||"").includes(decisionReviewReason))return {kind:"inspection-hold",priority:2,label:"Possible decision document — inspect original separately"};
   if(workbook)return {kind:"inspection-hold",priority:2,label:"Spreadsheet reporting package — verify owner and period separately"};
   if(valuationReviewHold(message)||String(message?.dispositionReason||"").includes(valuationReviewReason))return {kind:"inspection-hold",priority:2,label:"Valuation or appraisal document — verify owner and valuation date separately"};
   if(historicalTransactionHold(message)||String(message?.dispositionReason||"").includes(historicalTransactionHoldReason))
@@ -336,6 +340,7 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:updated (?:offering )?documents|(?:capital )?account statements?|financial statements?|(?:quarterly|limited partner|LP|investor) reports?|tax documents?)\s+(?:(?:is|are|has been|have been)\s+)?(?:now\s+)?available\b/i.test(value)) {
     return {kind:"portal-notice",priority:2,label:"Possible document availability notice — inspect only"};
   }
+  if(bvDecisionDocumentTitle(value))return {kind:"inspection-hold",priority:2,label:"Possible decision document — inspect original separately"};
   if(valuationTitle(value))return {kind:"inspection-hold",priority:2,label:"Valuation or appraisal document — verify owner and valuation date separately"};
   // Transaction and tax-form subject cues are review-only, even when the
   // same correspondence also refers to a company or reporting period.
@@ -355,6 +360,7 @@ function historicalAttentionForSubject(subject) {
   if (/\b(?:loan to|note receivable|promissory note|loan statement)\b/i.test(value)) {
     return {kind:"inspection-hold",priority:2,label:"Possible loan correspondence — verify note and borrower separately"};
   }
+  if(bvOpportunityTitle(value))return {kind:"potential-opportunity",priority:4,label:"Possible investment opportunity — verify source and scope"};
   return null;
 }
 
@@ -370,6 +376,7 @@ function forwardedReviewPolicy(message, { historical = false } = {}) {
   if (attention.kind === "funding-action") return { mode: "review", reason: "Funding notice preserved for source verification; no investment proposal or transaction is authorized." };
   if (attention.kind === "portal-notice") return {mode:"review",reason:"Document availability notice preserved for read-only review; no investment facts inferred."};
   if (attention.kind === "inspection-hold") return {mode:"review",reason:"Financial document or loan correspondence preserved for separate review; no investment facts inferred."};
+  if (attention.kind === "potential-opportunity") return {mode:"normal"};
   if (!/^(?:fw|fwd)\s*:/i.test(subject)) return { mode: "normal" };
   if (attention.kind !== "portfolio-report" || !historical) return { mode: "review", reason: "Forwarded correspondence preserved for explicit Master Editor source review." };
   const raw = cleanString(message.body,60000);
@@ -888,9 +895,14 @@ function createAiEmailIntakeService({
   const automaticExactSenderCount=()=>new Set(senderAllowlist.filter(s=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(s)&&!isReportReviewOnly(s))).size;
   const matchesReviewSubject=message=>reportReviewSubjectAllowed(reportReviewRules,message.sender,message.subject);
   const reportReviewReason="Report-review contact — original source review only. Automated analysis and historical staging are disabled.";
-  const reviewAttention=message=>isReportReviewOnly(message.sender)?
-    {kind:"inspection-hold",priority:2,label:"Restricted report-review contact — inspect original separately"}:recoveryAttention(message);
   const hasSenderPolicy = sender => senderScopeRules.has(normalizeEmail(sender)) || sharedAdvisors.has(normalizeEmail(sender));
+  const scopedOpportunityHold=message=>hasSenderPolicy(message?.sender)&&bvOpportunityTitle(message?.subject);
+  const reviewAttention=message=>{
+    if(isReportReviewOnly(message.sender))return {kind:"inspection-hold",priority:2,label:"Restricted report-review contact — inspect original separately"};
+    const attention=recoveryAttention(message);
+    if(scopedOpportunityHold(message)&&!["inspection-hold","funding-action","portal-notice"].includes(attention?.kind))return {kind:"inspection-hold",priority:2,label:"Possible investment opportunity from a holding-scoped sender — inspect only"};
+    return attention;
+  };
   const allowsHolding = (sender, id) => {
     const scope = senderScopeRules.get(normalizeEmail(sender));
     return !scope || scope.has(id);
@@ -914,6 +926,7 @@ function createAiEmailIntakeService({
   // Choose the destination before AI or any write. A sender rule may veto a
   // match but cannot identify it or hide a competing portfolio position.
   async function processPolicySource({ message, bodyText, forward, investments, restrictedInvestments, entitiesForUser, analyzedAt, user, deferProposalPersistence, replacePendingSourceOpportunities, allowEntityDisambiguation }) {
+    if(scopedOpportunityHold(message))return policyReview(scopedOpportunityHoldReason);
     const forwarded = forward.mode === "existing-only";
     if (!forwarded && /^\s*(?:fw|fwd)\s*:/i.test(message.subject || "")) {
       return policyReview("Forwarded correspondence requires explicit source review.");
@@ -1095,6 +1108,7 @@ function createAiEmailIntakeService({
     if(isReportReviewOnly(message.sender))return policyReview(reportReviewReason);
     // Hold before relevance, matching, PDF extraction, AI or proposal persistence.
     if (hasSenderIdentityWarning(message, bodyText)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:senderIdentityHoldReason}]};
+    if (bvDecisionDocumentSource(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:decisionReviewReason}]};
     if (spreadsheetHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:spreadsheetReviewReason}]};
     if (valuationReviewHold(message)) return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:valuationReviewReason}]};
     if(memberReportTitle(message.subject))return {proposals:[],partitions:[],documents:[],attachmentHashes:[],children:[{type:"message",status:"skipped",route:"preserved-source-review",reason:memberReportHoldReason}]};
@@ -1488,7 +1502,7 @@ function createAiEmailIntakeService({
         const childResults = [];
 
         // Also cover the legacy direct body/PDF path when no deal analyzer is configured.
-        if (hasSenderIdentityWarning(message, bodyText) || spreadsheetHold(message) || valuationReviewHold(message) || ["inspection-hold","portal-notice","funding-action"].includes(historicalAttentionForSubject(message.subject)?.kind) || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
+        if (hasSenderIdentityWarning(message, bodyText) || bvDecisionDocumentSource(message) || spreadsheetHold(message) || valuationReviewHold(message) || ["inspection-hold","portal-notice","funding-action"].includes(historicalAttentionForSubject(message.subject)?.kind) || hasSenderPolicy(message.sender) || typeof analyzePotentialNewDeals === "function" || typeof analyzePotentialNewDeal === "function") {
           const newDealResult = await processPotentialNewDeals({
             message, bodyText, investments, restrictedInvestments, entitiesForUser, analyzedAt, user,
             applyForwardedReviewPolicy:true, allowEntityDisambiguation:true
@@ -1746,13 +1760,13 @@ function createAiEmailIntakeService({
     if(typeof stateService.readState!=="function")throw Object.assign(new Error("Source history unavailable."),{statusCode:502});
     const since=now.getTime()-30*86400000;
     const candidates=stateService.readState().flatMap(entry=>{
-      const attention=(String(entry.dispositionReason||"").includes(spreadsheetReviewReason)||String(entry.dispositionReason||"").includes(historicalTransactionHoldReason)||String(entry.dispositionReason||"").includes(valuationReviewReason))?recoveryAttention(entry):historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
+      const attention=(String(entry.dispositionReason||"").includes(spreadsheetReviewReason)||String(entry.dispositionReason||"").includes(historicalTransactionHoldReason)||String(entry.dispositionReason||"").includes(valuationReviewReason)||String(entry.dispositionReason||"").includes(decisionReviewReason))?recoveryAttention(entry):historicalAttentionForSubject(entry.subject),stamp=Date.parse(entry.receivedDateTime);
       if(!matchesReviewSubject(entry))return [];
       if(!attention || entry.status!=="skipped" || (entry.proposalIds||[]).length ||
         !Number.isFinite(stamp)||stamp<since||stamp>now.getTime()||
         !historicalExactSenders().has(cleanString(entry.sender,320).toLowerCase())||
         !senderAllowed(entry.sender,senderAllowlist,domainAllowlist))return [];
-      return [{entry,attention:isReportReviewOnly(entry.sender)?reviewAttention(entry):attention,stamp}];
+      return [{entry,attention:isReportReviewOnly(entry.sender)||scopedOpportunityHold(entry)?reviewAttention(entry):attention,stamp}];
     }).sort((a,b)=>a.attention.priority-b.attention.priority||b.stamp-a.stamp);
     const rows=[],seen=new Set();
     for(const {entry,attention} of candidates.slice(0,100)){
@@ -1793,6 +1807,8 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:selectionMatches});
     if (!selectionMatches(message)) throw reject("The source changed after preview. No proposal was staged.");
     if (hasSenderIdentityWarning(message, normalizeEmailBody(message))) throw reject(senderIdentityHoldReason,409);
+    if (bvDecisionDocumentSource(message)) throw reject(decisionReviewReason,409);
+    if (scopedOpportunityHold(message)) throw reject(scopedOpportunityHoldReason,409);
     if (spreadsheetHold(message)) throw reject(spreadsheetReviewReason,409);
     if (historicalTransactionHold(message)) throw reject(historicalTransactionHoldReason,409);
     if (valuationReviewHold(message)) throw reject(valuationReviewReason,409);
@@ -1899,6 +1915,14 @@ function createAiEmailIntakeService({
     const message=await graphMailService.fetchIntakeMessageById(id,{expectedInternetMessageId:candidate.internetMessageId,selectMessage:matches});
     if(!matches(message))throw reject("The selected source changed during inspection.");
     const bodyText=normalizeEmailBody(message);
+    if(scopedOpportunityHold(message)&&!isReportReviewOnly(message.sender)&&!bvDecisionDocumentSource(message)){
+      if(stageFingerprint!==null||attachmentSelection!==null)throw reject(scopedOpportunityHoldReason);
+      const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:scopedOpportunityHoldReason;
+      result.attention=reviewAttention(message);result.investmentIdentity={status:"unresolved",reason};
+      result.recoveryPreview={status:"blocked",reason};result.historicalAnalysisAllowed=false;
+      return result;
+    }
     if(isReportReviewOnly(message.sender)){
       if(!matchesReviewSubject(message)||stageFingerprint!==null||attachmentSelection!==null)throw reject(reportReviewReason);
       // No PDF parser, model, uploads, state or proposal changes. Only bounded
@@ -1920,12 +1944,13 @@ function createAiEmailIntakeService({
       result.recoveryPreview={status:"blocked",reason};
       return result;
     }
-    if(historicalTransactionHold(message)){
-      if(stageFingerprint!==null || attachmentSelection!==null)throw reject(historicalTransactionHoldReason);
+    if(historicalTransactionHold(message)||bvDecisionDocumentSource(message)){
+      const decision=bvDecisionDocumentSource(message);
+      if(stageFingerprint!==null || attachmentSelection!==null)throw reject(decision?decisionReviewReason:historicalTransactionHoldReason);
       const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current:initial.prior,includeOriginalBody:true,eligibilityStatus:initial.status});
-      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:historicalTransactionHoldReason;
-      result.attention={kind:"inspection-hold",priority:2,label:"Transaction-document attachment — inspect original separately"};
-      result.attachments=transactionInspectionAttachments(message);
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:decision?decisionReviewReason:historicalTransactionHoldReason;
+      result.attention={kind:"inspection-hold",priority:2,label:decision?"Possible decision document — inspect original separately":"Transaction-document attachment — inspect original separately"};
+      result.attachments=transactionInspectionAttachments(message,decision);
       result.investmentIdentity={status:"unresolved",reason};
       result.recoveryPreview={status:"blocked",reason};
       result.historicalAnalysisAllowed=false;
@@ -2127,13 +2152,22 @@ function createAiEmailIntakeService({
       throw reject("Fetched source does not match the preserved skipped message.", 409);
     }
     const bodyText = normalizeEmailBody(message);
-    if(historicalTransactionHold(message)){
+    if(scopedOpportunityHold(message)&&!bvDecisionDocumentSource(message)){
       const current=eligible();
       if(current.internetMessageId!==entry.internetMessageId||current.processedAt!==entry.processedAt)throw reject("Source state changed during inspection.",409);
       const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
-      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:historicalTransactionHoldReason;
-      result.attention={kind:"inspection-hold",priority:2,label:"Transaction-document attachment — inspect original separately"};
-      result.attachments=transactionInspectionAttachments(message);
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:scopedOpportunityHoldReason;
+      result.attention=reviewAttention(message);result.investmentIdentity={status:"unresolved",reason};result.recoveryPreview={status:"blocked",reason};result.historicalAnalysisAllowed=false;
+      return result;
+    }
+    if(historicalTransactionHold(message)||bvDecisionDocumentSource(message)){
+      const decision=bvDecisionDocumentSource(message);
+      const current=eligible();
+      if(current.internetMessageId!==entry.internetMessageId||current.processedAt!==entry.processedAt)throw reject("Source state changed during inspection.",409);
+      const result=formatSourceInspection({message,bodyText,prepared:{pdfExtractions:new Map()},current,includeOriginalBody:Boolean(expectedCandidate),eligibilityStatus:"previously-skipped"});
+      const reason=hasSenderIdentityWarning(message,bodyText)?senderIdentityHoldReason:decision?decisionReviewReason:historicalTransactionHoldReason;
+      result.attention={kind:"inspection-hold",priority:2,label:decision?"Possible decision document — inspect original separately":"Transaction-document attachment — inspect original separately"};
+      result.attachments=transactionInspectionAttachments(message,decision);
       result.investmentIdentity={status:"unresolved",reason};
       result.recoveryPreview={status:"blocked",reason};
       result.historicalAnalysisAllowed=false;
@@ -2256,6 +2290,8 @@ function createAiEmailIntakeService({
     // Reject rather than reconciling an empty proposal set: an existing pending
     // proposal must remain unchanged when the refreshed source is on hold.
     if (hasSenderIdentityWarning(message, bodyText)) throw Object.assign(new Error(senderIdentityHoldReason), { statusCode: 409 });
+    if (bvDecisionDocumentSource(message)) throw Object.assign(new Error(decisionReviewReason), { statusCode: 409 });
+    if (scopedOpportunityHold(message)) throw Object.assign(new Error(scopedOpportunityHoldReason), { statusCode: 409 });
     if (spreadsheetHold(message)) throw Object.assign(new Error(spreadsheetReviewReason), { statusCode: 409 });
     if (historicalTransactionHold(message)) throw Object.assign(new Error(historicalTransactionHoldReason), {statusCode:409});
     if (valuationReviewHold(message)) throw Object.assign(new Error(valuationReviewReason), {statusCode:409});

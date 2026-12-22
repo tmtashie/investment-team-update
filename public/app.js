@@ -6962,6 +6962,7 @@ function getAiProposalEntity(proposal) {
 }
 
 function getAiProposalTypeLabel(proposal) {
+  if(getAiUpdateSafety().bvDecisionDocumentSource?.(proposal))return "Decision-document review";
   if (!proposal || proposal.proposalType !== "new-deal") {
     return "Existing Investment Update";
   }
@@ -7044,9 +7045,10 @@ function renderNewDealProposalDetail(proposal) {
       (proposal.opportunityId ? Boolean(item.opportunityId) : !item.opportunityId)
   );
   const opportunityLabel = proposal.opportunityName || dealClaimValue(proposal, "companyName") || "Unpartitioned source";
+  const decisionDocument = getAiUpdateSafety().bvDecisionDocumentSource?.(proposal) === true;
   return `
     <div class="panel-header">
-      <div><p class="feature-kicker">${escapeHtml(getAiProposalTypeLabel(proposal))}</p><h3>${escapeHtml(getAiProposalInvestmentName(proposal))}</h3><p class="section-copy">Review source evidence before creating a pipeline record.</p></div>
+      <div><p class="feature-kicker">${escapeHtml(getAiProposalTypeLabel(proposal))}</p><h3>${escapeHtml(getAiProposalInvestmentName(proposal))}</h3><p class="section-copy">${decisionDocument?"Inspect the original decision document separately; this source cannot create a pipeline deal.":"Review source evidence before creating a pipeline record."}</p></div>
       <button class="secondary-button" type="button" data-action="close-ai-proposal">Close</button>
     </div>
     <section class="ai-detail-section">
@@ -7104,7 +7106,7 @@ function renderNewDealProposalDetail(proposal) {
     <section class="ai-detail-section"><h4>Review</h4><p class="update-meta">Status: ${escapeHtml(proposal.status)}</p>
       ${proposal.status === "pending" && canEditWorkspace() ? `<div class="card-actions">
         ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${proposal.opportunityId ? "Reanalyze source opportunities" : "Reanalyze source into opportunities"}</button>` : ""}
-        ${isMasterEditor() ? `<button type="button" data-action="approve-new-deal" data-id="${escapeHtml(proposal.id)}">Approve as New Pipeline Deal</button><select id="newDealExistingInvestment"><option value="">Select existing investment</option>${allInvestments.map((investment) => `<option value="${escapeHtml(investment.id)}">${escapeHtml(investment.company)} • ${escapeHtml(investment.entity)}</option>`).join("")}</select><button class="secondary-button" type="button" data-action="match-new-deal-existing" data-id="${escapeHtml(proposal.id)}">Match to Existing Investment</button>` : ""}
+        ${isMasterEditor() && !decisionDocument ? `<button type="button" data-action="approve-new-deal" data-id="${escapeHtml(proposal.id)}">Approve as New Pipeline Deal</button><select id="newDealExistingInvestment"><option value="">Select existing investment</option>${allInvestments.map((investment) => `<option value="${escapeHtml(investment.id)}">${escapeHtml(investment.company)} • ${escapeHtml(investment.entity)}</option>`).join("")}</select><button class="secondary-button" type="button" data-action="match-new-deal-existing" data-id="${escapeHtml(proposal.id)}">Match to Existing Investment</button>` : ""}
         <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
       </div>` : ""}
     </section>`;
@@ -9294,10 +9296,16 @@ function renderAiUpdateInbox() {
 
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
   const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
+  const pipeline = getAiUpdateSafety().buildBvPipelineReview?.(bvBriefLoadedFor === bvTaskScopeKey() ? allAiUpdateProposals : null);
+  const pipelineGroup = (title,group) => `<p class="update-meta">${escapeHtml(title)}: ${escapeHtml(String(group.count))}</p>${group.count ? `<details><summary>Review ${escapeHtml(title.toLowerCase())}</summary><ul>${group.items.map(item=>`<li><button class="link-button company-link" type="button" data-action="view-pipeline-candidate" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button><p class="update-meta">${escapeHtml(item.date||"Source date unknown")} • ${escapeHtml(item.entity)}</p></li>`).join("")}</ul>${group.omitted?`<p class="update-meta">+${escapeHtml(String(group.omitted))} more in the pending inbox.</p>`:""}</details>`:""}`;
   aiUpdateInboxSummary.innerHTML = `
     <article class="dashboard-card">
       <p class="dashboard-label">Pending review</p>
       <p class="dashboard-value">${escapeHtml(String(pendingCount))}</p>
+    </article>
+    <article class="dashboard-card">
+      <p class="dashboard-label">New opportunity pipeline review</p>
+      ${pipeline?`<p class="dashboard-value">${escapeHtml(String(pipeline.opportunities.count))}</p><p class="update-meta">Pending detections, not saved pipeline deals or funded investments.</p>${pipelineGroup("Potential new opportunities",pipeline.opportunities)}${pipelineGroup("Identity or existing-match review",pipeline.identityReview)}${pipelineGroup("Separate decision-document review",pipeline.decisionReview)}`:`<p class="update-meta">Opportunity review unavailable until current proposals load.</p>`}
     </article>
     <article class="dashboard-card">
       <p class="dashboard-label">Review history</p>
@@ -13877,6 +13885,15 @@ addListener(aiUpdateAnalysisReview, "click", async (event) => {
 });
 
 addListener(aiUpdateInboxSummary, "click", (event) => {
+  const candidate=event.target.closest("[data-action='view-pipeline-candidate']");
+  if(candidate){
+    if(bvBriefLoadedFor!==bvTaskScopeKey()||!allAiUpdateProposals.some(item=>item.id===candidate.dataset.id&&item.status==="pending"))return;
+    aiUpdateInboxShowHistory=false;
+    selectedAiUpdateProposalId=candidate.dataset.id;
+    renderAiUpdateInbox();
+    aiUpdateProposalDetail?.scrollIntoView({behavior:"smooth",block:"start"});
+    return;
+  }
   if (!event.target.closest("[data-action='toggle-ai-review-history']")) return;
   aiUpdateInboxShowHistory = !aiUpdateInboxShowHistory;
   selectedAiUpdateProposalId = "";
