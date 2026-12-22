@@ -1,5 +1,6 @@
 "use strict";
 const crypto=require("node:crypto");
+const {quarterlyReportHeading}=require("./reportHeadingReview");
 
 // All matches are excerpts for human comparison, never extracted balances.
 // Heading cues only. Never infer ownership from a filename or assign amounts.
@@ -28,7 +29,8 @@ async function statementReview(payload,extract){
   if(bytes.length>5242880||bytes.toString("base64")!==payload.fileData||bytes.subarray(0,5).toString()!=="%PDF-")throw Error("Invalid PDF");
   const pdf=await extract({filename:"statement.pdf",mimeType:"application/pdf",fileData:payload.fileData});
   const scope=statementScope(pdf);
-  return {...(scope.pages.length?{scope}:{}),digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
+  const reportHeading=quarterlyReportHeading(pdf);
+  return {...(scope.pages.length?{scope}:{}),...(reportHeading?{reportHeading}:{}),digest:crypto.createHash("sha256").update(bytes).digest("hex"),...statementEvidence(pdf)};
 }
 
 function statementEvidence(pdf){
