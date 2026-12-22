@@ -13210,6 +13210,7 @@ function statementReviewPanel(parent){
         add(results,"p","Heading clues: "+(s?.types.join(", ")||"Unclear")+" • Owner name clues: "+(s?.owners.join(", ")||"Not established")+
           (s?.pages.length?" • Pages "+s.pages.join(", "):"")+". Verify the full legal name, entity and fund series.");
       });
+      showReportHeadingReview(results,documents,files,add);
       const warnings=pdfReviewWarnings(documents);
       for(const message of warnings)add(results,"p",message);
       if(!warnings.length){
@@ -13307,9 +13308,44 @@ function showQuarterReview(results,documents,files,add){
   });
 }
 
+// The document heading is deliberately separate from the existing financial
+// excerpt warnings. It never verifies investor identity or creates a record.
+function reportHeadingRelationship(docs){
+  if(docs.length!==2||!docs.every(d=>d.reportHeading))return "unconfirmed";
+  const a=docs[0].reportHeading,b=docs[1].reportHeading;
+  if(docs[0].digest===docs[1].digest)return "duplicate";
+  if(a.vehicle.toLowerCase()!==b.vehicle.toLowerCase())return "different-vehicle";
+  const gap=Math.abs((a.year*4+a.quarter)-(b.year*4+b.quarter));
+  return gap===1?"consecutive":gap===0?"same-period":"nonconsecutive";
+}
+function showReportHeadingReview(results,docs,files,add){
+  if(!docs.some(d=>d.reportHeading))return;
+  add(results,"h4","Quarterly report identity · document headings only");
+  docs.forEach((doc,i)=>{
+    const h=doc.reportHeading;
+    add(results,"strong",files[i].name);
+    if(!h){add(results,"p","Exact vehicle and quarter-end heading not corroborated.");return;}
+    add(results,"p",h.vehicle+" · Q"+h.quarter+" "+h.year+" · Period ended "+h.periodEnd);
+    add(results,"p","Cover page "+h.coverPage+"; matched vehicle and period caption on page(s) "+h.periodPages.join(", ")+".");
+  });
+  if(docs.length===2){
+    const labels={
+      consecutive:"Same exact legal-vehicle heading; consecutive reporting quarters.",
+      "different-vehicle":"Different legal-vehicle headings. Do not treat related funds or feeders as the same holding.",
+      "same-period":"Same quarter indicated. Check for revised or duplicate documents.",
+      nonconsecutive:"Same vehicle but nonconsecutive periods.",
+      duplicate:"Identical file fingerprint.",
+      unconfirmed:"Pair not corroborated; check complete originals independently."
+    };
+    add(results,"p",labels[reportHeadingRelationship(docs)]);
+  }
+  add(results,"p","This is a source-level identity cue only. Investor name, ownership, currency, units, valuation basis and personal account balance are not established. No financial comparison or investment update was made.");
+}
+
 function pdfReviewWarnings(documents){
   const scopes=documents.map(doc=>doc.scope || (doc.quarter || doc.operating?.length ? {types:["Issuer report"],owners:[]} : null));
   const warnings=[];
+  if(documents.some(d=>d.reportHeading))warnings.push("Quarterly fund-report heading detected. Review fund, feeder and partner account excerpts separately; no automatic numeric comparison.");
   if(scopes.some(s=>!s || s.types.length!==1))warnings.push("Document type unclear or mixed. Verify each original separately.");
   if(new Set(scopes.flatMap(s=>s?.types||[])).size>1)warnings.push("Different reporting scopes detected. Do not compare fund totals with partner balances.");
   if(new Set(scopes.flatMap(s=>s?.owners||[])).size>1)warnings.push("Different owner names detected. Review accounts separately.");
