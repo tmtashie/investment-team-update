@@ -199,3 +199,56 @@ test("possible forgery and spoofing warnings remain visible for matched holdings
  const legitimate=classifyCorrespondence(message("legitimate","Acme Fund forgery prevention technology investment","new@example.test"),index);
  assert.equal(legitimate.identityWarning,false);
 });
+
+test("historical opportunity review shows saved positions and separate possible prior proposal titles without inferring duplicates",async()=>{
+ const prior=[
+  {id:"PRIVATE_PRIOR",proposalType:"new-deal",opportunityName:"Nova",sender:"known@example.test",status:"pending",dealData:{companyName:{value:"Nova"},amount:{value:999123}}},
+  {id:"PRIVATE_PRIOR2",proposalType:"new-deal",opportunityName:"Cedar Fund",sender:"different@example.test",status:"rejected"},
+  {id:"PRIVATE_PRIOR3",proposalType:"new-deal",sourceType:"Inbox opportunity discovery",opportunityName:"Fwd: Cedar Fund investment opportunity",sender:"different@example.test",status:"approved"},
+  {id:"PRIVATE_PRIOR4",proposalType:"new-deal",opportunityName:"Fund",sender:"known@example.test",status:"pending"},
+  {id:"PRIVATE_PRIOR5",proposalType:"new-deal",opportunityName:"Nova shareholder consent",sender:"known@example.test",status:"pending"},
+  {id:"PRIVATE_PRIOR6",proposalType:"existing-update",opportunityName:"Cedar Fund",sender:"known@example.test",status:"pending"}
+ ];
+ const original=JSON.stringify(prior);
+ const preview=createPortfolioCorrespondencePreview({
+  readInvestments:()=>[holding("Cedar Fund","Lee Beaman","known@example.test"),holding("Cedar Fund","Beaman Ventures","previous@example.test")],
+  readProposals:()=>prior,
+  fetchPage:async()=>{
+   const messages=[
+    message("short","Nova investment opportunity","known@example.test"),
+    message("shortother","Nova investment opportunity","outside@example.test"),
+    message("cedar","Cedar Fund investment opportunity","known@example.test"),
+    message("substring","Supernova investment opportunity","known@example.test"),
+    message("partial","Cedar Fund new investment opportunity","known@example.test")
+   ];return {messages,scannedMessages:messages.length};
+  }
+ });
+ const result=await preview({user,fromDate,throughDate,now});
+ assert.equal(result.opportunityCounts.unreviewed,5);
+ assert.deepEqual(result.opportunityRows[0].relatedProposals,[{title:"Nova",status:"pending",sameSender:true}]);
+ assert.equal(result.opportunityRows[1].relatedProposalCount,0);
+ assert.equal(result.opportunityRows[2].possibleHoldingCount,2);
+ assert.deepEqual(result.opportunityRows[2].possibleHoldings.map(p=>p.entity),["Lee Beaman","Beaman Ventures"]);
+ assert.deepEqual(result.opportunityRows[2].relatedProposals,[{title:"Cedar Fund",status:"rejected",sameSender:false},{title:"Fwd: Cedar Fund investment opportunity",status:"approved",sameSender:false}]);
+ assert.equal(result.opportunityRows[3].relatedProposalCount,0);
+ assert.equal(result.opportunityRows[4].relatedProposalCount,1);
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE_PRIOR|999123|sourceMessageKey|graphMessageId/);
+ assert.equal(JSON.stringify(prior),original);
+});
+
+test("related proposal title cues are bounded and do not change source counts or expose identifiers",async()=>{
+ const prior=Array.from({length:15},(_,i)=>({id:"PRIVATE_"+i,proposalType:"new-deal",opportunityName:"Nova",sender:"known@example.test",status:"pending"}));
+ const create=()=>createPortfolioCorrespondencePreview({
+  readInvestments:()=>[],readProposals:()=>prior,fetchPage:async()=>({messages:[message("fresh","Nova preview","known@example.test",{body:"We are raising a new fund."})],scannedMessages:1})
+ });
+ const result=await create()({user,fromDate,throughDate,now});
+ assert.deepEqual(result.opportunityCounts,{total:1,unreviewed:1,priorSource:0,repeated:0});
+ assert.equal(result.opportunityRows[0].relatedProposalCount,15);
+ assert.equal(result.opportunityRows[0].relatedProposals.length,12);
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE_/);
+ const ui=fs.readFileSync(path.join(__dirname,"../public/app.js"),"utf8");
+ assert.match(ui,/relatedProposalCount.*possible related recorded proposal/);
+ assert.match(ui,/title evidence only; verify legal vehicle, owner and allocation/);
+ assert.match(ui,/possibleHoldings/);
+ assert.match(ui,/additional related proposal cue/);
+});
