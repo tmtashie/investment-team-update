@@ -114,6 +114,41 @@ function prospectiveReviewCandidate(message,index,options) {
   return row.candidates.some(c=>c.nameMatch)||materialCue.test(subject)||attachments.some(text=>materialCue.test(text))?row:null;
 }
 
+// A different source can describe a previously reviewed investment. Keep
+// this independent from source-level deduplication and never decide that
+// the legal vehicle, allocation or owner is the same. Title-only evidence
+// is deliberately bounded; no bodies, IDs, or financial fields leave this
+// read-only preview. Short names require the same literal sender as well.
+const vagueOpportunityName=/^(?:new|potential|private|investment|opportunity|deal|fund|project|follow up|introduction|unmatched|unidentified|unknown|test)(?: (?:new|potential|private|investment|opportunity|deal|fund|project|follow up|introduction|unmatched|unidentified|unknown|test))*$/;
+const stripReply=value=>literal(clean(value).replace(/^(?:(?:re|fw|fwd)\s*:\s*)+/i,""));
+function buildProposalCueIndex(prior) {
+  const seen=new Set(),result=[];
+  for(const proposal of prior){
+    if(proposal?.proposalType!=="new-deal"||!proposal.id||seen.has(proposal.id)||
+      !["pending","approved","rejected","superseded","dismissed"].includes(proposal.status)||
+      bvDecisionDocumentSource(proposal)) continue;
+    seen.add(proposal.id);
+    const company=clean(proposal.dealData?.companyName?.value||proposal.dealData?.companyName,160);
+    const title=company||clean(proposal.opportunityName,160);
+    const name=stripReply(title);
+    if(name.replace(/ /g,"").length<4||generic.has(name)||vagueOpportunityName.test(name))continue;
+    result.push({title,name,status:proposal.status,sender:address(proposal.sender),sourceTitleOnly:proposal.sourceType===SOURCE_TYPE&&!company});
+  }
+  return result;
+}
+function relatedProposalTitleCues(message,index){
+  const subject=stripReply(message.subject),sender=address(message.sender);
+  if(!subject)return [];
+  const matches=[];
+  for(const item of index){
+    const sameSender=Boolean(sender&&sender===item.sender);
+    if(item.sourceTitleOnly?subject!==item.name:!hasName(subject,item.name))continue;
+    if(item.name.replace(/ /g,"").length<5&&!sameSender)continue;
+    matches.push({title:item.title,status:item.status,sameSender});
+  }
+  return matches;
+}
+
 function createPortfolioCorrespondencePreview({fetchPage,readInvestments,readProposals,messageDedupeKey,normalizeEntity,houseDomains=""}) {
   const domains=String(houseDomains||"").split(/[,;\s]+/).map(x=>x.trim().toLowerCase()).filter(Boolean);
   return async function preview({user,fromDate,throughDate,now=new Date()}={}) {
@@ -124,6 +159,7 @@ function createPortfolioCorrespondencePreview({fetchPage,readInvestments,readPro
     // source snapshot must not label previously processed deals as unreviewed.
     const prior=readProposals();
     if(!Array.isArray(prior))throw rejected("Opportunity source review snapshot unavailable.");
+    const proposalCueIndex=buildProposalCueIndex(prior);
     const observed=new Map(),seen=new Set(),cursors=new Set(),rows=[],opportunityRows=[],discoverySources=[];
     const start=Date.parse(window.since),end=Date.parse(window.until);
     let scanned=0,duplicateCount=0,next="",pages=0;
@@ -155,10 +191,12 @@ function createPortfolioCorrespondencePreview({fetchPage,readInvestments,readPro
           discoverySources.push({sourceType:SOURCE_TYPE,sourceMessageKey:key,sender:message.sender,
             subject:message.subject,extractedData:{source:{graphMessageId:message.id,
               internetMessageId:message.internetMessageId,conversationId:message.conversationId}}});
+          const related=relatedProposalTitleCues(message,proposalCueIndex);
           opportunityRows.push({subject:clean(message.subject)||"(No subject)",sender:address(message.sender),
             receivedDateTime:new Date(message.receivedDateTime).toISOString(),cue,
             sourceReview:priorSource?"prior-source":repeatedSource?"repeated-in-preview":"no-recorded-source-proposal",
-            possibleHoldingCount:row?.candidateCount||0,attachmentsTruncated:message.attachmentsTruncated===true});
+            possibleHoldingCount:row?.candidateCount||0,possibleHoldings:row?.candidates||[],
+            relatedProposalCount:related.length,relatedProposals:related.slice(0,12),attachmentsTruncated:message.attachmentsTruncated===true});
         }
       }
       next=page.continuationCursor||"";

@@ -9227,7 +9227,24 @@ function mountBvPortfolioCorrespondencePreview(parent,day) {
           row.sourceReview==="repeated-in-preview"?"Repeated thread/subject cue — inspect the original once":
           "No recorded matching proposal source — verify existing pipeline and original mail";
         line(article,state);
-        if(row.possibleHoldingCount)line(article,row.possibleHoldingCount+" possible saved-position association(s) — no holding or owner confirmed.");
+        if(row.possibleHoldingCount){
+          line(article,row.possibleHoldingCount+" possible saved-position association(s) — no holding or owner confirmed.");
+          const holdings=Array.isArray(row.possibleHoldings)?row.possibleHoldings:[];
+          for(const c of holdings){
+            const evidence=c.contact==="current-saved"?"Exact current saved contact":c.contact==="historical-saved"?"Exact earlier saved contact":"Address not saved for this position";
+            line(article,c.company+" · "+c.entity+" · "+c.assetType+" · "+c.status+" · "+evidence+(c.nameMatch?" · Holding-name cue":" · Holding name not established"));
+          }
+          if(row.possibleHoldingCount>holdings.length)line(article,(row.possibleHoldingCount-holdings.length)+" additional possible saved-position association(s); inspect correspondence separately.");
+        }
+        if(row.relatedProposalCount){
+          line(article,row.relatedProposalCount+" possible related recorded proposal(s) — title evidence only; verify legal vehicle, owner and allocation.");
+          const related=Array.isArray(row.relatedProposals)?row.relatedProposals:[];
+          for(const p of related){
+            const reviewStatus=p.status==="rejected"?"dismissed":p.status;
+            line(article,p.title+" · "+reviewStatus+" · "+(p.sameSender?"Title/name cue and same observed From":"Title/name cue only"));
+          }
+          if(row.relatedProposalCount>related.length)line(article,(row.relatedProposalCount-related.length)+" additional related proposal cue(s); inspect the review history.");
+        }
         if(row.attachmentsTruncated)line(article,"Attachment-name list incomplete.");
         opportunitySection.append(article);
       }
