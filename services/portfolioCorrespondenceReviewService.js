@@ -104,6 +104,17 @@ function classifyCorrespondence(message, index, {houseDomains = []} = {}) {
     decisionDocument:bvDecisionDocumentSource(message),identityWarning:warningCue.test(subject+" "+plain),attachmentsTruncated:message.attachmentsTruncated===true};
 }
 
+// The continuous monitor deliberately stays narrower than an explicitly
+// invoked historical preview. A generic contact-only email is observed, but
+// it is not retained as investment correspondence without additional cues.
+function prospectiveReviewCandidate(message,index,options) {
+  const row=classifyCorrespondence(message,index,options);
+  if(!row)return null;
+  const subject=literal(message.subject);
+  const attachments=Array.isArray(message.attachments)?message.attachments.slice(0,20).map(a=>literal(a?.name)):[];
+  return row.candidates.some(c=>c.nameMatch)||materialCue.test(subject)||attachments.some(text=>materialCue.test(text))?row:null;
+}
+
 function createPortfolioCorrespondencePreview({fetchPage,readInvestments,normalizeEntity,houseDomains=""}) {
   const domains=String(houseDomains||"").split(/[,;\s]+/).map(x=>x.trim().toLowerCase()).filter(Boolean);
   return async function preview({user,fromDate,throughDate,now=new Date()}={}) {
@@ -148,4 +159,4 @@ function createPortfolioCorrespondencePreview({fetchPage,readInvestments,normali
       rows,contacts};
   };
 }
-module.exports={buildWatchIndex,savedAddresses,classifyCorrespondence,createPortfolioCorrespondencePreview};
+module.exports={buildWatchIndex,savedAddresses,classifyCorrespondence,prospectiveReviewCandidate,createPortfolioCorrespondencePreview};

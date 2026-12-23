@@ -29,6 +29,7 @@ const { createAiUpdateAnalysisService } = require("./services/aiUpdateAnalysisSe
 const { createMicrosoftGraphMailService } = require("./services/microsoftGraphMailService");
 const { BUSINESS_MAILBOX, authorizedReviewer, isDiscovery, createInboxOpportunityDiscovery, contactCredibilityAudit } = require("./services/inboxOpportunityDiscoveryService");
 const { createPortfolioCorrespondencePreview } = require("./services/portfolioCorrespondenceReviewService");
+const { createPortfolioCorrespondenceEvidenceStore, createScheduledPortfolioCorrespondence } = require("./services/portfolioCorrespondenceMonitorService");
 const { createNewDealAnalysisService } = require("./services/newDealAnalysisService");
 const { createNewDealProposalApplyService } = require("./services/newDealProposalApplyService");
 const { extractPdfTextFromUpload } = require("./services/pdfTextExtractionService");
@@ -1670,18 +1671,51 @@ const discoveryMonitor=createInternalEmailMonitor({
   poll:options=>discoveryPolling.runScheduled(options),
   onOutcome:(outcome,summary)=>console.log("BV Inbox opportunity discovery: "+JSON.stringify(summary))
 });
-const portfolioCorrespondencePreview=createPortfolioCorrespondencePreview({
+function readPortfolioWatchInvestments(){
+  const raw=readSnapshotRows(DATA_FILE);
+  if(raw.some(row=>!row.id || !Number.isFinite(Date.parse(row.createdAt))))throw Error("Saved investment chronology unavailable.");
+  const reviewer=getConfiguredAiEmailMonitorUser();
+  if(!authorizedReviewer(reviewer))throw Error("Individual reviewer configuration unavailable.");
+  return filterInvestmentsForUser(raw.map(normalizeInvestment),reviewer);
+}
+const portfolioWatchDependencies={
   fetchPage:options=>microsoftGraphMailService.fetchOpportunityInboxPage(options),
-  readInvestments:()=>{
-    const raw=readSnapshotRows(DATA_FILE);
-    if(raw.some(row=>!row.id || !Number.isFinite(Date.parse(row.createdAt))))throw Error("Saved investment chronology unavailable.");
-    const reviewer=getConfiguredAiEmailMonitorUser();
-    if(!authorizedReviewer(reviewer))throw Error("Individual reviewer configuration unavailable.");
-    return filterInvestmentsForUser(raw.map(normalizeInvestment),reviewer);
-  },
+  readInvestments:readPortfolioWatchInvestments,
   normalizeEntity:normalizeEntityName,
   houseDomains:AI_EMAIL_HOUSE_DOMAINS
+};
+const portfolioCorrespondencePreview=createPortfolioCorrespondencePreview(portfolioWatchDependencies);
+// Opt-in separate review-only monitor. It reads the existing individual
+// business Inbox, persists bounded review metadata only, and cannot stage
+// proposals or change any reporting contact or existing investment.
+const portfolioCorrespondenceEnabled=process.env.BV_PORTFOLIO_CORRESPONDENCE_MONITOR_ENABLED==="true";
+const portfolioEvidence=createPortfolioCorrespondenceEvidenceStore({
+  file:path.join(DATA_DIR,"bv-portfolio-correspondence-evidence.json")
 });
+const portfolioCorrespondence=createScheduledPortfolioCorrespondence({
+  ...portfolioWatchDependencies,evidenceStore:portfolioEvidence
+});
+const portfolioCorrespondencePolling=createAiEmailPollingService({
+  stateFile:path.join(DATA_DIR,"bv-portfolio-correspondence-state.json"),
+  lockFile:path.join(DATA_DIR,"bv-portfolio-correspondence.lock"),
+  checkForNewEmails:portfolioCorrespondence.scan,readJsonFile,writeJsonFile,
+  enabled:portfolioCorrespondenceEnabled,
+  initialLookbackMinutes:7*24*60,overlapMinutes:5,maxPagesPerRun:2,maxRetries:1,retryBaseMs:2000
+});
+const portfolioCorrespondenceMonitor=createInternalEmailMonitor({
+  config:()=>({enabled:portfolioCorrespondenceEnabled,autoEnabled:portfolioCorrespondenceEnabled,intakeEnabled:AI_EMAIL_INTAKE_ENABLED,
+    graphConfigured:discoveryEnabled&&discoveryConfigured(),allowedSendersConfigured:true,user:getConfiguredAiEmailMonitorUser()}),
+  coordinator:intakeCoordinator,
+  poll:options=>portfolioCorrespondencePolling.runScheduled(options),
+  onOutcome:(outcome,summary)=>console.log("BV portfolio correspondence review: "+JSON.stringify(summary))
+});
+function portfolioCorrespondenceHealth(){
+  return summarizeMonitorHealth(portfolioCorrespondencePolling.getStatus(),portfolioCorrespondenceMonitor.status());
+}
+function portfolioCorrespondenceView(user){
+  const health=portfolioCorrespondenceHealth();
+  return {health,feed:health.enabled&&health.configured?portfolioCorrespondence.snapshot(user):null};
+}
 function discoveryHealth(){
   return summarizeMonitorHealth(discoveryPolling.getStatus(),discoveryMonitor.status());
 }
@@ -1724,6 +1758,14 @@ function bvBriefSnapshot(user) {
       snapshot.text+="\n\nDIRECT REPORTING CONTACT REVIEW\n"+audit.total+" ordinary private positions: "+audit.counts.missing+" missing valid direct email; "+audit.counts.verify+" require verification; "+audit.counts.configured+" saved contacts align with approved routes. Route alignment is not independent authentication. "+audit.separateReviewCount+" separate statement/classification positions excluded.";
       for(const row of audit.rows.filter(r=>r.status!=="configured")) snapshot.text+="\n- "+row.company+" / "+row.entity+" — "+row.reason;
     }catch{snapshot.text+="\n\nBusiness Inbox discovery/contact review status unavailable.";}
+    try{
+      const {health,feed}=portfolioCorrespondenceView(user);
+      snapshot.text+="\n\nPORTFOLIO CORRESPONDENCE REVIEW\n"+(health.enabled&&health.configured?
+        "Separate all-sender review-only monitor every 15 minutes; initial seven-day catch-up.":"Monitor disabled or not configured.")+
+        "\nState: "+health.status+"; checkpoint: "+(health.checkpointAt||"not established")+"; backlog: "+(health.backlogRemaining?"remaining":"not indicated")+
+        (feed?"\n"+feed.retainedCount+" retained correspondence candidates; "+feed.observedSavedContacts+"/"+feed.uniqueSavedContacts+" saved addresses observed as exact From addresses; "+feed.missingCurrentContact+" saved positions lack a valid current email. "+
+          "Rolling "+feed.retentionDays+"-day / "+feed.maxReviewRows+"-row limit"+(feed.capacityLimited?" (capacity reached previously)":"")+". Inspect original source and reconcile owner; none of these are approved portfolio updates.":"");
+    }catch{snapshot.text+="\n\nPortfolio correspondence review status unavailable.";}
   }
   if (psqEnabled && user.role === "master-editor" && user.email?.toLowerCase() === "tyler@beamanventures.com") {
     snapshot.text += require("./services/psqFilings").filingBrief(psqSnapshot);
@@ -5475,7 +5517,7 @@ const server = http.createServer(async (request, response) => {
     if (!user) return;
     const polling = aiEmailPollingService.getStatus();
     const internal = internalEmailMonitor.status();
-    sendJson(response, 200, { ...polling, internal, health: summarizeMonitorHealth(polling, internal), ...(authorizedReviewer(user)?{discoveryHealth:discoveryHealth()}: {}) }, { "Cache-Control": "no-store" });
+    sendJson(response, 200, { ...polling, internal, health: summarizeMonitorHealth(polling, internal), ...(authorizedReviewer(user)?{discoveryHealth:discoveryHealth(),portfolioCorrespondenceHealth:portfolioCorrespondenceHealth()}: {}) }, { "Cache-Control": "no-store" });
     return;
   }
 
@@ -5541,6 +5583,21 @@ const server = http.createServer(async (request, response) => {
   // Separate bounded read-only business Inbox review. Uses the existing
   // all-sender discovery permission, the same mailbox, and no intake/stage
   // path. It cannot grant trust, change a holding, or establish coverage.
+  if (request.method==="GET" && url.pathname==="/api/bv-intelligence/portfolio-correspondence-monitor") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user){sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if(!authorizedReviewer(user)||TEAM_USERS[user.email]?.role!=="master-editor"){
+      sendJson(response,403,{error:"Individual business Inbox reviewer access is required."},headers);return;
+    }
+    try{
+      sendJson(response,200,portfolioCorrespondenceView(user),headers);
+    }catch{
+      sendJson(response,503,{error:"Portfolio correspondence evidence unavailable."},headers);
+    }
+    return;
+  }
+
   if (request.method==="GET" && url.pathname==="/api/bv-intelligence/portfolio-correspondence-preview") {
     const headers={"Cache-Control":"private, no-store"};
     const user=getSessionUser(request);
@@ -7050,10 +7107,11 @@ if (require.main === module) {
     console.log(`Investment update app running at http://localhost:${PORT}`);
     // No background timer is started in library/test mode or when disabled.
     const monitor = internalEmailMonitor.status();
-    if ((monitor.enabled && monitor.configured) || discoveryMonitor.status().configured && discoveryMonitor.status().enabled) {
+    if ((monitor.enabled && monitor.configured) || (discoveryMonitor.status().configured && discoveryMonitor.status().enabled) || (portfolioCorrespondenceMonitor.status().configured && portfolioCorrespondenceMonitor.status().enabled)) {
       const checkIntake = () => void (async()=>{
         try {await internalEmailMonitor.tick();} catch {console.error("BV Intelligence monitor check unavailable.");}
         try {await discoveryMonitor.tick();} catch {console.error("BV Inbox discovery check unavailable.");}
+        try {await portfolioCorrespondenceMonitor.tick();} catch {console.error("BV portfolio correspondence review check unavailable.");}
       })();
       checkIntake();
       const monitorInterval = setInterval(checkIntake, INTERVAL_MS);
