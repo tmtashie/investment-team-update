@@ -9011,6 +9011,81 @@ function appendFinancialOverview(summary) {
   }
 }
 
+function mountBvPortfolioCorrespondencePreview(parent,day) {
+  if(!isMasterEditor() || currentUser?.email?.toLowerCase()!=="tyler@beamanventures.com")return;
+  const scope=bvTaskScopeKey();
+  const panel=document.createElement("section");
+  panel.setAttribute("aria-label","Business Inbox portfolio correspondence review");
+  const title=document.createElement("h3");
+  title.textContent="Business Inbox portfolio correspondence review";
+  const intro=document.createElement("p");
+  intro.className="update-meta";
+  intro.textContent="Read-only review of all senders in the business Inbox against saved Beaman Ventures and Lee Beaman investment contacts and names. Current and earlier saved emails remain separate. No report, owner, authenticity or trusted-sender status is confirmed; no proposal or record will be changed.";
+  const fields=document.createElement("div");fields.className="card-actions";
+  const dateInput=label=>{
+    const wrapper=document.createElement("label");wrapper.textContent=label+" ";
+    const input=document.createElement("input");input.type="date";input.value=day||"";input.max=day||"";
+    wrapper.append(input);fields.append(wrapper);return input;
+  };
+  const from=dateInput("From (Central)"),through=dateInput("Through (Central)");
+  const button=document.createElement("button");
+  button.type="button";button.className="secondary-button";button.textContent="Preview Inbox correspondence";
+  fields.append(button);
+  const output=document.createElement("div");output.setAttribute("aria-live","polite");
+  panel.append(title,intro,fields,output);parent.append(panel);
+  const current=()=>panel.isConnected&&scope===bvTaskScopeKey()&&isMasterEditor()&&currentUser?.email?.toLowerCase()==="tyler@beamanventures.com";
+  const line=(target,value,cls="update-meta")=>{
+    const p=document.createElement("p");p.className=cls;p.textContent=value;target.append(p);
+  };
+  addListener(button,"click",async()=>{
+    if(!current()||button.disabled||!from.value||!through.value)return;
+    button.disabled=from.disabled=through.disabled=true;
+    output.textContent="Reading a bounded Inbox date window…";
+    try{
+      const params=new URLSearchParams({from:from.value,through:through.value});
+      const data=await fetchJson("/api/bv-intelligence/portfolio-correspondence-preview?"+params.toString());
+      if(!current())return;
+      if(!Array.isArray(data.rows)||!Array.isArray(data.contacts)||!data.window)throw Error("Unavailable");
+      output.replaceChildren();
+      line(output,data.window.fromDate+" through "+data.window.throughDate+" (Central) · "+data.scanned+" mailbox rows checked · "+data.matched+" correspondence candidates","highlight-value");
+      line(output,data.partial?"Partial scan — bounded page limit reached. Narrow the date range; additional messages may exist.":"Selected Inbox window finished under the page limit. This is not evidence of complete correspondence, received reports or authenticated contacts.");
+      line(output,data.uniqueSavedContacts+" distinct saved addresses (including earlier records) · "+data.observedSavedContacts+" observed as exact From addresses in inspected messages · "+data.missingCurrentContact+" saved positions without a valid current email.");
+      line(output,"Name matches can be from forwarded or quoted text. Multiple candidates stay separate; all must be reconciled to the original in Outlook. An address not observed is not proof it is inactive.");
+      if(!data.rows.length)line(output,"No matching correspondence candidates in the inspected rows.");
+      for(const row of data.rows){
+        const article=document.createElement("article");article.className="digest-preview-item";
+        line(article,row.subject,"highlight-value");
+        line(article,row.sender+" · "+formatDiagnosticDateTime(row.receivedDateTime));
+        const candidates=Array.isArray(row.candidates)?row.candidates:[];
+        for(const c of candidates){
+          const source=c.contact==="current-saved"?"Exact current saved contact":c.contact==="historical-saved"?"Exact earlier saved contact":"Address not saved for this position";
+          line(article,c.company+" · "+c.entity+" · "+c.assetType+" · "+source+(c.nameMatch?" · Holding-name cue":" · Holding name not established"));
+        }
+        if(row.candidateCount>candidates.length)line(article,(row.candidateCount-candidates.length)+" more possible matches; narrow by inspecting the original.");
+        if(row.candidateCount>1)line(article,"Multiple possible saved positions — no unique identity or owner established.");
+        if(row.decisionDocument)line(article,"Possible decision document — inspect separately; not ordinary report evidence.");
+        if(row.identityWarning)line(article,"Potential sender-impersonation warning — independently verify the original.");
+        if(row.attachmentsTruncated)line(article,"Attachment-name list incomplete; attachment contents were not opened.");
+        output.append(article);
+      }
+      const details=document.createElement("details"),summary=document.createElement("summary");
+      summary.textContent="Saved contact inventory — "+data.contacts.length+" positions";
+      details.append(summary);
+      for(const row of data.contacts){
+        line(details,row.company+" · "+row.entity+" · "+row.assetType+" · "+row.status,"highlight-value");
+        if(!Array.isArray(row.current)||!row.current.length)line(details,"No valid current saved email.");
+        for(const contact of (row.current||[]))line(details,contact.email+" · Current saved · "+contact.observed+" observed message(s)");
+        for(const contact of (row.historical||[]))line(details,contact.email+" · Earlier saved · "+contact.observed+" observed message(s)");
+      }
+      output.append(details);
+    }catch(error){
+      if(current())output.textContent="Correspondence preview unavailable. Choose a valid Central date range or retry after the monitor finishes. No settings or records changed.";
+    }finally{
+      if(current()){button.disabled=from.disabled=through.disabled=false;}
+    }
+  });
+}
+
 function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   if (!bvCoverageContent) return;
   if (!coverage) {
@@ -9061,6 +9136,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
     appendFinancialOverview(summary);
     bvCoverageContent.prepend(summary);
   }
+  mountBvPortfolioCorrespondencePreview(bvCoverageContent,coverage.day);
   const button=document.getElementById("bvSenderCoverageCheck");
   const output=document.getElementById("bvSenderCoverageResult");
   if (button && output) addListener(button,"click",async()=>{

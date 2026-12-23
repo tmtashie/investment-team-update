@@ -28,6 +28,7 @@ const {
 const { createAiUpdateAnalysisService } = require("./services/aiUpdateAnalysisService");
 const { createMicrosoftGraphMailService } = require("./services/microsoftGraphMailService");
 const { BUSINESS_MAILBOX, authorizedReviewer, isDiscovery, createInboxOpportunityDiscovery, contactCredibilityAudit } = require("./services/inboxOpportunityDiscoveryService");
+const { createPortfolioCorrespondencePreview } = require("./services/portfolioCorrespondenceReviewService");
 const { createNewDealAnalysisService } = require("./services/newDealAnalysisService");
 const { createNewDealProposalApplyService } = require("./services/newDealProposalApplyService");
 const { extractPdfTextFromUpload } = require("./services/pdfTextExtractionService");
@@ -1668,6 +1669,18 @@ const discoveryMonitor=createInternalEmailMonitor({
   coordinator:intakeCoordinator,
   poll:options=>discoveryPolling.runScheduled(options),
   onOutcome:(outcome,summary)=>console.log("BV Inbox opportunity discovery: "+JSON.stringify(summary))
+});
+const portfolioCorrespondencePreview=createPortfolioCorrespondencePreview({
+  fetchPage:options=>microsoftGraphMailService.fetchOpportunityInboxPage(options),
+  readInvestments:()=>{
+    const raw=readSnapshotRows(DATA_FILE);
+    if(raw.some(row=>!row.id || !Number.isFinite(Date.parse(row.createdAt))))throw Error("Saved investment chronology unavailable.");
+    const reviewer=getConfiguredAiEmailMonitorUser();
+    if(!authorizedReviewer(reviewer))throw Error("Individual reviewer configuration unavailable.");
+    return filterInvestmentsForUser(raw.map(normalizeInvestment),reviewer);
+  },
+  normalizeEntity:normalizeEntityName,
+  houseDomains:AI_EMAIL_HOUSE_DOMAINS
 });
 function discoveryHealth(){
   return summarizeMonitorHealth(discoveryPolling.getStatus(),discoveryMonitor.status());
@@ -5524,6 +5537,31 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
+
+  // Separate bounded read-only business Inbox review. Uses the existing
+  // all-sender discovery permission, the same mailbox, and no intake/stage
+  // path. It cannot grant trust, change a holding, or establish coverage.
+  if (request.method==="GET" && url.pathname==="/api/bv-intelligence/portfolio-correspondence-preview") {
+    const headers={"Cache-Control":"private, no-store"};
+    const user=getSessionUser(request);
+    if(!user){sendJson(response,401,{error:"Please sign in first."},headers);return;}
+    if(!authorizedReviewer(user)||TEAM_USERS[user.email]?.role!=="master-editor"){
+      sendJson(response,403,{error:"Individual business Inbox reviewer access is required."},headers);return;
+    }
+    if(!discoveryEnabled||!discoveryConfigured()){
+      sendJson(response,409,{error:"Business Inbox discovery is not enabled and configured."},headers);return;
+    }
+    try{
+      const result=await intakeCoordinator.run(()=>portfolioCorrespondencePreview({
+        user,fromDate:url.searchParams.get("from"),throughDate:url.searchParams.get("through")
+      }));
+      sendJson(response,200,result,headers);
+    }catch(error){
+      const code=[400,403,409].includes(error.statusCode)?error.statusCode:502;
+      sendJson(response,code,{error:code===400?"Choose a valid Central date range of up to 30 days in the past year.":code===409?"Another intake operation is active. Try again later.":"Correspondence preview unavailable. No settings or records changed."},headers);
+    }
+    return;
+  }
 
   if (request.method === "GET" && url.pathname === "/api/bv-intelligence/historical-preview") {
     const headers={"Cache-Control":"private, no-store"};

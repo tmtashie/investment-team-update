@@ -252,7 +252,7 @@ function createMicrosoftGraphMailService({
     }
   }
 
-  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false, scheduledSince = "", discoveryOnly = false } = {}) {
+  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false, scheduledSince = "", discoveryOnly = false, discoveryUntil = "" } = {}) {
     const raw = String(value || "").trim();
     if (!raw) return "";
     const reject = (reason) => graphError(
@@ -306,8 +306,11 @@ function createMicrosoftGraphMailService({
       if (scheduledSince) {
         const filter = [...parameters].find(([name]) => name.toLowerCase() === "$filter");
         const order = [...parameters].find(([name]) => name.toLowerCase() === "$orderby");
-        const match = filter?.[1].match(/^receivedDateTime\s+ge\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)$/i);
+        const match = discoveryOnly && discoveryUntil
+          ? filter?.[1].match(/^receivedDateTime\s+ge\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)\s+and\s+receivedDateTime\s+lt\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)$/i)
+          : filter?.[1].match(/^receivedDateTime\s+ge\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)$/i);
         if (!match || Date.parse(match[1]) !== Date.parse(scheduledSince) ||
+            (discoveryOnly && discoveryUntil && Date.parse(match[2]) !== Date.parse(discoveryUntil)) ||
             order?.[1].trim().toLowerCase() !== "receiveddatetime asc") throw reject("scheduled checkpoint query");
       }
     }
@@ -481,17 +484,21 @@ function createMicrosoftGraphMailService({
   // Separate, read-only discovery scope: the configured business mailbox's
   // well-known Inbox, not the existing trusted portfolio folder or other folders.
   // Bodies are bounded locally and never persisted by this Graph reader.
-  async function fetchOpportunityInboxPage({since, continuationCursor = ""} = {}) {
+  async function fetchOpportunityInboxPage({since, until = "", continuationCursor = ""} = {}) {
     const date = new Date(since || "");
     if (!Number.isFinite(date.getTime())) throw graphError("Discovery requires a valid checkpoint.",400);
     const scheduledSince = date.toISOString();
+    const end = until ? new Date(until) : null;
+    if (end && (!Number.isFinite(end.getTime()) || end <= date || end.getTime() - date.getTime() > 31*86400000)) throw graphError("Discovery requires a valid bounded date window.",400);
+    const discoveryUntil=end ? end.toISOString() : "";
     const token = await getAccessToken();
     const {canonicalMailboxId} = await resolveFolder(token);
     const folder = await graphGet(mailboxMailApiPath()+"/mailFolders/inbox?$select=id,displayName",token);
     const folderId = cleanString(folder?.id,500);
     if (!folderId) throw graphError("Business Inbox unavailable.",502);
-    const options = {canonicalMailboxId,routingOnly:true,scheduledSince,discoveryOnly:true};
-    const query = new URLSearchParams({"$top":"25","$orderby":"receivedDateTime asc","$filter":"receivedDateTime ge "+scheduledSince,"$select":discoveryFields});
+    const options = {canonicalMailboxId,routingOnly:true,scheduledSince,discoveryOnly:true,discoveryUntil};
+    const filter="receivedDateTime ge "+scheduledSince+(discoveryUntil?" and receivedDateTime lt "+discoveryUntil:"");
+    const query = new URLSearchParams({"$top":"25","$orderby":"receivedDateTime asc","$filter":filter,"$select":discoveryFields});
     const payload = continuationCursor
       ? await graphGetContinuation(continuationCursor,token,folderId,options)
       : await graphGet(mailboxMailApiPath()+"/mailFolders/"+encodeURIComponent(folderId)+"/messages?"+query.toString(),token);
@@ -501,7 +508,8 @@ function createMicrosoftGraphMailService({
     for (const raw of payload.value) {
       const message=normalizeGraphMessage(raw);
       if (!message.id || !message.internetMessageId || raw.parentFolderId!==folderId ||
-          !Number.isFinite(Date.parse(message.receivedDateTime)) || Date.parse(message.receivedDateTime)<date.getTime()) {
+          !Number.isFinite(Date.parse(message.receivedDateTime)) || Date.parse(message.receivedDateTime)<date.getTime() ||
+          (end && Date.parse(message.receivedDateTime)>=end.getTime())) {
         throw graphError("Inbox discovery source identity or date could not be verified.",502);
       }
       if (seen.has(message.internetMessageId)) continue;
