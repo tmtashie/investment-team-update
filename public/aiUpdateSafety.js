@@ -1233,6 +1233,49 @@
       "Session only; no saved records, addresses, subjects, identifiers, tokens, attachments or financial excerpts."].join("\n");
   }
 
+  // The all-sender review uses one non-overlapping Central calendar day per
+  // bounded preview. Exclude today because it has not finished yet. This plan
+  // is a session-only inventory, not proof of mailbox or portfolio coverage.
+  function businessInboxHistoryPlan(today) {
+    if(typeof today!=="string" || !/^20\d{2}-\d{2}-\d{2}$/.test(today))return null;
+    const end=Date.parse(today+"T00:00:00Z");
+    if(!Number.isFinite(end)||new Date(end).toISOString().slice(0,10)!==today)return null;
+    const days=Array.from({length:90},(_,i)=>new Date(end-(i+1)*86400000).toISOString().slice(0,10));
+    return {fromDate:days[89],throughDate:days[0],days};
+  }
+  function businessInboxHistoryRow(result,day) {
+    if(!result || result.window?.fromDate!==day || result.window?.throughDate!==day ||
+       typeof result.partial!=="boolean" || !Array.isArray(result.rows) || !Array.isArray(result.opportunityRows))return null;
+    const c=result.opportunityCounts||{};
+    if(![result.scanned,result.pages,result.distinctMessages,result.duplicateCount,result.matched,c.total,c.unreviewed,c.priorSource,c.repeated].every(n=>Number.isSafeInteger(n)&&n>=0)||
+       result.pages<1||result.pages>4||result.scanned>result.pages*25||result.distinctMessages+result.duplicateCount>result.scanned||
+       result.matched!==result.rows.length||result.matched>result.distinctMessages||c.total!==result.opportunityRows.length||c.total>result.distinctMessages||
+       c.total!==c.unreviewed+c.priorSource+c.repeated)return null;
+    const categories={"no-recorded-source-proposal":0,"prior-source":0,"repeated-in-preview":0};
+    for(const row of result.opportunityRows){
+      if(!Object.prototype.hasOwnProperty.call(categories,row?.sourceReview))return null;
+      categories[row.sourceReview]++;
+    }
+    if(categories["no-recorded-source-proposal"]!==c.unreviewed||categories["prior-source"]!==c.priorSource||categories["repeated-in-preview"]!==c.repeated)return null;
+    return {day,partial:result.partial,scanned:result.scanned,matched:result.matched,cues:c.total,unrecorded:c.unreviewed,prior:c.priorSource,repeated:c.repeated};
+  }
+  function businessInboxHistoryProgress(plan,rows) {
+    if(!plan||!Array.isArray(plan.days)||plan.days.length!==90||!Array.isArray(rows))return null;
+    const latest=new Map();
+    for(const row of rows){
+      if(!plan.days.includes(row?.day)||typeof row.partial!=="boolean"||
+         ![row.scanned,row.matched,row.cues,row.unrecorded,row.prior,row.repeated].every(n=>Number.isSafeInteger(n)&&n>=0)||
+         row.scanned>100||row.matched>row.scanned||row.cues>row.scanned||row.cues!==row.unrecorded+row.prior+row.repeated)return null;
+      // Never replace a finished day with a partial rescan.
+      if(!latest.has(row.day)||latest.get(row.day).partial||!row.partial)latest.set(row.day,row);
+    }
+    const ordered=plan.days.filter(day=>latest.has(day)).map(day=>latest.get(day));
+    return {days:ordered,finished:ordered.filter(r=>!r.partial).length,partial:ordered.filter(r=>r.partial).length,
+      unscanned:plan.days.length-ordered.length,scanned:ordered.reduce((n,r)=>n+r.scanned,0),matched:ordered.reduce((n,r)=>n+r.matched,0),
+      cues:ordered.reduce((n,r)=>n+r.cues,0),unrecorded:ordered.reduce((n,r)=>n+r.unrecorded,0),
+      nextDays:plan.days.filter(day=>!latest.has(day)).slice(0,7)};
+  }
+
   // Plan the next bounded read-only preview; this is not mailbox or report coverage.
   // Only same-count, latest exact-range snapshots may reduce the planning gap.
   function historicalRecoveryWindowPlan(rows,fromDate,throughDate,today,senderCount) {
@@ -1356,6 +1399,7 @@
     historicalReviewGuide,
     sessionInspectionRow, sessionInspectionSummary, formatSessionInspectionSummary,
     historicalWindowRow, historicalWindowSummary, formatHistoricalWindowSummary, historicalRecoveryWindowPlan,
+    businessInboxHistoryPlan, businessInboxHistoryRow, businessInboxHistoryProgress,
     recoveryPlan,
     inspectedReport, reviewInspections,
     recoveryQuarter, recoveryNotes, periodSummary, isCumulativeFact,
