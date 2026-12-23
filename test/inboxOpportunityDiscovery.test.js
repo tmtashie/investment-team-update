@@ -19,6 +19,17 @@ test("all-sender discovery identifies explicit offers, introductions and forward
  assert.ok(candidateCue(msg("11","Follow up","Please see attached.",{attachments:[{name:"Acme investor deck.pdf"}]})));
  assert.equal(candidateCue(msg("12","Follow up","Investment opportunity",{attachments:[{name:"Shareholder consent.pdf"}]})),null);
 });
+test("automated briefings, research newsletters and generic marketing cannot manufacture opportunity leads",()=>{
+ const offer="We're raising a new fund. We'd like to introduce you to an investment manager.";
+ for(const subject of ["Evening Chief of Staff Brief — Thursday","Morning Action Brief","Evening Tomorrow Brief","Weekly portfolio digest","Family Office Insider: time to diversify","What Should Investors Watch in 2027? Two Key Themes","Market commentary: asset allocation"]) {
+  assert.equal(candidateCue(msg("noise",subject,offer)),null,subject);
+ }
+ assert.equal(candidateCue(msg("generic","A thought","Our investment opportunities and private placement resources can help you learn.")),null);
+ assert.equal(candidateCue(msg("generic2","Checking in","Let's meet with an investment advisor.")),null);
+ assert.ok(candidateCue(msg("offer","Acme Fund IV offering",offer)));
+ assert.ok(candidateCue(msg("intro","A founder introduction","I'd like to introduce you to a venture capital founder.")));
+ assert.ok(candidateCue(msg("document","Follow up","Please see attached.",{attachments:[{name:"Acme investor deck.pdf"}]})));
+});
 test("discovery stages only pending, no values/owner or verified sender; duplicate source across both workflows and same thread held",async()=>{
  const a=msg("a","Acme investment opportunity","We're raising capital"), b=msg("b","Introduction","Please introduce you to an investment fund",{sender:"saved@example.com"}),
  c=msg("c","Beta investment opportunity","We are raising capital"), d=msg("d","Acme investment opportunity","We are raising capital",{conversationId:"a"});
