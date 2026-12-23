@@ -1,6 +1,6 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
-const {candidateCue,createInboxOpportunityDiscovery,contactCredibilityAudit,SOURCE_TYPE,authorizedReviewer}=require("../services/inboxOpportunityDiscoveryService");
+const {candidateCue,createInboxOpportunityDiscovery,contactCredibilityAudit,SOURCE_TYPE,authorizedReviewer,sourceAlreadyReviewed}=require("../services/inboxOpportunityDiscoveryService");
 const {createMicrosoftGraphMailService}=require("../services/microsoftGraphMailService");
 const {buildBvPipelineReview}=require("../public/aiUpdateSafety");
 const reviewer={email:"tyler@beamanventures.com",role:"master-editor"};
@@ -68,4 +68,28 @@ test("Graph discovery only reads the well-known Inbox and rejects a foreign curs
  assert.equal(calls.filter(c=>c.method==="POST").length,1);
  assert.ok(calls.every(c=>!c.path.includes("attachments")));
  await assert.rejects(()=>graph.fetchOpportunityInboxPage({since,continuationCursor:"https://example.org/v1.0/users/tyler@beamanventures.com/mailFolders/inboxId/messages?$skip=1"}),/untrusted/);
+});
+
+test("credit deal discovery recognizes specific offers, not lending requests or servicing",()=>{
+ assert.ok(candidateCue(msg("credit","Two Credit Opportunities to Share","We wanted to share two offerings that we are bringing to market.")));
+ assert.ok(candidateCue(msg("bridge","Fwd: Healthcare Bridge Loan","Please see the investment deck for this offering.")));
+ for(const subject of ["Bridge loan application","Bridge loan payment due","Mortgage bridge loan","Request for a bridge loan"]) {
+  assert.equal(candidateCue(msg("routine",subject,"Please see the investment deck for this offering.")),null,subject);
+ }
+ assert.equal(candidateCue(msg("research","Credit market outlook","We wanted to share two credit opportunities.")),null);
+ assert.equal(candidateCue(msg("reply","Re: Healthcare bridge loan","Thanks for the update.")),null);
+ assert.equal(candidateCue(msg("ordinary","Bridge loan","Can you help us arrange financing?")),null);
+});
+test("executive brief subjects cannot be re-ingested even with genuine-offer phrases",()=>{
+ for(const subject of ["Morning Executive Brief - Monday","Evening Executive Brief – Tuesday"]) {
+  assert.equal(candidateCue(msg("brief",subject,"We are raising a new fund. Opportunity to invest in Acme.")),null,subject);
+ }
+});
+test("missing provider message IDs are never duplicate evidence",()=>{
+ const unrelated=[{id:"old",sourceMessageKey:"other"}];
+ assert.equal(sourceAlreadyReviewed({sender:"someone@example.com"},"fresh",unrelated),false);
+ assert.equal(sourceAlreadyReviewed({id:"graph-current"},"fresh",unrelated),false);
+ assert.equal(sourceAlreadyReviewed({internetMessageId:"<present>"},"fresh",unrelated),false);
+ assert.equal(sourceAlreadyReviewed({id:"graph-current"},"fresh",[{extractedData:{source:{graphMessageId:"graph-current"}}}]),true);
+ assert.equal(sourceAlreadyReviewed({internetMessageId:"<present>"},"fresh",[{extractedData:{source:{internetMessageId:"<present>"}}}]),true);
 });

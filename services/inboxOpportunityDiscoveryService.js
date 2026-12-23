@@ -24,7 +24,7 @@ function candidateCue(message) {
   const subject=clean(message?.subject,500);
   if (!subject || !validEmail(message?.sender) || bvDecisionDocumentSource(message)) return null;
   // Do not re-ingest the agent's own daily digest or mailbox infrastructure.
-  if (/\b(?:BV Intelligence|chief of staff brief(?:ing)?|morning action brief|evening tomorrow brief|investment intelligence brief|(?:daily|weekly) (?:investment |portfolio |intelligence )?(?:brief(?:ing)?|summary|digest)|automated report|delivery failure|undeliverable|out of office)\b/i.test(subject) ||
+  if (/\b(?:BV Intelligence|chief of staff brief(?:ing)?|(?:morning|evening) executive brief(?:ing)?|morning action brief|evening tomorrow brief|investment intelligence brief|(?:daily|weekly) (?:investment |portfolio |intelligence )?(?:brief(?:ing)?|summary|digest)|automated report|delivery failure|undeliverable|out of office)\b/i.test(subject) ||
       /^(?:mailer-daemon|postmaster)@/i.test(message.sender)) return null;
   const raw=String(message.body||"").slice(0,60000);
   const plain=message.bodyContentType==="html" ? htmlToText(raw):raw;
@@ -41,12 +41,21 @@ function candidateCue(message) {
   // Require an explicit offering title, not language borrowed from their body.
   const researchTitle=/\b(?:family office insider|what should investors watch|market (?:outlook|commentary|insights|recap)|key themes|investment outlook|market perspectives|economic outlook)\b/i;
   if (researchTitle.test(subject) && !titleCue.test(subject) && !attachmentCue) return null;
+  // Distinguish specific credit offerings from routine loan servicing, generic
+  // credit-market research or a request for a personal/business loan.
+  const creditOfferTitle=/\b(?:private credit|credit|direct lending|debt financing)\s+opportunit(?:y|ies)\s+(?:to share|for (?:your )?(?:review|consideration|investment))\b/i;
+  const creditOfferContext=/\b(?:bringing (?:it|them|this|these|[^.!?\n]{1,80}) to market|(?:opportunity|invitation) to invest in|(?:investor|investment) (?:deck|teaser|offering)|seeking (?:new |additional )?investors)\b/i;
+  const bridgeTitle=/\b(?:bridge loan|bridge financing|bridge credit)\b/i;
+  const creditService=/\b(?:loan (?:application|payment|servicing|statement|balance|renewal)|mortgage|refinance|payoff|payment due|rate quote|credit card|loan request|request for (?:a )?(?:bridge (?:loan|financing|credit)|loan))\b/i;
+  const creditCue=!reply&&!routineTitle.test(subject)&&!researchTitle.test(subject)&&!creditService.test(subject)&&
+    (creditOfferTitle.test(subject) || (bridgeTitle.test(subject)&&creditOfferContext.test(current)));
   const direct=currentCue.test(current);
   const introduction=introCue.test(current)&&investmentContext.test(current);
   // Explicit forwarded offering titles may be queued as unverified sources,
   // never as authenticated original sender evidence. Reply-only titles cannot.
   if (direct) return "Direct investment-offer language";
   if (introduction) return "Investment-related introduction";
+  if (creditCue) return "Specific credit offering — verify original";
   if(attachmentCue&&!routineTitle.test(subject))return "Potential offering attachment title — verify original";
   if (!reply && titleCue.test(subject) && !routineTitle.test(subject)) return forward?"Forwarded opportunity title — verify original":"Opportunity title — verify original";
   return null;
@@ -59,8 +68,8 @@ function exactContactMatches(message, investments) {
 }
 function sourceAlreadyReviewed(message, key, proposals) {
   return proposals.some(p=>p.sourceMessageKey===key || (p.sourceMessageKeys||[]).includes(key) ||
-    p.extractedData?.source?.internetMessageId===message.internetMessageId ||
-    p.extractedData?.source?.graphMessageId===message.id ||
+    (Boolean(message.internetMessageId) && p.extractedData?.source?.internetMessageId===message.internetMessageId) ||
+    (Boolean(message.id) && p.extractedData?.source?.graphMessageId===message.id) ||
     // Repeated same-sender/thread/title discovery copies, even when dismissed.
     (isDiscovery(p) && email(p.sender)===email(message.sender) &&
       normalized(p.subject)===normalized(message.subject) && message.conversationId &&
