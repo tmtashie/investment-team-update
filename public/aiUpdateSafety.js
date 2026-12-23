@@ -293,13 +293,13 @@
       const literal=value=>String(value||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
       const exactName=literal(claim?.value);
       const supportedName=exactName&&(claim?.evidenceStatus==="confirmed"||(claim?.evidenceStatus==="verified"&&(" "+literal(claim.sourceEvidence)+" ").includes(" "+exactName+" ")));
-      const lane=decision?"decision-review":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
+      const lane=decision?"decision-review":item.sourceType==="Inbox opportunity discovery"?"inbox-discovery":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
       rows.push({id:item.id,lane,name:name||"Unidentified source",entity:clean(item.investment?.entity)||(item.entityConfirmed===true?clean(item.proposedEntity)||"Entity unconfirmed":"Entity unconfirmed"),
         date:reportCalendarDate(item.sourceDate),createdAt:clean(item.createdAt,80),recent:recentIds.has(item.id)});
     }
     rows.sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)||a.name.localeCompare(b.name));
     const group=lane=>{const items=rows.filter(row=>row.lane===lane);return {count:items.length,newlyStaged:recent?items.filter(item=>item.recent).length:null,items:items.slice(0,8),omitted:Math.max(0,items.length-8)};};
-    return {opportunities:group("potential-opportunity"),identityReview:group("identity-review"),decisionReview:group("decision-review")};
+    return {opportunities:group("potential-opportunity"),identityReview:group("identity-review"),decisionReview:group("decision-review"),inboxDiscovery:group("inbox-discovery")};
   }
 
   // Coverage is about recorded dated reports, not real-time mailbox coverage.
@@ -634,7 +634,7 @@
     const pipeline=brief.pipelineReview;
     if(!pipeline)lines.push("Opportunity review unavailable until authorized proposals load.");
     else {
-      for(const [label,group] of [["Potential new opportunities",pipeline.opportunities],["Identity or existing-match review",pipeline.identityReview],["Separate decision-document review",pipeline.decisionReview]]) {
+      for(const [label,group] of [["Potential new opportunities",pipeline.opportunities],["Business Inbox discoveries — verify source",pipeline.inboxDiscovery],["Identity or existing-match review",pipeline.identityReview],["Separate decision-document review",pipeline.decisionReview]].filter(([,group])=>group)) {
         lines.push(label+": "+group.count+(group.newlyStaged===null?"":" ("+group.newlyStaged+" newly staged in the reporting window)"));
         for(const item of group.items)lines.push("- "+item.name+" | "+(item.date||"Source date unknown")+" | "+item.entity);
         if(group.omitted)lines.push("+"+group.omitted+" more in the full inbox.");

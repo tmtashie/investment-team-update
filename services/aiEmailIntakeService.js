@@ -1475,6 +1475,10 @@ function createAiEmailIntakeService({
           results.push({ ...base, status: "skipped", reason: "Sender is outside the configured intake allowlist." });
           continue;
         }
+        if(typeof readReportProposals==="function"&&readReportProposals().some(p=>p.sourceType==="Inbox opportunity discovery"&&
+          ((message.id&&p.extractedData?.source?.graphMessageId===message.id)||(message.internetMessageId&&p.extractedData?.source?.internetMessageId===message.internetMessageId)))){
+          results.push({...base,status:"skipped",reason:"Inbox discovery already queued this exact source; review original separately."});continue;
+        }
         // A controlled historical report may have been persisted before its
         // intake-state checkpoint. Never reprocess that exact source.
         if(typeof readReportProposals==="function"&&readReportProposals().some(p=>String(p.opportunityId||"").startsWith("historical-report-")&&

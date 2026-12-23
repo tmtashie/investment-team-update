@@ -1,0 +1,60 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict");
+const {candidateCue,createInboxOpportunityDiscovery,contactCredibilityAudit,SOURCE_TYPE,authorizedReviewer}=require("../services/inboxOpportunityDiscoveryService");
+const {createMicrosoftGraphMailService}=require("../services/microsoftGraphMailService");
+const {buildBvPipelineReview}=require("../public/aiUpdateSafety");
+const reviewer={email:"tyler@beamanventures.com",role:"master-editor"};
+const msg=(id,subject,body,other={})=>({id,internetMessageId:"<"+id+"@example.com>",conversationId:id,sender:"newperson@example.com",receivedDateTime:"2026-12-22T12:00:00Z",subject,body,bodyContentType:"text",...other});
+test("all-sender discovery identifies explicit offers, introductions and forwarded offers; ignores routine, quoted, charity, decision and suspicious sources",()=>{
+ assert.ok(candidateCue(msg("1","An introduction","I'd like to introduce you to a private equity investment manager.")));
+ assert.ok(candidateCue(msg("2","Raising capital","We're raising a new round.")));
+ assert.ok(candidateCue(msg("3","Fwd: Acme investment opportunity","")));
+ assert.equal(candidateCue(msg("4","Re: Investment opportunity","Thanks!\nFrom: X\nInvestment opportunity")),null);
+ assert.equal(candidateCue(msg("5","Quarterly Investor Report","The fund finished the quarter.")),null);
+ assert.equal(candidateCue(msg("6","Shareholder consent: investment opportunity","Investment opportunity")),null);
+ assert.equal(candidateCue(msg("7","Charity fundraising opportunity","Investment opportunity")),null);
+ assert.equal(candidateCue(msg("8","Investment opportunity","Potential impersonation")),null);
+ assert.equal(candidateCue(msg("9","Coffee","See you next week")),null);
+ assert.equal(candidateCue(msg("10","BV Intelligence daily briefing","Investment opportunity")),null);
+ assert.ok(candidateCue(msg("11","Follow up","Please see attached.",{attachments:[{name:"Acme investor deck.pdf"}]})));
+ assert.equal(candidateCue(msg("12","Follow up","Investment opportunity",{attachments:[{name:"Shareholder consent.pdf"}]})),null);
+});
+test("discovery stages only pending, no values/owner or verified sender; duplicate source across both workflows and same thread held",async()=>{
+ const a=msg("a","Acme investment opportunity","We're raising capital"), b=msg("b","Introduction","Please introduce you to an investment fund",{sender:"saved@example.com"}),
+ c=msg("c","Beta investment opportunity","We are raising capital"), d=msg("d","Acme investment opportunity","We are raising capital",{conversationId:"a"});
+ const store=[{id:"existing",sourceMessageKey:c.internetMessageId,status:"approved"}];
+ const scan=createInboxOpportunityDiscovery({fetchPage:async()=>({messages:[a,b,c,d],continuationCursor:"next"}),
+  readInvestments:()=>[{id:"existingholding",company:"Existing",contactEmail:"saved@example.com"}],
+  readProposals:()=>store.slice(),saveProposal:p=>{const row={...p,id:"p"+store.length};store.push(row);return row;},
+  messageDedupeKey:m=>m.internetMessageId});
+ const out=await scan({user:reviewer,since:"2026-12-20T00:00:00Z"});
+ assert.deepEqual(out,{checked:4,processed:2,skipped:2,failed:0,proposalsCreated:2,continuationCursor:"next"});
+ assert.equal(store[1].sourceType,SOURCE_TYPE);assert.equal(store[1].status,"pending");assert.equal(store[1].entityConfirmed,false);
+ assert.equal(store[1].noExistingMatchConfirmed,false);assert.equal(store[1].dealData.companyName,undefined);assert.deepEqual(store[1].documents,[]);
+ assert.equal(store[2].matchResult.candidates[0].investmentId,"existingholding");
+ assert.equal(JSON.stringify(store[1]).includes("We're raising capital"),false);
+ assert.equal(buildBvPipelineReview(store).inboxDiscovery.count,2);
+ assert.equal((await scan({user:reviewer})).proposalsCreated,0);
+ await assert.rejects(()=>scan({user:{email:"other@example.com",role:"master-editor"}}),/authorized/);
+});
+test("contact audit independently distinguishes missing, unverified, approved route and separate lanes",()=>{
+ const base={entity:"Beaman Ventures",reportingReviewLane:"private-report-review",contactEmail:"contact@company.com",status:"approved-contact",contactPolicy:"standard",routingStatus:"configured-route"};
+ const result=contactCredibilityAudit({rows:[{...base,company:"A"},{...base,company:"B",contactEmail:""},{...base,company:"C",consumerEmailContact:true},{...base,company:"D",status:"not-approved"},{...base,company:"E",reportingReviewLane:"public"}]});
+ assert.deepEqual(result.counts,{missing:1,verify:2,configured:1});assert.equal(result.separateReviewCount,1);assert.match(result.rows[0].reason,/not independently established/);
+});
+test("Graph discovery only reads the well-known Inbox and rejects a foreign cursor",async()=>{
+ const calls=[];const since="2026-12-20T00:00:00.000Z";
+ const graph=createMicrosoftGraphMailService({tenantId:"t",clientId:"c",clientSecret:"secret",mailboxUser:"tyler@beamanventures.com",folderName:"AI Investment Updates",
+ fetchImpl:async(url,opt)=>{const u=new URL(url);calls.push({path:u.pathname,method:opt.method,query:u.searchParams});
+  if(u.hostname==="login.microsoftonline.com")return new Response(JSON.stringify({access_token:"token",expires_in:3600}),{status:200});
+  if(u.pathname.endsWith("/mailFolders"))return new Response(JSON.stringify({value:[{id:"trusted",displayName:"AI Investment Updates"}]}),{status:200});
+  if(u.pathname.endsWith("/mailFolders/inbox"))return new Response(JSON.stringify({id:"inboxId",displayName:"Inbox"}),{status:200});
+  assert.ok(u.pathname.endsWith("/mailFolders/inboxId/messages"));assert.match(u.searchParams.get("$select"),/body/);assert.equal(u.searchParams.get("$filter"),"receivedDateTime ge "+since);
+  return new Response(JSON.stringify({value:[{id:"a",internetMessageId:"<a>",parentFolderId:"inboxId",receivedDateTime:"2026-12-22T12:00:00Z",subject:"Investment opportunity",from:{emailAddress:{address:"unknown@example.com"}},body:{contentType:"text",content:"Offer"}}]}),{status:200});
+ }});
+ const result=await graph.fetchOpportunityInboxPage({since});
+ assert.equal(result.messages[0].sender,"unknown@example.com");
+ assert.equal(calls.filter(c=>c.method==="POST").length,1);
+ assert.ok(calls.every(c=>!c.path.includes("attachments")));
+ await assert.rejects(()=>graph.fetchOpportunityInboxPage({since,continuationCursor:"https://example.org/v1.0/users/tyler@beamanventures.com/mailFolders/inboxId/messages?$skip=1"}),/untrusted/);
+});
