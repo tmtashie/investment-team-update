@@ -188,3 +188,14 @@ test("only individual reviewer can call bounded preview and UI uses text renderi
  assert.match(ui,/data\.opportunityRows/);assert.match(ui,/No historical proposal was created, no checkpoint was advanced/);
  assert.doesNotMatch(ui,/innerHTML|approve-ai|stage-historical|match-new-deal/);
 });
+
+test("possible forgery and spoofing warnings remain visible for matched holdings but never create an opportunity cue",()=>{
+ const index=buildWatchIndex([holding("Acme Fund","Lee Beaman","new@example.test")]);
+ const warn=classifyCorrespondence(message("forgery","[WARNING Possible Forgery] Fwd: Acme Fund investment opportunity","new@example.test"),index);
+ assert.equal(warn.identityWarning,true);
+ assert.equal(warn.candidateCount,1);
+ const preview=classifyCorrespondence(message("spoof","Acme Fund investor update","new@example.test",{bodyPreview:"Warning: possible spoofing"}),index);
+ assert.equal(preview.identityWarning,true);
+ const legitimate=classifyCorrespondence(message("legitimate","Acme Fund forgery prevention technology investment","new@example.test"),index);
+ assert.equal(legitimate.identityWarning,false);
+});
