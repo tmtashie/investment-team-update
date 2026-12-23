@@ -46,7 +46,7 @@ function candidateCue(message) {
   const creditOfferTitle=/\b(?:private credit|credit|direct lending|debt financing)\s+opportunit(?:y|ies)\s+(?:to share|for (?:your )?(?:review|consideration|investment))\b/i;
   const creditOfferContext=/\b(?:bringing (?:it|them|this|these|[^.!?\n]{1,80}) to market|(?:opportunity|invitation) to invest in|(?:investor|investment) (?:deck|teaser|offering)|seeking (?:new |additional )?investors)\b/i;
   const bridgeTitle=/\b(?:bridge loan|bridge financing|bridge credit)\b/i;
-  const creditService=/\b(?:loan (?:application|payment|servicing|statement|balance|renewal)|mortgage|refinance|payoff|payment due|rate quote|credit card|loan request|request for (?:a )?loan)\b/i;
+  const creditService=/\b(?:loan (?:application|payment|servicing|statement|balance|renewal)|mortgage|refinance|payoff|payment due|rate quote|credit card|loan request|request for (?:a )?(?:bridge (?:loan|financing|credit)|loan))\b/i;
   const creditCue=!reply&&!routineTitle.test(subject)&&!researchTitle.test(subject)&&!creditService.test(subject)&&
     (creditOfferTitle.test(subject) || (bridgeTitle.test(subject)&&creditOfferContext.test(current)));
   const direct=currentCue.test(current);
