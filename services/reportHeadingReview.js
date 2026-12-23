@@ -20,6 +20,9 @@ function quarterlyReportHeading(pdf) {
   const header=new RegExp("^"+escaped+" (?:Quarterly Report|Status of the Portfolio)\\b","i");
   for(const p of pages.filter(p=>p.pageNumber>1)){
     const early=normalize(p.text).slice(0,400);
+    // A conflicting explicit legal-vehicle heading defeats cover corroboration.
+    const otherHeader=/^([A-Za-z][A-Za-z0-9 &.,'’()\/-]{2,150}? (?:L\.P\.|LP|L\.L\.C\.|LLC|Ltd\.|Limited)) (?:Quarterly Report|Status of the Portfolio)\b/i.exec(early);
+    if(otherHeader&&/\bfund\b/i.test(otherHeader[1])&&otherHeader[1].toLowerCase()!==vehicle.toLowerCase())return null;
     const dates=[...early.matchAll(/\bfor the period ended\s+(\d{1,2})\/(\d{1,2})\/(20\d{2})\b/gi)];
     for(const [,m,d,y2] of dates){
       const date=y2+"-"+m.padStart(2,"0")+"-"+d.padStart(2,"0");
