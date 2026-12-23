@@ -1684,7 +1684,11 @@ const portfolioWatchDependencies={
   normalizeEntity:normalizeEntityName,
   houseDomains:AI_EMAIL_HOUSE_DOMAINS
 };
-const portfolioCorrespondencePreview=createPortfolioCorrespondencePreview(portfolioWatchDependencies);
+const portfolioCorrespondencePreview=createPortfolioCorrespondencePreview({
+  ...portfolioWatchDependencies,
+  readProposals:()=>readSnapshotRows(AI_UPDATE_PROPOSALS_FILE),
+  messageDedupeKey:aiEmailIntakeStateService.messageDedupeKey
+});
 // Opt-in separate review-only monitor. It reads the existing individual
 // business Inbox, persists bounded review metadata only, and cannot stage
 // proposals or change any reporting contact or existing investment.

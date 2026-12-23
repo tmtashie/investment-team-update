@@ -2,13 +2,14 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const fs=require("node:fs"), path=require("node:path");
-const {buildWatchIndex,savedAddresses,classifyCorrespondence,createPortfolioCorrespondencePreview}=require("../services/portfolioCorrespondenceReviewService");
+const {buildWatchIndex,savedAddresses,classifyCorrespondence,createPortfolioCorrespondencePreview:makePreview}=require("../services/portfolioCorrespondenceReviewService");
 const {createMicrosoftGraphMailService}=require("../services/microsoftGraphMailService");
 const user={email:"tyler@beamanventures.com",role:"master-editor"};
 const now=new Date("2026-12-22T18:00:00Z"), fromDate="2026-12-21", throughDate="2026-12-21";
 const stamp="2026-12-21T18:00:00Z";
 const holding=(company,entity="Beaman Ventures",contactEmail="",extra={})=>({id:company+entity,company,entity,contactEmail,assetType:"Private Investment",status:"Active",createdAt:"2026-12-01T12:00:00Z",...extra});
 const message=(id,subject,sender="new@example.test",extra={})=>({id,internetMessageId:"<"+id+"@example.test>",receivedDateTime:stamp,subject,sender,body:"",bodyContentType:"text",...extra});
+const createPortfolioCorrespondencePreview=options=>makePreview({readProposals:()=>[],messageDedupeKey:m=>m.internetMessageId,...options});
 test("watch index retains all valid saved emails, current vs earlier, and separate owners/assets",()=>{
  assert.deepEqual(savedAddresses(" A@example.test; b@example.test,\nA@example.test; Name <c@example.test>; malformed"),["a@example.test","b@example.test"]);
  const index=buildWatchIndex([
@@ -102,6 +103,44 @@ test("preview fails closed for out-of-range sources or repeated provider cursor"
  await assert.rejects(create(async()=>({messages:[message("outside","Hello","x@example.test",{receivedDateTime:"2026-12-22T06:00:00Z"})],scannedMessages:1}))(input),{statusCode:502});
  await assert.rejects(create(async()=>({messages:[],scannedMessages:0,continuationCursor:"repeat"}))(input),{statusCode:502});
 });
+test("historical opportunity preview shares one bounded mailbox scan, distinguishes prior and repeated sources, and never stages",async()=>{
+ const prior=[{id:"PRIVATE_PROPOSAL_ID",sourceMessageKeys:["<prior@example.test>"],status:"dismissed"},
+   {id:"old-approved",sourceType:"Inbox opportunity discovery",status:"approved",sender:"known@example.test",subject:"Prior Investment Opportunity",extractedData:{source:{conversationId:"prior-thread"}}}];
+ const snapshot=JSON.stringify(prior);
+ let pageReads=0,proposalReads=0;
+ const docs="You have soft circled participation. Attached are draft subscription docs; we are closing the week of January 11.";
+ const preview=createPortfolioCorrespondencePreview({
+   readInvestments:()=>[holding("Acme Fund","Beaman Ventures","known@example.test")],
+   readProposals:()=>{proposalReads++;return prior;},
+   fetchPage:async()=>{
+     pageReads++;
+     const messages=pageReads===1?[
+       message("prior","A private investment opportunity","outside@example.test",{body:"We are raising a new fund."}),
+       message("offer","Project Land Sub Docs","outside@example.test",{body:docs,conversationId:"same-thread",webLink:"SECRET_LINK",attachments:[{name:"SECRET_ATTACHMENT"}]}),
+       message("known","Acme Fund investment opportunity","known@example.test",{body:"We are raising a new fund."}),
+       message("old-copy","Prior Investment Opportunity","known@example.test",{conversationId:"prior-thread"}),
+       message("noise","Morning Executive Brief","outside@example.test",{body:"We are raising a new fund."}),
+       message("consent","Acme Fund shareholder consent","known@example.test",{body:"We are raising a new fund."})
+     ]:[message("offer-repeat","Project Land Sub Docs","outside@example.test",{body:docs,conversationId:"same-thread"}),message("offer","Project Land Sub Docs","outside@example.test",{body:docs,conversationId:"same-thread"})];
+     return {messages,scannedMessages:messages.length,continuationCursor:pageReads===1?"PRIVATE_CURSOR":""};
+   }
+ });
+ const result=await preview({user,fromDate,throughDate,now});
+ assert.equal(pageReads,2);assert.equal(proposalReads,1);assert.equal(result.partial,false);assert.equal(result.duplicateCount,1);
+ assert.deepEqual(result.opportunityCounts,{total:5,unreviewed:2,priorSource:2,repeated:1});
+ assert.deepEqual(result.opportunityRows.map(r=>r.sourceReview),["prior-source","no-recorded-source-proposal","no-recorded-source-proposal","prior-source","repeated-in-preview"]);
+ assert.equal(result.opportunityRows[2].possibleHoldingCount,1);
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE_PROPOSAL_ID|PRIVATE_CURSOR|SECRET_LINK|SECRET_ATTACHMENT|soft circled|internetMessageId|sourceMessageKey|prior-thread|same-thread/);
+ assert.equal(JSON.stringify(prior),snapshot);
+});
+test("historical opportunity scan cannot label sources unreviewed when proposal state or identity is unavailable",async()=>{
+ let graphReads=0;
+ const fetchPage=async()=>{graphReads++;const messages=[message("a","Investment opportunity")];return {messages,scannedMessages:1};};
+ const bad=createPortfolioCorrespondencePreview({readInvestments:()=>[],readProposals:()=>null,fetchPage});
+ await assert.rejects(bad({user,fromDate,throughDate,now}),{statusCode:502});assert.equal(graphReads,0);
+ const missingKey=createPortfolioCorrespondencePreview({readInvestments:()=>[],messageDedupeKey:()=>"",fetchPage});
+ await assert.rejects(missingKey({user,fromDate,throughDate,now}),{statusCode:502});assert.equal(graphReads,1);
+});
 const graphResponse=(payload,status=200)=>({ok:status>=200&&status<300,status,headers:{get:()=>""},text:async()=>JSON.stringify(payload)});
 const since="2026-12-21T06:00:00.000Z",until="2026-12-22T06:00:00.000Z";
 function graphFixture(makePage){
@@ -146,5 +185,6 @@ test("only individual reviewer can call bounded preview and UI uses text renderi
  const ui=app.slice(app.indexOf("function mountBvPortfolioCorrespondencePreview"),app.indexOf("function renderBvPortfolioCoverage"));
  assert.match(ui,/currentUser\?\.email\?\.toLowerCase/);assert.match(ui,/\.textContent=value/);
  assert.match(ui,/scope===bvTaskScopeKey\(\)/);assert.match(ui,/Partial scan/);
+ assert.match(ui,/data\.opportunityRows/);assert.match(ui,/No historical proposal was created, no checkpoint was advanced/);
  assert.doesNotMatch(ui,/innerHTML|approve-ai|stage-historical|match-new-deal/);
 });
