@@ -45,10 +45,31 @@ function candidateCue(message) {
   // credit-market research or a request for a personal/business loan.
   const creditOfferTitle=/\b(?:private credit|credit|direct lending|debt financing)\s+opportunit(?:y|ies)\s+(?:to share|for (?:your )?(?:review|consideration|investment))\b/i;
   const creditOfferContext=/\b(?:bringing (?:it|them|this|these|[^.!?\n]{1,80}) to market|(?:opportunity|invitation) to invest in|(?:investor|investment) (?:deck|teaser|offering)|seeking (?:new |additional )?investors)\b/i;
+  // Actual financing invitations sometimes present terms and a participation
+  // question without saying "investment opportunity." Require independent
+  // current-message signals; a balance, loan request, or quoted term sheet
+  // alone is never enough.
+  const syndicatedDebtOffer=/\b(?:we(?: are|['’]re) (?:putting|arranging|offering|syndicating)|our (?:syndicated|senior secured))\b/i.test(current) &&
+    /\b(?:syndicated|loan syndicate|senior secured (?:note|loan))\b/i.test(current) &&
+    /\b(?:interest|yield|coupon)\b/i.test(current) &&
+    /\b(?:principal|collateral|term sheet|maturity)\b/i.test(current) &&
+    /\b(?:is this something (?:you|you['’]d|you would)|would you (?:consider|participate|be interested)|what size would you|would you like to participate)\b/i.test(current);
+  // Distinguish draft documents for an explicitly contemplated new deal or
+  // allocation from routine fund notices, signed documents and wire requests.
+  const draftSubscriptionOffer=!reply&&!forward&&
+    /\b(?:sub docs|subscription (?:docs|documents|package))\b/i.test(subject)&&
+    /\bsoft[- ]circl(?:ed|ing)\b/i.test(current)&&
+    /\bdraft subscription (?:docs|documents|package)\b/i.test(current)&&
+    /\b(?:closing (?:the week of|on|by|in)|we (?:are|will be) closing|capital received by)\b/i.test(current);
+  const allocationOffer=!reply&&!forward&&
+    /\b(?:bridge|priced|seed|series [a-e]|funding|financing) round\b/i.test(current)&&
+    /\b(?:allocation (?:remains|left|available)|remaining allocation)\b/i.test(current)&&
+    /\b(?:closes|closing|deadline)\b/i.test(current)&&
+    /\b(?:is that an amount (?:you|y['’]all) (?:would |['’]d )?(?:like to take|consider)|would (?:you|y['’]all) (?:be interested|consider|like to participate)|should (?:i|we) put (?:you|y['’]all) down for)\b/i.test(current);
   const bridgeTitle=/\b(?:bridge loan|bridge financing|bridge credit)\b/i;
   const creditService=/\b(?:loan (?:application|payment|servicing|statement|balance|renewal)|mortgage|refinance|payoff|payment due|rate quote|credit card|loan request|request for (?:a )?(?:bridge (?:loan|financing|credit)|loan))\b/i;
   const creditCue=!reply&&!routineTitle.test(subject)&&!researchTitle.test(subject)&&!creditService.test(subject)&&
-    (creditOfferTitle.test(subject) || (bridgeTitle.test(subject)&&creditOfferContext.test(current)));
+    (creditOfferTitle.test(subject) || (bridgeTitle.test(subject)&&(creditOfferContext.test(current)||(!forward&&syndicatedDebtOffer))));
   const direct=currentCue.test(current);
   const introduction=introCue.test(current)&&investmentContext.test(current);
   // Explicit forwarded offering titles may be queued as unverified sources,
@@ -56,6 +77,8 @@ function candidateCue(message) {
   if (direct) return "Direct investment-offer language";
   if (introduction) return "Investment-related introduction";
   if (creditCue) return "Specific credit offering — verify original";
+  if (draftSubscriptionOffer) return "Draft subscription package for contemplated deal — verify original";
+  if (allocationOffer) return "Specific financing allocation — verify original";
   if(attachmentCue&&!routineTitle.test(subject))return "Potential offering attachment title — verify original";
   if (!reply && titleCue.test(subject) && !routineTitle.test(subject)) return forward?"Forwarded opportunity title — verify original":"Opportunity title — verify original";
   return null;

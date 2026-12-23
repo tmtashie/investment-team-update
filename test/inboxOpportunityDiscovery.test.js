@@ -85,6 +85,24 @@ test("executive brief subjects cannot be re-ingested even with genuine-offer phr
   assert.equal(candidateCue(msg("brief",subject,"We are raising a new fund. Opportunity to invest in Acme.")),null,subject);
  }
 });
+test("specific financing and draft subscription invitations are review-only cues even without generic opportunity phrases",()=>{
+ const syndicated="We're putting a syndicated bridge loan in place. It is a senior secured note with monthly interest, principal repayment and collateral. Is this something you'd consider?";
+ const draft="You are receiving this because you have soft circled participation in the project. I am attaching the draft subscription docs for review. We are closing the week of January 11 and would love to have final documents signed and capital received by then.";
+ const allocation="Our bridge round is wrapping up and allocation remains. It closes next week. Is that an amount y’all like to take?";
+ assert.match(candidateCue(msg("debt","First Look: Project Bridge Loan",syndicated)),/Specific credit offering/);
+ assert.match(candidateCue(msg("docs","Project Land Sub Docs",draft)),/Draft subscription package/);
+ assert.match(candidateCue(msg("allocation","Company Update",allocation)),/Specific financing allocation/);
+ assert.equal(candidateCue(msg("quote","Re: Project Bridge Loan","Thanks.\nBegin forwarded message:\n"+syndicated)),null);
+ assert.equal(candidateCue(msg("request","Request for a bridge loan",syndicated)),null);
+ assert.equal(candidateCue(msg("servicing","Project bridge loan payment due",syndicated)),null);
+ assert.equal(candidateCue(msg("routine","Capital call subscription docs",draft)),null);
+ assert.equal(candidateCue(msg("signed","Project subscription docs","Please review your signed subscription docs; closing soon.")),null);
+ assert.equal(candidateCue(msg("quoted","Fwd: Project Sub Docs",draft)),null);
+ assert.equal(candidateCue(msg("report","Quarterly investor report",allocation)),null);
+ assert.equal(candidateCue(msg("research","Family Office Insider",allocation)),null);
+ assert.equal(candidateCue(msg("noask","Company Update","Our bridge round has remaining allocation, closes next week.")),null);
+ assert.equal(candidateCue(msg("generic","Opportunity to connect with an investment manager","The manager is available for a meeting to build relationships.")),null);
+});
 test("missing provider message IDs are never duplicate evidence",()=>{
  const unrelated=[{id:"old",sourceMessageKey:"other"}];
  assert.equal(sourceAlreadyReviewed({sender:"someone@example.com"},"fresh",unrelated),false);
