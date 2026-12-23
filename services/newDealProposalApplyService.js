@@ -65,6 +65,10 @@ function createNewDealProposalApplyService({
     }
     const companyName = claimValue(proposal.dealData && proposal.dealData.companyName);
     if (!companyName) throw Object.assign(new Error("Confirm a company or deal name before approval."), { statusCode: 409 });
+    if (proposal.sourceType==="Inbox opportunity discovery" &&
+        (!proposal.noExistingMatchConfirmed || proposal.dealData?.companyName?.evidenceStatus!=="confirmed")) {
+      throw Object.assign(new Error("Verify the original Inbox source, manually confirm the legal deal name, and resolve duplicates before approval."),{statusCode:409});
+    }
   }
 
   function associateDocuments(proposal, investment, reviewer) {

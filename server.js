@@ -27,6 +27,7 @@ const {
 } = require("./services/aiEmailPollingService");
 const { createAiUpdateAnalysisService } = require("./services/aiUpdateAnalysisService");
 const { createMicrosoftGraphMailService } = require("./services/microsoftGraphMailService");
+const { BUSINESS_MAILBOX, authorizedReviewer, isDiscovery, createInboxOpportunityDiscovery, contactCredibilityAudit } = require("./services/inboxOpportunityDiscoveryService");
 const { createNewDealAnalysisService } = require("./services/newDealAnalysisService");
 const { createNewDealProposalApplyService } = require("./services/newDealProposalApplyService");
 const { extractPdfTextFromUpload } = require("./services/pdfTextExtractionService");
@@ -283,6 +284,7 @@ function canAccessProposalCandidates(proposal, investments, canAccessInvestment)
 }
 
 function canViewAiUpdateProposal(user, proposal, investments = []) {
+  if (isDiscovery(proposal) && !authorizedReviewer(user)) return false;
   if (!user || !canAccessProposalCandidates(proposal, investments, (candidate) => canViewInvestment(user, candidate))) {
     return false;
   }
@@ -294,6 +296,7 @@ function canViewAiUpdateProposal(user, proposal, investments = []) {
 }
 
 function canReviewAiUpdateProposal(user, proposal, investments = []) {
+  if (isDiscovery(proposal) && !authorizedReviewer(user)) return false;
   if (!user || isDashboardViewerRole(user) ||
       !canAccessProposalCandidates(proposal, investments, (candidate) => canEditInvestment(user, candidate))) {
     return false;
@@ -1636,6 +1639,47 @@ const internalEmailMonitor = createInternalEmailMonitor({
   onOutcome: (outcome, summary) => console.log("BV Intelligence automatic intake: " + JSON.stringify(summary))
 });
 
+// Separate all-sender business Inbox discovery. Explicit opt-in and exact
+// configured mailbox/account checks; no Graph write scopes, sender expansion,
+ // or ordinary portfolio-update routing. Reuse durable polling/lease semantics.
+const discoveryEnabled=process.env.BV_INBOX_OPPORTUNITY_DISCOVERY_ENABLED==="true";
+function discoveryConfigured() {
+  return AI_EMAIL_INTAKE_ENABLED && microsoftGraphMailService.isConfigured() &&
+    microsoftGraphMailService.getSafeConfigStatus().mailboxUser.toLowerCase()===BUSINESS_MAILBOX &&
+    authorizedReviewer(getConfiguredAiEmailMonitorUser());
+}
+const discoveryScan=createInboxOpportunityDiscovery({
+  fetchPage:options=>microsoftGraphMailService.fetchOpportunityInboxPage(options),
+  readInvestments:()=>groupIntakePositions(readSnapshotRows(DATA_FILE).map(normalizeInvestment)),
+  readProposals:()=>readSnapshotRows(AI_UPDATE_PROPOSALS_FILE),
+  saveProposal:saveAiUpdateProposal,
+  messageDedupeKey:aiEmailIntakeStateService.messageDedupeKey
+});
+const discoveryPolling=createAiEmailPollingService({
+  stateFile:path.join(DATA_DIR,"bv-inbox-discovery-state.json"),
+  lockFile:path.join(DATA_DIR,"bv-inbox-discovery.lock"),
+  checkForNewEmails:discoveryScan,readJsonFile,writeJsonFile,
+  enabled:discoveryEnabled,
+  initialLookbackMinutes:7*24*60,overlapMinutes:5,maxPagesPerRun:4,maxRetries:1,retryBaseMs:2000
+});
+const discoveryMonitor=createInternalEmailMonitor({
+  config:()=>({enabled:discoveryEnabled,autoEnabled:discoveryEnabled,intakeEnabled:AI_EMAIL_INTAKE_ENABLED,
+    graphConfigured:discoveryConfigured(),allowedSendersConfigured:true,user:getConfiguredAiEmailMonitorUser()}),
+  coordinator:intakeCoordinator,
+  poll:options=>discoveryPolling.runScheduled(options),
+  onOutcome:(outcome,summary)=>console.log("BV Inbox opportunity discovery: "+JSON.stringify(summary))
+});
+function discoveryHealth(){
+  return summarizeMonitorHealth(discoveryPolling.getStatus(),discoveryMonitor.status());
+}
+function getContactAudit(records,now=new Date()){
+  return contactCredibilityAudit(buildBvSenderCoverage(records,{
+    allowedSenders:process.env.AI_EMAIL_ALLOWED_SENDERS,allowedDomains:process.env.AI_EMAIL_ALLOWED_DOMAINS,
+    houseDomains:AI_EMAIL_HOUSE_DOMAINS,senderInvestmentScopes:process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES,
+    sharedAdvisorSenders:process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS,reportReviewSubjects:process.env.AI_EMAIL_REPORT_REVIEW_SUBJECTS
+  },now));
+}
+
 function automaticEmailMonitorConfigured() {
   const internal = internalEmailMonitor.status();
   return Boolean(AI_EMAIL_AUTO_MONITOR_ENABLED && AI_EMAIL_INTAKE_ENABLED &&
@@ -1656,6 +1700,18 @@ function readPsq() {
 }
 function bvBriefSnapshot(user) {
   const snapshot = savedBriefSnapshot(user);
+  if (authorizedReviewer(user)) {
+    try {
+      const h=discoveryHealth(), counts=h.counts;
+      snapshot.text+="\n\nBUSINESS INBOX OPPORTUNITY DISCOVERY\n"+(h.enabled&&h.configured?"All-sender Inbox discovery enabled; 15-minute separate review-only poll. Initial seven-day catch-up, then prospective monitoring.":"Discovery disabled or not configured.")+
+        "\nState: "+h.status+"; checkpoint: "+(h.checkpointAt||"not yet established")+"; backlog: "+(h.backlogRemaining?"remaining":"not indicated")+
+        (h.lastCompletedAt?"\nLast run checked "+(counts.checked??"unknown")+"; new review candidates "+(counts.proposalsCreated??"unknown")+".":"");
+      const records=buildBvPortfolioRecords(filterInvestmentsForUser(readSnapshotRows(DATA_FILE).map(normalizeInvestment),user),{positionKey:getInvestmentPositionKey,normalizeEntity:normalizeEntityName});
+      const audit=getContactAudit(records);
+      snapshot.text+="\n\nDIRECT REPORTING CONTACT REVIEW\n"+audit.total+" ordinary private positions: "+audit.counts.missing+" missing valid direct email; "+audit.counts.verify+" require verification; "+audit.counts.configured+" saved contacts align with approved routes. Route alignment is not independent authentication. "+audit.separateReviewCount+" separate statement/classification positions excluded.";
+      for(const row of audit.rows.filter(r=>r.status!=="configured")) snapshot.text+="\n- "+row.company+" / "+row.entity+" — "+row.reason;
+    }catch{snapshot.text+="\n\nBusiness Inbox discovery/contact review status unavailable.";}
+  }
   if (psqEnabled && user.role === "master-editor" && user.email?.toLowerCase() === "tyler@beamanventures.com") {
     snapshot.text += require("./services/psqFilings").filingBrief(psqSnapshot);
     if (additionalIssuers) {
@@ -5276,7 +5332,7 @@ const server = http.createServer(async (request, response) => {
         allowedSenders:process.env.AI_EMAIL_ALLOWED_SENDERS,allowedDomains:process.env.AI_EMAIL_ALLOWED_DOMAINS,houseDomains:AI_EMAIL_HOUSE_DOMAINS,
         senderInvestmentScopes:process.env.AI_EMAIL_SENDER_INVESTMENT_SCOPES,sharedAdvisorSenders:process.env.AI_EMAIL_SHARED_ADVISOR_SENDERS,reportReviewSubjects:process.env.AI_EMAIL_REPORT_REVIEW_SUBJECTS
       });
-      sendJson(response,200,result,headers);
+      sendJson(response,200,{...result,contactCredibility:contactCredibilityAudit(result)},headers);
     } catch {
       console.error("BV Intelligence saved-contact coverage unavailable.");
       sendJson(response,503,{error:"Saved-contact coverage unavailable. No settings or records were changed."},headers);
@@ -5406,7 +5462,7 @@ const server = http.createServer(async (request, response) => {
     if (!user) return;
     const polling = aiEmailPollingService.getStatus();
     const internal = internalEmailMonitor.status();
-    sendJson(response, 200, { ...polling, internal, health: summarizeMonitorHealth(polling, internal) }, { "Cache-Control": "no-store" });
+    sendJson(response, 200, { ...polling, internal, health: summarizeMonitorHealth(polling, internal), ...(authorizedReviewer(user)?{discoveryHealth:discoveryHealth()}: {}) }, { "Cache-Control": "no-store" });
     return;
   }
 
@@ -5662,6 +5718,7 @@ const server = http.createServer(async (request, response) => {
         sendJson(response, 404, { error: "Email intake proposal not found." });
         return;
       }
+      if (isDiscovery(existing)){sendJson(response,409,{error:"Inbox discovery leads require original-email review; trusted intake cannot reanalyze them."});return;}
       if (String(existing.opportunityId||"").startsWith("historical-report-")){
         sendJson(response,409,{error:"Controlled historical reports cannot be reanalyzed."});return;
       }
@@ -5933,6 +5990,7 @@ const server = http.createServer(async (request, response) => {
       const payload = await parseRequestBody(request);
       const investments = readInvestmentSnapshot();
       const normalizedProposal = normalizeAiUpdateProposal(payload || {});
+      if(isDiscovery(normalizedProposal)||normalizedProposal.extractedData?.discovery||String(normalizedProposal.opportunityId||"").startsWith("inbox-discovery-")){sendJson(response,400,{error:"Inbox discovery proposals originate only from the authorized scanner."});return;}
       if(String(normalizedProposal.opportunityId||"").startsWith("historical-report-")||normalizedProposal.extractedData?.historicalReport){
         sendJson(response,400,{error:"Historical report proposals must originate from the controlled preview."});return;
       }
@@ -6028,6 +6086,7 @@ const server = http.createServer(async (request, response) => {
       sendJson(response, 404, { error: "Proposal or selected investment not found." });
       return;
     }
+    if (isDiscovery(existing)) {sendJson(response,409,{error:"Inbox discovery is review-only; use the trusted portfolio workflow for existing holdings."});return;}
     const proposal = updateAiUpdateProposal(proposalId, {
       proposalType: "investment-update",
       investmentId: investment.id,
@@ -6953,8 +7012,11 @@ if (require.main === module) {
     console.log(`Investment update app running at http://localhost:${PORT}`);
     // No background timer is started in library/test mode or when disabled.
     const monitor = internalEmailMonitor.status();
-    if (monitor.enabled && monitor.configured) {
-      const checkIntake = () => void internalEmailMonitor.tick().catch(() => console.error("BV Intelligence monitor check unavailable."));
+    if ((monitor.enabled && monitor.configured) || discoveryMonitor.status().configured && discoveryMonitor.status().enabled) {
+      const checkIntake = () => void (async()=>{
+        try {await internalEmailMonitor.tick();} catch {console.error("BV Intelligence monitor check unavailable.");}
+        try {await discoveryMonitor.tick();} catch {console.error("BV Inbox discovery check unavailable.");}
+      })();
       checkIntake();
       const monitorInterval = setInterval(checkIntake, INTERVAL_MS);
       monitorInterval.unref();

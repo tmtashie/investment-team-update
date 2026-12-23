@@ -252,7 +252,7 @@ function createMicrosoftGraphMailService({
     }
   }
 
-  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false, scheduledSince = "" } = {}) {
+  function validateContinuationUrl(value, folderId, { canonicalMailboxId = "", routingOnly = false, scheduledSince = "", discoveryOnly = false } = {}) {
     const raw = String(value || "").trim();
     if (!raw) return "";
     const reject = (reason) => graphError(
@@ -296,7 +296,7 @@ function createMicrosoftGraphMailService({
       }
       const selected = [...parameters].find(([name]) => name.toLowerCase() === "$select");
       const fields = selected ? selected[1].split(",").map((field) => field.trim().toLowerCase()).sort() : [];
-      const expectedFields = routingFields.toLowerCase().split(",").sort();
+      const expectedFields = (discoveryOnly ? discoveryFields : routingFields).toLowerCase().split(",").sort();
       if (fields.join(",") !== expectedFields.join(",")) throw reject("routing fields");
       const topParameter = [...parameters].find(([name]) => name.toLowerCase() === "$top");
       if (topParameter && (!/^\d+$/.test(topParameter[1]) || Number(topParameter[1]) < 1 || Number(topParameter[1]) > 50)) {
@@ -391,6 +391,7 @@ function createMicrosoftGraphMailService({
   // Never ask Graph for bodies, subjects or attachments of unselected messages.
   const routingFields = "id,internetMessageId,from,sender,receivedDateTime";
   const previewFields = routingFields + ",conversationId,subject,sentDateTime,webLink,hasAttachments,parentFolderId";
+  const discoveryFields = previewFields + ",body,bodyPreview";
 
   async function listSelectedMessagesInFolder(token, folderId, selectMessage, canonicalMailboxId) {
     const cursorOptions = { canonicalMailboxId, routingOnly: true };
@@ -475,6 +476,47 @@ function createMicrosoftGraphMailService({
       ? validateContinuationUrl(payload["@odata.nextLink"], folderId, cursorOptions)
       : "";
     return { messages, scannedMessages: raw.length, continuationCursor: nextLink };
+  }
+
+  // Separate, read-only discovery scope: the configured business mailbox's
+  // well-known Inbox, not the existing trusted portfolio folder or other folders.
+  // Bodies are bounded locally and never persisted by this Graph reader.
+  async function fetchOpportunityInboxPage({since, continuationCursor = ""} = {}) {
+    const date = new Date(since || "");
+    if (!Number.isFinite(date.getTime())) throw graphError("Discovery requires a valid checkpoint.",400);
+    const scheduledSince = date.toISOString();
+    const token = await getAccessToken();
+    const {canonicalMailboxId} = await resolveFolder(token);
+    const folder = await graphGet(mailboxMailApiPath()+"/mailFolders/inbox?$select=id,displayName",token);
+    const folderId = cleanString(folder?.id,500);
+    if (!folderId) throw graphError("Business Inbox unavailable.",502);
+    const options = {canonicalMailboxId,routingOnly:true,scheduledSince,discoveryOnly:true};
+    const query = new URLSearchParams({"$top":"25","$orderby":"receivedDateTime asc","$filter":"receivedDateTime ge "+scheduledSince,"$select":discoveryFields});
+    const payload = continuationCursor
+      ? await graphGetContinuation(continuationCursor,token,folderId,options)
+      : await graphGet(mailboxMailApiPath()+"/mailFolders/"+encodeURIComponent(folderId)+"/messages?"+query.toString(),token);
+    if (!Array.isArray(payload?.value) || payload.value.length>25) throw graphError("Invalid Inbox discovery page.",502);
+    const messages = [];
+    const seen = new Set();
+    for (const raw of payload.value) {
+      const message=normalizeGraphMessage(raw);
+      if (!message.id || !message.internetMessageId || raw.parentFolderId!==folderId ||
+          !Number.isFinite(Date.parse(message.receivedDateTime)) || Date.parse(message.receivedDateTime)<date.getTime()) {
+        throw graphError("Inbox discovery source identity or date could not be verified.",502);
+      }
+      if (seen.has(message.internetMessageId)) continue;
+      seen.add(message.internetMessageId);
+      // Attachment names can identify an otherwise terse deal introduction.
+      // Only bounded metadata is read, never attachment bytes or links.
+      if(message.hasAttachments) {
+        const attachments=await listAttachments(token,message.id);
+        message.attachments=attachments.filter(a=>!a.isInline).map(a=>({name:a.name}));
+        message.attachmentsTruncated=attachments.truncated===true;
+      }
+      messages.push(message);
+    }
+    const next=payload["@odata.nextLink"] ? validateContinuationUrl(payload["@odata.nextLink"],folderId,options) : "";
+    return {messages,continuationCursor:next,scannedMessages:payload.value.length};
   }
 
   async function listAttachments(token, messageId) {
@@ -846,6 +888,7 @@ function createMicrosoftGraphMailService({
 
   return {
     fetchIntakeMessages,
+    fetchOpportunityInboxPage,
     fetchIntakeMessageById,
     getAccessToken,
     getSafeConfigStatus,

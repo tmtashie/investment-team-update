@@ -6948,11 +6948,13 @@ function getAiProposalInvestmentName(proposal) {
   return (
     (proposal && proposal.investment && proposal.investment.company) ||
     (proposal && proposal.proposalType === "new-deal" && proposal.dealData && proposal.dealData.companyName && proposal.dealData.companyName.value) ||
+    (proposal?.sourceType==="Inbox opportunity discovery" && proposal.opportunityName) ||
     "Unmatched investment"
   );
 }
 
 function getAiProposalEntity(proposal) {
+  if(proposal?.sourceType==="Inbox opportunity discovery"&&!proposal.entityConfirmed)return "Entity unconfirmed";
   return (
     (proposal && proposal.investment && proposal.investment.entity) ||
     (proposal && proposal.proposedEntity) ||
@@ -6962,6 +6964,7 @@ function getAiProposalEntity(proposal) {
 }
 
 function getAiProposalTypeLabel(proposal) {
+  if(proposal?.sourceType==="Inbox opportunity discovery")return "Business Inbox opportunity — verify source";
   if(getAiUpdateSafety().bvDecisionDocumentSource?.(proposal))return "Decision-document review";
   if (!proposal || proposal.proposalType !== "new-deal") {
     return "Existing Investment Update";
@@ -7046,6 +7049,7 @@ function renderNewDealProposalDetail(proposal) {
   );
   const opportunityLabel = proposal.opportunityName || dealClaimValue(proposal, "companyName") || "Unpartitioned source";
   const decisionDocument = getAiUpdateSafety().bvDecisionDocumentSource?.(proposal) === true;
+  const inboxDiscovery = proposal.sourceType==="Inbox opportunity discovery";
   return `
     <div class="panel-header">
       <div><p class="feature-kicker">${escapeHtml(getAiProposalTypeLabel(proposal))}</p><h3>${escapeHtml(getAiProposalInvestmentName(proposal))}</h3><p class="section-copy">${decisionDocument?"Inspect the original decision document separately; this source cannot create a pipeline deal.":"Review source evidence before creating a pipeline record."}</p></div>
@@ -7053,6 +7057,7 @@ function renderNewDealProposalDetail(proposal) {
     </div>
     <section class="ai-detail-section">
       <h4>Source and match</h4>
+      ${inboxDiscovery?'<p class="update-meta">Unverified Inbox discovery. Open the original email in Outlook, confirm legal deal name and entity, verify sender and rule out duplicates. Attachment contents and financial facts were not extracted.</p>':""}
       <p class="highlight-value">${escapeHtml(opportunityLabel)}</p>
       <p class="update-meta">${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")} • ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))}</p>
       <p class="update-meta">Same source email • ${escapeHtml(String(sourceSiblings.length))} separately reviewable opportunit${sourceSiblings.length === 1 ? "y" : "ies"}</p>
@@ -7096,7 +7101,7 @@ function renderNewDealProposalDetail(proposal) {
       <label>Deadlines / dates<textarea id="newDealDeadlines" rows="3">${escapeHtml(dealClaimListText(proposal, "deadlines"))}</textarea></label>
       <label>Relevant URLs<textarea id="newDealUrls" rows="3">${escapeHtml(dealClaimListText(proposal, "relevantUrls"))}</textarea></label>
       <div class="checkbox-grid"><label class="checkbox-row"><input id="newDealEntityConfirmed" type="checkbox" ${proposal.entityConfirmed ? "checked" : ""}> Entity confirmed</label>
-      ${isMasterEditor() ? `<label class="checkbox-row"><input id="newDealNoMatchConfirmed" type="checkbox" ${proposal.noExistingMatchConfirmed ? "checked" : ""}> Confirm no existing investment match</label><label class="checkbox-row"><input id="newDealAmountConfirmed" type="checkbox" ${proposal.amountConfirmed ? "checked" : ""} ${proposal.dealData && proposal.dealData.proposedCheckSize && proposal.dealData.proposedCheckSize.evidenceStatus === "verified" ? "" : "disabled"}> Accept verified check size as pipeline amount</label>` : ""}</div>
+      ${isMasterEditor() ? `<label class="checkbox-row"><input id="newDealNoMatchConfirmed" type="checkbox" ${proposal.noExistingMatchConfirmed ? "checked" : ""}> ${inboxDiscovery?"I reviewed the original source and confirmed no existing investment match":"Confirm no existing investment match"}</label><label class="checkbox-row"><input id="newDealAmountConfirmed" type="checkbox" ${proposal.amountConfirmed ? "checked" : ""} ${proposal.dealData && proposal.dealData.proposedCheckSize && proposal.dealData.proposedCheckSize.evidenceStatus === "verified" ? "" : "disabled"}> Accept verified check size as pipeline amount</label>` : ""}</div>
       ${proposal.status === "pending" && canEditWorkspace() ? `<button class="secondary-button" type="button" data-action="save-new-deal" data-id="${escapeHtml(proposal.id)}">Save corrections</button>` : ""}
     </section>
     <section class="ai-detail-section"><h4>Key investment points</h4>${renderDealClaimList(proposal, "keyInvestmentPoints", "No investment points extracted.")}</section>
@@ -7105,8 +7110,8 @@ function renderNewDealProposalDetail(proposal) {
     <section class="ai-detail-section"><h4>Attachments</h4>${documents.length ? `<div class="digest-preview-list">${documents.map((document) => `<article class="digest-preview-item"><p class="highlight-value">${document.url ? `<a href="${escapeHtml(document.url)}" target="_blank" rel="noreferrer">${escapeHtml(document.name)}</a>` : escapeHtml(document.name || "Attachment")}</p><p class="update-meta">${escapeHtml(document.preservationStatus || "unresolved")} • ${escapeHtml(document.extractionStatus || "not-parsed")}${document.reason ? ` • ${escapeHtml(document.reason)}` : ""}</p></article>`).join("")}</div>` : '<p class="update-meta">No attachments.</p>'}</section>
     <section class="ai-detail-section"><h4>Review</h4><p class="update-meta">Status: ${escapeHtml(proposal.status)}</p>
       ${proposal.status === "pending" && canEditWorkspace() ? `<div class="card-actions">
-        ${isMasterEditor() && proposal.sourceMessageKey ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${proposal.opportunityId ? "Reanalyze source opportunities" : "Reanalyze source into opportunities"}</button>` : ""}
-        ${isMasterEditor() && !decisionDocument ? `<button type="button" data-action="approve-new-deal" data-id="${escapeHtml(proposal.id)}">Approve as New Pipeline Deal</button><select id="newDealExistingInvestment"><option value="">Select existing investment</option>${allInvestments.map((investment) => `<option value="${escapeHtml(investment.id)}">${escapeHtml(investment.company)} • ${escapeHtml(investment.entity)}</option>`).join("")}</select><button class="secondary-button" type="button" data-action="match-new-deal-existing" data-id="${escapeHtml(proposal.id)}">Match to Existing Investment</button>` : ""}
+        ${isMasterEditor() && proposal.sourceMessageKey && !inboxDiscovery ? `<button class="secondary-button" type="button" data-action="reanalyze-source-message" data-id="${escapeHtml(proposal.id)}">${proposal.opportunityId ? "Reanalyze source opportunities" : "Reanalyze source into opportunities"}</button>` : ""}
+        ${isMasterEditor() && !decisionDocument ? `<button type="button" data-action="approve-new-deal" data-id="${escapeHtml(proposal.id)}">Approve as New Pipeline Deal</button>${!inboxDiscovery?`<select id="newDealExistingInvestment"><option value="">Select existing investment</option>${allInvestments.map((investment) => `<option value="${escapeHtml(investment.id)}">${escapeHtml(investment.company)} • ${escapeHtml(investment.entity)}</option>`).join("")}</select><button class="secondary-button" type="button" data-action="match-new-deal-existing" data-id="${escapeHtml(proposal.id)}">Match to Existing Investment</button>`:""}` : ""}
         <button class="secondary-button danger-button" type="button" data-action="reject-ai-proposal" data-id="${escapeHtml(proposal.id)}">Dismiss</button>
       </div>` : ""}
     </section>`;
@@ -7862,6 +7867,10 @@ function renderBvIntelligenceStatus() {
       }
       if (health.backlogRemaining) parts.push("Backlog remains");
       if (health.nextRetryAt) parts.push("Retry eligible: " + formatDiagnosticDateTime(health.nextRetryAt));
+      const discovery=result.discoveryHealth;
+      if(discovery) parts.push("Business Inbox discovery: "+(discovery.enabled&&discovery.configured?"enabled — all senders, 15 minutes; initial seven-day catch-up":"disabled or needs configuration")+
+        "; state "+discovery.status+"; checkpoint "+(discovery.checkpointAt?formatDiagnosticDateTime(discovery.checkpointAt):"not established")+
+        "; last run checked "+(discovery.counts?.checked??"—")+", candidates "+(discovery.counts?.proposalsCreated??"—")+(discovery.backlogRemaining?"; backlog remains":""));
       output.textContent = parts.join(" • ");
     } catch {
       if (current()) output.textContent = "Monitoring status unavailable. No intake was started.";
@@ -9012,7 +9021,7 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
   bvCoverageContent.innerHTML = `
     <p class="update-meta">${escapeHtml(coverage.day)} (Central time) • ${coverage.rows.length} visible saved private positions • ${coverage.recent} recent • ${coverage.older} older • ${coverage.missing} missing dated reports</p>
     <p class="update-meta">Recorded reports only, for approved, funded, active and partially realized private investments, private stock and funds in Beaman Ventures and Lee Beaman. Approved does not itself confirm funding. A missing report is not evidence of no change. The 90-day threshold is a review aid, not a contractual reporting deadline. Separate review lanes above are not changes to the saved classifications.</p>
-    ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review approved sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
+    ${isMasterEditor() ? '<button type="button" class="secondary-button" id="bvSenderCoverageCheck">Review reporting contacts and sender coverage</button><div id="bvSenderCoverageResult" aria-live="polite"></div>' : ""}
     ${coverage.rows.length ? '<div class="digest-preview-list">' + coverage.rows.map(row => `<article class="digest-preview-item"><p class="highlight-value">${escapeHtml(row.company)} • ${escapeHtml(row.entity)}</p><p class="update-meta">${escapeHtml(row.status === "Approved" ? "Funding approved" : row.status)} • ${escapeHtml(labels[row.coverage])}${row.date ? " • " + escapeHtml(row.date) + " • " + row.ageDays + " days" : ""}</p></article>`).join("") + '</div>' : '<p class="update-meta">No visible positions meeting this scope.</p>'}
   `;
   const buildPublic=getAiUpdateSafety().buildBvPublicStockReporting;
@@ -9074,6 +9083,16 @@ function renderBvPortfolioCoverage(coverage = getBvVisibleCoverage()) {
       appendText(output,data.routingCounts["configured-route"]+" configured automatic routes • "+(data.routingCounts["report-review-only"]||0)+" report-review-only routes • "+data.routingCounts["shared-advisor-only"]+" shared-advisor only • "+data.routingCounts["no-known-route"]+" no known route");
       appendText(output,"Based on "+data.approvedSenderCount+" approved exact addresses ("+(data.automaticSenderCount??data.approvedSenderCount)+" automatic, "+(data.reportReviewSenderCount||0)+" report-review only) and the latest saved record for each position. A configured route is not proof that a report was received or that a specific email will match. Review-only contacts are excluded from automatic analysis and staging.");
       appendText(output,"No mailbox check, email, or sender settings change occurred.");
+      const credibility=data.contactCredibility;
+      if(credibility&&Array.isArray(credibility.rows)){
+        appendText(output,"Direct reporting contact review — "+credibility.total+" ordinary private holdings","highlight-value");
+        appendText(output,credibility.counts.missing+" missing valid direct email • "+credibility.counts.verify+" need verification • "+credibility.counts.configured+" saved contacts align with approved routes. Route alignment is not authenticity verification. "+credibility.separateReviewCount+" separate classification/statement positions excluded.");
+        for(const [key,label] of [["missing","Missing or invalid direct contact"],["verify","Credible reporting contact not yet established"]]){
+          const rows=credibility.rows.filter(row=>row.status===key);
+          if(!rows.length)appendText(output,label+" (0)");
+          else reviewList(output,label,rows.map(row=>row.company+" · "+row.entity+" · "+row.reason));
+        }
+      }
       for(const [key,label] of [["missing-contact","Find reporting contact"],["not-approved","Verify contact before approval"]]){
         reviewList(output,label,data.rows.filter(r=>(!r.reportingReviewLane||r.reportingReviewLane==="private-report-review") && r.routingStatus==="no-known-route" && r.status===key).map(r=>r.company+" · "+r.entity));
       }
@@ -9305,7 +9324,7 @@ function renderAiUpdateInbox() {
     </article>
     <article class="dashboard-card">
       <p class="dashboard-label">New opportunity pipeline review</p>
-      ${pipeline?`<p class="dashboard-value">${escapeHtml(String(pipeline.opportunities.count))}</p><p class="update-meta">Pending detections, not saved pipeline deals or funded investments.</p>${pipelineGroup("Potential new opportunities",pipeline.opportunities)}${pipelineGroup("Identity or existing-match review",pipeline.identityReview)}${pipelineGroup("Separate decision-document review",pipeline.decisionReview)}`:`<p class="update-meta">Opportunity review unavailable until current proposals load.</p>`}
+      ${pipeline?`<p class="dashboard-value">${escapeHtml(String(pipeline.opportunities.count))}</p><p class="update-meta">Pending detections, not saved pipeline deals or funded investments.</p>${pipelineGroup("Potential new opportunities",pipeline.opportunities)}${pipeline.inboxDiscovery?pipelineGroup("Business Inbox discoveries — verify source",pipeline.inboxDiscovery):""}${pipelineGroup("Identity or existing-match review",pipeline.identityReview)}${pipelineGroup("Separate decision-document review",pipeline.decisionReview)}`:`<p class="update-meta">Opportunity review unavailable until current proposals load.</p>`}
     </article>
     <article class="dashboard-card">
       <p class="dashboard-label">Review history</p>
