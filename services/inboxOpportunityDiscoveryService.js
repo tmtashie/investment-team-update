@@ -18,7 +18,13 @@ const currentCue=/\b(?:we(?: are|['’]re) raising|we are seeking investors|seek
 const introCue=/\b(?:introduc(?:e|ing) you to|connect you with|(?:wanted|would like) you to meet|intro(?:duction)? to)\b/i;
 const investmentContext=/\b(?:invest(?:ment|or|ing|ors)|fundrais(?:e|ing)|capital raise|raising capital|private equity|venture capital|fund offering)\b/i;
 const routineTitle=/\b(?:quarterly (?:report|update|letter)|annual (?:report|update|statement)|investor (?:update|letter|report)|capital (?:call|account statement)|distribution notice|tax (?:document|statement)|form k-?1|account statement|payment reminder|invoice|wire instructions|subscription agreement|signature request|employment opportunity|job opportunity|charity|donation|fundraiser|newsletter|webinar|unsubscribe)\b/i;
-const suspicious=/\b(?:potential impersonation|sender(?:'|’)?s identity could not be verified|someone may be impersonating the sender|verify your (?:password|account)|gift cards?|guaranteed (?:profit|return)|urgent wire transfer)\b/i;
+const identityWarningCue=/\b(?:potential impersonation|sender(?:'|’)?s identity could not be verified|someone may be impersonating the sender|(?:warning|alert)\s*[:\-]?\s*(?:possible|potential|suspected)\s+(?:email\s+|sender\s+)?(?:forgery|spoofing))\b/i;
+const senderIdentityWarning=value=>identityWarningCue.test(String(value||""));
+const suspicious=/\b(?:verify your (?:password|account)|gift cards?|guaranteed (?:profit|return)|urgent wire transfer)\b/i;
+// A resume or hiring introduction is not a deal merely because it mentions an
+// investment manager. Keep ordinary verbs such as "the round will resume."
+const recruitmentTitle=/(?:\b(?:resume|résumé|curriculum vitae)\s*$|\b(?:candidate|attached|updated|my|his|her)\s+(?:resume|résumé)(?:\s|$)|\b(?:resume|résumé)\s+(?:for|of)\b|\b(?:job|employment|career)\s+(?:candidate|application|opportunity)\b)/i;
+const resumeVerb=/\b(?:will|to|may|can|shall|could|should|would|must|might)\s+resume\s*$/i;
 
 function candidateCue(message) {
   const subject=clean(message?.subject,500);
@@ -28,7 +34,9 @@ function candidateCue(message) {
       /^(?:mailer-daemon|postmaster)@/i.test(message.sender)) return null;
   const raw=String(message.body||"").slice(0,60000);
   const plain=message.bodyContentType==="html" ? htmlToText(raw):raw;
-  if (suspicious.test([subject,plain,message.bodyPreview].join(" "))) return null;
+  const sourceText=[subject,plain,message.bodyPreview].join(" ");
+  if (senderIdentityWarning(sourceText) || suspicious.test(sourceText)) return null;
+  if (recruitmentTitle.test(subject) && !resumeVerb.test(subject)) return null;
   // HTML quote containers and plain quoted reply text cannot create leads.
   const current=normalizeEmailBody({...message,body:raw.split(/<blockquote\b|<[^>]*\b(?:divRplyFwdMsg|gmail_quote)\b/i)[0],bodyPreview:""})
     .split(/\n\s*(?:Begin forwarded message:|-{2,}\s*Forwarded message|>)/i)[0];
@@ -156,4 +164,4 @@ function contactCredibilityAudit(senderAudit) {
   });
   return {total:rows.length,rows,counts:Object.fromEntries(["missing","verify","configured"].map(s=>[s,rows.filter(r=>r.status===s).length])),separateReviewCount:senderAudit.rows.length-rows.length};
 }
-module.exports={SOURCE_TYPE,BUSINESS_MAILBOX,authorizedReviewer,isDiscovery,candidateCue,exactContactMatches,sourceAlreadyReviewed,createInboxOpportunityDiscovery,contactCredibilityAudit};
+module.exports={SOURCE_TYPE,BUSINESS_MAILBOX,authorizedReviewer,isDiscovery,candidateCue,senderIdentityWarning,exactContactMatches,sourceAlreadyReviewed,createInboxOpportunityDiscovery,contactCredibilityAudit};

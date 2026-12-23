@@ -1,7 +1,7 @@
 "use strict";
 
 const { historicalPreviewWindow, htmlToText } = require("./aiEmailIntakeService");
-const { authorizedReviewer, candidateCue, sourceAlreadyReviewed, SOURCE_TYPE } = require("./inboxOpportunityDiscoveryService");
+const { authorizedReviewer, candidateCue, senderIdentityWarning, sourceAlreadyReviewed, SOURCE_TYPE } = require("./inboxOpportunityDiscoveryService");
 const { bvDecisionDocumentSource } = require("../public/aiUpdateSafety");
 
 const OWNERS = new Set(["Beaman Ventures", "Lee Beaman"]);
@@ -52,7 +52,6 @@ function buildWatchIndex(investments, {normalizeEntity = x => x} = {}) {
 
 const materialCue = /\b(?:quarterly|annual|monthly|investor|shareholder|member update|fund update|portfolio update|financial statements?|valuation|capital call|distribution|report|k 1|consent|subscription|operating agreement|investor portal|board meeting|capital raise|financial results|investment)\b/i;
 const digestSubject = /\b(?:bv intelligence|chief of staff brief(?:ing)?|(?:morning|evening) executive brief(?:ing)?|(?:daily|weekly) (?:investment |portfolio |intelligence )?(?:brief(?:ing)?|summary|digest)|automated report|delivery failure|undeliverable|out of office|newsletter|market commentary|market outlook)\b/i;
-const warningCue = /\b(?:potential impersonation|sender(?:'|’)?s identity could not be verified|someone may be impersonating the sender)\b/i;
 const generic = new Set(["fund", "capital", "investments", "investment", "gold", "cash", "stock", "holdings", "real estate"]);
 const hasName = (value, name) => (" "+value+" ").includes(" "+name+" ");
 
@@ -101,7 +100,7 @@ function classifyCorrespondence(message, index, {houseDomains = []} = {}) {
   if(!candidates.length)return null;
   return {subject:subject||"(No subject)",sender,receivedDateTime:new Date(message.receivedDateTime).toISOString(),
     candidates:candidates.slice(0,20),candidateCount:candidates.length,
-    decisionDocument:bvDecisionDocumentSource(message),identityWarning:warningCue.test(subject+" "+plain),attachmentsTruncated:message.attachmentsTruncated===true};
+    decisionDocument:bvDecisionDocumentSource(message),identityWarning:senderIdentityWarning([subject,plain,message.bodyPreview].join(" ")),attachmentsTruncated:message.attachmentsTruncated===true};
 }
 
 // The continuous monitor deliberately stays narrower than an explicitly

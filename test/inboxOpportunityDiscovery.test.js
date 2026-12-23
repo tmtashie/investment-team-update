@@ -111,3 +111,15 @@ test("missing provider message IDs are never duplicate evidence",()=>{
  assert.equal(sourceAlreadyReviewed({id:"graph-current"},"fresh",[{extractedData:{source:{graphMessageId:"graph-current"}}}]),true);
  assert.equal(sourceAlreadyReviewed({internetMessageId:"<present>"},"fresh",[{extractedData:{source:{internetMessageId:"<present>"}}}]),true);
 });
+
+test("resume introductions and possible-forgery warnings cannot produce opportunity cues",()=>{
+ const introduction="I'd like to introduce you to a private equity investment manager.";
+ for(const subject of ["Jordan Miller Resume","Fwd: Jordan Miller Résumé","Attached resume for review","Career candidate introduction"]) {
+  assert.equal(candidateCue(msg("recruit",subject,introduction)),null,subject);
+ }
+ assert.equal(candidateCue(msg("warning","[WARNING Possible Forgery] Fwd: Investment opportunity",introduction)),null);
+ assert.equal(candidateCue(msg("preview","Investment opportunity",introduction,{bodyPreview:"Warning: possible spoofing"})),null);
+ assert.ok(candidateCue(msg("round","Series B round will resume","We're raising a new round.")));
+ assert.ok(candidateCue(msg("legitimate","Introduction to a fund manager",introduction)));
+ assert.ok(candidateCue(msg("business","Investment opportunity: forgery prevention technology","We're raising a new round.")));
+});
