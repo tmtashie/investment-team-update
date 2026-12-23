@@ -1,7 +1,7 @@
 "use strict";
 
 const { historicalPreviewWindow, htmlToText } = require("./aiEmailIntakeService");
-const { authorizedReviewer } = require("./inboxOpportunityDiscoveryService");
+const { authorizedReviewer, candidateCue, sourceAlreadyReviewed, SOURCE_TYPE } = require("./inboxOpportunityDiscoveryService");
 const { bvDecisionDocumentSource } = require("../public/aiUpdateSafety");
 
 const OWNERS = new Set(["Beaman Ventures", "Lee Beaman"]);
@@ -115,13 +115,17 @@ function prospectiveReviewCandidate(message,index,options) {
   return row.candidates.some(c=>c.nameMatch)||materialCue.test(subject)||attachments.some(text=>materialCue.test(text))?row:null;
 }
 
-function createPortfolioCorrespondencePreview({fetchPage,readInvestments,normalizeEntity,houseDomains=""}) {
+function createPortfolioCorrespondencePreview({fetchPage,readInvestments,readProposals,messageDedupeKey,normalizeEntity,houseDomains=""}) {
   const domains=String(houseDomains||"").split(/[,;\s]+/).map(x=>x.trim().toLowerCase()).filter(Boolean);
   return async function preview({user,fromDate,throughDate,now=new Date()}={}) {
     if (!authorizedReviewer(user)) throw rejected("Individual reviewer access required.",403);
     const window=historicalPreviewWindow(fromDate,throughDate,now);
     const index=buildWatchIndex(readInvestments(),{normalizeEntity});
-    const observed=new Map(),seen=new Set(),cursors=new Set(),rows=[];
+    // This read is independent of the scheduled discovery checkpoint. A missing
+    // source snapshot must not label previously processed deals as unreviewed.
+    const prior=readProposals();
+    if(!Array.isArray(prior))throw rejected("Opportunity source review snapshot unavailable.");
+    const observed=new Map(),seen=new Set(),cursors=new Set(),rows=[],opportunityRows=[],discoverySources=[];
     const start=Date.parse(window.since),end=Date.parse(window.until);
     let scanned=0,duplicateCount=0,next="",pages=0;
     do {
@@ -141,6 +145,22 @@ function createPortfolioCorrespondencePreview({fetchPage,readInvestments,normali
         if(sender)observed.set(sender,(observed.get(sender)||0)+1);
         const row=classifyCorrespondence(message,index,{houseDomains:domains});
         if(row)rows.push(row);
+        const cue=candidateCue(message);
+        if(cue){
+          const key=messageDedupeKey(message);
+          if(typeof key!=="string"||!key)throw rejected("Opportunity source identity unavailable.");
+          // Check all saved proposal statuses and all intake routes, then check
+          // repeated discovery thread/title sources within this preview only.
+          const priorSource=sourceAlreadyReviewed(message,key,prior);
+          const repeatedSource=sourceAlreadyReviewed(message,key,discoverySources);
+          discoverySources.push({sourceType:SOURCE_TYPE,sourceMessageKey:key,sender:message.sender,
+            subject:message.subject,extractedData:{source:{graphMessageId:message.id,
+              internetMessageId:message.internetMessageId,conversationId:message.conversationId}}});
+          opportunityRows.push({subject:clean(message.subject)||"(No subject)",sender:address(message.sender),
+            receivedDateTime:new Date(message.receivedDateTime).toISOString(),cue,
+            sourceReview:priorSource?"prior-source":repeatedSource?"repeated-in-preview":"no-recorded-source-proposal",
+            possibleHoldingCount:row?.candidateCount||0,attachmentsTruncated:message.attachmentsTruncated===true});
+        }
       }
       next=page.continuationCursor||"";
       if(next && (typeof next!=="string" || cursors.has(next)))throw rejected("Inbox continuation unavailable.");
@@ -156,7 +176,11 @@ function createPortfolioCorrespondencePreview({fetchPage,readInvestments,normali
       distinctMessages:seen.size,duplicateCount,matched:rows.length,
       missingCurrentContact:contacts.filter(row=>!row.current.length).length,uniqueSavedContacts:saved.size,
       observedSavedContacts:[...saved].filter(email=>observed.has(email)).length,
-      rows,contacts};
+      rows,contacts,opportunityRows,
+      opportunityCounts:{total:opportunityRows.length,
+        unreviewed:opportunityRows.filter(r=>r.sourceReview==="no-recorded-source-proposal").length,
+        priorSource:opportunityRows.filter(r=>r.sourceReview==="prior-source").length,
+        repeated:opportunityRows.filter(r=>r.sourceReview==="repeated-in-preview").length}};
   };
 }
 module.exports={buildWatchIndex,savedAddresses,classifyCorrespondence,prospectiveReviewCandidate,createPortfolioCorrespondencePreview};

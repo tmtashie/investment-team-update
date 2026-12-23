@@ -9087,10 +9087,10 @@ function mountBvPortfolioCorrespondencePreview(parent,day) {
   const panel=document.createElement("section");
   panel.setAttribute("aria-label","Business Inbox portfolio correspondence review");
   const title=document.createElement("h3");
-  title.textContent="Business Inbox portfolio correspondence review";
+  title.textContent="Business Inbox portfolio and opportunity review";
   const intro=document.createElement("p");
   intro.className="update-meta";
-  intro.textContent="Read-only review of all senders in the business Inbox against saved Beaman Ventures and Lee Beaman investment contacts and names. Current and earlier saved emails remain separate. No report, owner, authenticity or trusted-sender status is confirmed; no proposal or record will be changed.";
+  intro.textContent="Read-only review of all senders in the business Inbox for saved Beaman Ventures and Lee Beaman investment correspondence and possible new opportunities. Current and earlier saved emails remain separate. No report, opportunity, owner, authenticity or trusted-sender status is confirmed; no proposal, checkpoint or record will be changed.";
   const fields=document.createElement("div");fields.className="card-actions";
   const dateInput=label=>{
     const wrapper=document.createElement("label");wrapper.textContent=label+" ";
@@ -9115,12 +9115,35 @@ function mountBvPortfolioCorrespondencePreview(parent,day) {
       const params=new URLSearchParams({from:from.value,through:through.value});
       const data=await fetchJson("/api/bv-intelligence/portfolio-correspondence-preview?"+params.toString());
       if(!current())return;
-      if(!Array.isArray(data.rows)||!Array.isArray(data.contacts)||!data.window)throw Error("Unavailable");
+      if(!Array.isArray(data.rows)||!Array.isArray(data.contacts)||!Array.isArray(data.opportunityRows)||!data.opportunityCounts||!data.window)throw Error("Unavailable");
       output.replaceChildren();
       line(output,data.window.fromDate+" through "+data.window.throughDate+" (Central) · "+data.scanned+" mailbox rows checked · "+data.matched+" correspondence candidates","highlight-value");
       line(output,data.partial?"Partial scan — bounded page limit reached. Narrow the date range; additional messages may exist.":"Selected Inbox window finished under the page limit. This is not evidence of complete correspondence, received reports or authenticated contacts.");
       line(output,data.uniqueSavedContacts+" distinct saved addresses (including earlier records) · "+data.observedSavedContacts+" observed as exact From addresses in inspected messages · "+data.missingCurrentContact+" saved positions without a valid current email.");
       line(output,"Name matches can be from forwarded or quoted text. Multiple candidates stay separate; all must be reconciled to the original in Outlook. An address not observed is not proof it is inactive.");
+      const opportunitySection=document.createElement("section");
+      opportunitySection.setAttribute("aria-label","Historical opportunity review");
+      const opportunityTitle=document.createElement("h4");
+      opportunityTitle.textContent="Possible investment opportunities — history only";
+      opportunitySection.append(opportunityTitle);
+      const counts=data.opportunityCounts;
+      line(opportunitySection,counts.total+" opportunity cues · "+counts.unreviewed+" with no recorded source proposal · "+counts.priorSource+" matched to a prior source proposal · "+counts.repeated+" repeated thread/subject cues in this preview.","highlight-value");
+      line(opportunitySection,"The same opportunity may already exist under a different source or title. These are unverified review cues, not saved leads. No historical proposal was created, no checkpoint was advanced, and no attachment contents were opened.");
+      if(!data.opportunityRows.length)line(opportunitySection,"No opportunity cues in the inspected rows; this does not establish absence of opportunities.");
+      for(const row of data.opportunityRows){
+        const article=document.createElement("article");article.className="digest-preview-item";
+        line(article,row.subject,"highlight-value");
+        line(article,row.sender+" · "+formatDiagnosticDateTime(row.receivedDateTime));
+        line(article,row.cue);
+        const state=row.sourceReview==="prior-source"?"Prior recorded proposal source — check existing review":
+          row.sourceReview==="repeated-in-preview"?"Repeated thread/subject cue — inspect the original once":
+          "No recorded matching proposal source — verify existing pipeline and original mail";
+        line(article,state);
+        if(row.possibleHoldingCount)line(article,row.possibleHoldingCount+" possible saved-position association(s) — no holding or owner confirmed.");
+        if(row.attachmentsTruncated)line(article,"Attachment-name list incomplete.");
+        opportunitySection.append(article);
+      }
+      output.append(opportunitySection);
       if(!data.rows.length)line(output,"No matching correspondence candidates in the inspected rows.");
       for(const row of data.rows){
         const article=document.createElement("article");article.className="digest-preview-item";
