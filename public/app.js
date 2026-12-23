@@ -9081,6 +9081,91 @@ function mountBvPortfolioCorrespondenceMonitor(parent) {
   });
 }
 
+// Sequential read-only history review. Each request is the existing bounded
+// reviewer-only endpoint; do not change monitoring checkpoints or stage leads.
+function mountBvInboxHistoryReview(parent,day,{current,from,through,previewButton,panelOutput}) {
+  const safety=getAiUpdateSafety();
+  const plan=safety.businessInboxHistoryPlan?.(day);
+  if(!plan)return null;
+  const section=document.createElement("section"),heading=document.createElement("h4"),intro=document.createElement("p");
+  section.setAttribute("aria-label","90-day business Inbox review");
+  heading.textContent="90-day business Inbox review";
+  intro.className="update-meta";
+  intro.textContent=plan.fromDate+" through "+plan.throughDate+" (Central), ending yesterday. Scan up to seven one-day windows at a time, sequentially. Partial days and failed requests remain unresolved. Counts are review cues, not unique deals or verified reports.";
+  const controls=document.createElement("div");controls.className="card-actions";
+  const run=document.createElement("button"),stop=document.createElement("button");
+  for(const el of [run,stop]){el.type="button";el.className="secondary-button";controls.append(el);}
+  run.textContent="Scan next 7 days";stop.textContent="Stop after current day";
+  const status=document.createElement("p");status.setAttribute("role","status");status.className="update-meta";
+  const details=document.createElement("details"),summary=document.createElement("summary"),results=document.createElement("div");
+  summary.textContent="Date-by-date review results";details.append(summary,results);
+  section.append(heading,intro,controls,status,details);parent.append(section);
+  const rows=new Map();let busy=false,stopRequested=false,notice="";
+  const active=()=>current()&&section.isConnected;
+  const line=(root,value)=>{const p=document.createElement("p");p.className="update-meta";p.textContent=value;root.append(p);};
+  function draw(){
+    if(!active())return;
+    const progress=safety.businessInboxHistoryProgress(plan,[...rows.values()]);
+    if(!progress){run.disabled=stop.disabled=true;status.textContent="Review inventory unavailable.";return;}
+    status.textContent=progress.finished+" of 90 dates finished under the page limit · "+progress.partial+" partial · "+progress.unscanned+" not yet scanned · "+progress.scanned+" mailbox rows checked · "+progress.matched+" correspondence cues · "+progress.cues+" opportunity cues ("+progress.unrecorded+" without a matching recorded source proposal). "+notice;
+    run.disabled=busy||previewButton.disabled||!progress.nextDays.length;
+    stop.disabled=!busy||stopRequested;
+    results.replaceChildren();
+    for(const row of progress.days){
+      const article=document.createElement("div");article.className="digest-preview-item";
+      line(article,row.day+" Central · "+(row.partial?"PARTIAL — additional messages may exist":"Bounded scan finished")+" · "+row.scanned+" mailbox rows · "+row.matched+" correspondence cues · "+row.cues+" opportunity cues ("+row.unrecorded+" without a recorded source)");
+      const inspect=document.createElement("button");inspect.type="button";inspect.className="secondary-button";inspect.textContent="Prepare "+row.day+" for inspection";inspect.disabled=busy||previewButton.disabled;
+      inspect.onclick=()=>{
+        if(!active()||busy||previewButton.disabled)return;
+        from.value=through.value=row.day;
+        panelOutput.textContent="Date prepared; select Preview Inbox correspondence to inspect individual cues. No scan started.";
+      };
+      article.append(inspect);results.append(article);
+    }
+    line(results,"Session only. No subjects, senders, provider IDs, attachments, financial facts, or review decisions are stored. Reloading clears this inventory. A finished bounded scan is not proof of complete mailbox or portfolio coverage.");
+  }
+  // A manual preview contributes only if it was one full target calendar day.
+  function record(result){
+    if(!active())return false;
+    const date=result?.window?.fromDate;
+    if(!plan.days.includes(date))return false;
+    const row=safety.businessInboxHistoryRow(result,date);
+    if(!row)return false;
+    if(!rows.has(date)||rows.get(date).partial||!row.partial)rows.set(date,row);
+    draw();return true;
+  }
+  stop.onclick=()=>{if(active()&&busy){stopRequested=true;notice="Stopping after the current request.";draw();}};
+  run.onclick=async()=>{
+    if(!active()||busy||previewButton.disabled)return;
+    const progress=safety.businessInboxHistoryProgress(plan,[...rows.values()]);
+    if(!progress?.nextDays.length)return;
+    busy=true;stopRequested=false;previewButton.disabled=from.disabled=through.disabled=true;draw();
+    try{
+      for(const date of progress.nextDays){
+        if(!active()||stopRequested)break;
+        notice="Scanning "+date+" Central…";draw();
+        const params=new URLSearchParams({from:date,through:date});
+        let result;
+        try{result=await fetchJson("/api/bv-intelligence/portfolio-correspondence-preview?"+params.toString());}
+        catch{if(active())notice="Paused on "+date+": preview unavailable. Retry the same day when the monitor is idle.";break;}
+        if(!active())return;
+        if(!record(result)){notice="Paused on "+date+": unexpected preview data. The date is not counted.";break;}
+        notice=stopRequested?"Stopped after "+date+".":"Reviewed "+date+".";
+      }
+      if(active()&&!stopRequested&&!notice.startsWith("Paused")){
+        const next=safety.businessInboxHistoryProgress(plan,[...rows.values()]);
+        notice=next.nextDays.length?"Batch finished. Continue with the next seven dates.":next.partial?"All dates attempted; partial days remain unresolved.":"All 90 dates finished under the bounded page limit; review cues still require source verification.";
+      }
+    }finally{
+      if(active()){
+        busy=false;stopRequested=false;previewButton.disabled=from.disabled=through.disabled=false;draw();
+      }
+    }
+  };
+  draw();
+  return {record,setManualBusy(){if(active())draw();}};
+}
+
 function mountBvPortfolioCorrespondencePreview(parent,day) {
   if(!isMasterEditor() || currentUser?.email?.toLowerCase()!=="tyler@beamanventures.com")return;
   const scope=bvTaskScopeKey();
@@ -9107,15 +9192,18 @@ function mountBvPortfolioCorrespondencePreview(parent,day) {
   const line=(target,value,cls="update-meta")=>{
     const p=document.createElement("p");p.className=cls;p.textContent=value;target.append(p);
   };
+  const history=mountBvInboxHistoryReview(panel,day,{current,from,through,previewButton:button,panelOutput:output});
   addListener(button,"click",async()=>{
     if(!current()||button.disabled||!from.value||!through.value)return;
     button.disabled=from.disabled=through.disabled=true;
+    history?.setManualBusy();
     output.textContent="Reading a bounded Inbox date window…";
     try{
       const params=new URLSearchParams({from:from.value,through:through.value});
       const data=await fetchJson("/api/bv-intelligence/portfolio-correspondence-preview?"+params.toString());
       if(!current())return;
       if(!Array.isArray(data.rows)||!Array.isArray(data.contacts)||!Array.isArray(data.opportunityRows)||!data.opportunityCounts||!data.window)throw Error("Unavailable");
+      history?.record(data);
       output.replaceChildren();
       line(output,data.window.fromDate+" through "+data.window.throughDate+" (Central) · "+data.scanned+" mailbox rows checked · "+data.matched+" correspondence candidates","highlight-value");
       line(output,data.partial?"Partial scan — bounded page limit reached. Narrow the date range; additional messages may exist.":"Selected Inbox window finished under the page limit. This is not evidence of complete correspondence, received reports or authenticated contacts.");
@@ -9174,7 +9262,7 @@ function mountBvPortfolioCorrespondencePreview(parent,day) {
     }catch(error){
       if(current())output.textContent="Correspondence preview unavailable. Choose a valid Central date range or retry after the monitor finishes. No settings or records changed.";
     }finally{
-      if(current()){button.disabled=from.disabled=through.disabled=false;}
+      if(current()){button.disabled=from.disabled=through.disabled=false;history?.setManualBusy();}
     }
   });
 }
