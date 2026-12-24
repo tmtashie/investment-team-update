@@ -13370,6 +13370,30 @@ function clearSkippedSourceInspection() {
 }
 
 // Display only: never follow a message URL or trust it as an issuer identity.
+// A read-only review has one deadline, including local reads, hashing, upload,
+// response parsing and (for PDF comparison) both documents. Promise.race also
+// bounds non-abortable local work; the signal prevents any later network step.
+function createDocumentReviewDeadline(timeoutMs=60000){
+  const controller=new AbortController();
+  const {signal}=controller;
+  const timeout=new Error("Document review timed out.");
+  timeout.name="TimeoutError";
+  const timer=setTimeout(()=>controller.abort(timeout),timeoutMs);
+  const stopped=new Promise((_,reject)=>{
+    signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
+  });
+  stopped.catch(()=>{});
+  return {
+    signal,
+    async wait(start){
+      if(signal.aborted)throw signal.reason;
+      return Promise.race([start(),stopped]);
+    },
+    cancel(){clearTimeout(timer);controller.abort();},
+    finish(){clearTimeout(timer);}
+  };
+}
+
 // Explicit small workbook scope verification. Server returns visible tab labels
 // and exact owner-cell coordinates only; no rows, balances, formula values,
 // staging or account changes. Clear selections on file change/close/account switch.
@@ -13392,12 +13416,13 @@ function workbookScopeReviewPanel(parent){
   function option(select,value,label){const o=add(select,"option",label);o.value=value;}
   option(owner,"","Select exact owner");
   for(const value of ["Beaman Ventures LP","Beaman Ventures, LP","Lee Beaman","Lee A. Beaman"])option(owner,value,value);
-  let version=0,expected="";
+  let version=0,expected="",active=null;
+  function cancelActive(){if(active)active.cancel();active=null;}
   const valid=token=>token===version&&panel.isConnected&&panel.open&&parent.isConnected&&isMasterEditor()&&currentUser?.email===account;
-  function reset(){version++;expected="";controls.hidden=true;sheet.replaceChildren();owner.value="";month.value="";status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;}
+  function reset(){version++;cancelActive();expected="";controls.hidden=true;sheet.replaceChildren();owner.value="";month.value="";status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;}
   file.addEventListener("change",reset);
   panel.addEventListener("toggle",()=>{if(!panel.open){reset();file.value="";}});
-  for(const input of [sheet,owner,month])input.addEventListener("change",()=>{version++;status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;});
+  for(const input of [sheet,owner,month])input.addEventListener("change",()=>{version++;cancelActive();status.textContent="";result.replaceChildren();inventory.disabled=check.disabled=false;});
   async function review(selection){
     const selected=file.files[0];
     if(!selected||!selected.size||selected.size>1048576||!/\.xlsx$/i.test(selected.name)){
@@ -13408,17 +13433,20 @@ function workbookScopeReviewPanel(parent){
     }
     if(!selection)reset();
     const token=++version;
+    cancelActive();
     const selectedScope=selection?{sheet:sheet.value,owner:owner.value,period:month.value}:{};
     inventory.disabled=check.disabled=true;result.replaceChildren();status.textContent="Reviewing workbook scope…";
+    const reviewDeadline=active=createDocumentReviewDeadline();
     try{
-      const bytes=await selected.arrayBuffer();
-      const fingerprint=await crypto.subtle.digest("SHA-256",bytes);
+      const bytes=await reviewDeadline.wait(()=>selected.arrayBuffer());
+      if(!valid(token))return;
+      const fingerprint=await reviewDeadline.wait(()=>crypto.subtle.digest("SHA-256",bytes));
       const digest=Array.from(new Uint8Array(fingerprint),b=>b.toString(16).padStart(2,"0")).join("");
       if(!valid(token))return;
       if(selection&&digest!==expected)throw Error("selection changed");
-      const fileData=await readFileAsBase64(selected);
+      const fileData=await reviewDeadline.wait(()=>readFileAsBase64(selected));
       if(!valid(token))return;
-      const data=await fetchJson("/api/bv-intelligence/workbook-scope-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData,...selectedScope})});
+      const data=await reviewDeadline.wait(()=>fetchJson("/api/bv-intelligence/workbook-scope-review",{method:"POST",signal:reviewDeadline.signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData,...selectedScope})}));
       if(!valid(token))return;
       if(data.digest!==digest||!Array.isArray(data.visibleSheets))throw Error("mismatched response");
       if(!selection){
@@ -13438,8 +13466,10 @@ function workbookScopeReviewPanel(parent){
       if(data.truncated)add(result,"p","Some rows or columns were outside the bounded scan.");
       if(data.hiddenRowsOrColumns)add(result,"p","Hidden rows and columns were excluded.");
       add(result,"p","A name cell and month in a sheet title are not proof of ownership, account balance, source authenticity or reporting period. Check the original workbook and saved investment separately.");
-    }catch(error){if(valid(token))status.textContent="Workbook scope review held or unavailable. Confirm the source and use a small plain .xlsx without external links or unsupported archive features.";}
-    finally{if(valid(token))inventory.disabled=check.disabled=false;}
+    }catch(error){if(valid(token))status.textContent=reviewDeadline.signal.reason?.name==="TimeoutError"?
+      "Workbook review timed out. No records were changed. You can try again or review another source.":
+      "Workbook scope review held or unavailable. Confirm the source and use a small plain .xlsx without external links or unsupported archive features.";}
+    finally{reviewDeadline.finish();if(active===reviewDeadline)active=null;if(valid(token))inventory.disabled=check.disabled=false;}
   }
   inventory.addEventListener("click",()=>review(false));
   check.addEventListener("click",()=>review(true));
@@ -13462,9 +13492,9 @@ function statementReviewPanel(parent){
   const run=add(box,"button","Review PDFs");run.type="button";run.className="secondary-button";
   const status=add(box,"p","");status.setAttribute("role","status");
   const results=add(box,"div","");
-  let version=0;
+  let version=0,active=null;
   function reset(){
-    version++;status.textContent="";results.replaceChildren();run.disabled=false;
+    version++;if(active)active.cancel();active=null;status.textContent="";results.replaceChildren();run.disabled=false;
   }
   for(const input of inputs)input.addEventListener("change",reset);
   box.addEventListener("toggle",()=>{
@@ -13480,16 +13510,17 @@ function statementReviewPanel(parent){
     }
     run.disabled=true;status.textContent="Reading statement excerpts…";
     const documents=[];
+    const reviewDeadline=active=createDocumentReviewDeadline();
     try{
       for(const file of files.filter(Boolean)){
-        const bytes=await file.arrayBuffer();
+        const bytes=await reviewDeadline.wait(()=>file.arrayBuffer());
         if(!valid())return;
-        const hash=await crypto.subtle.digest("SHA-256",bytes);
+        const hash=await reviewDeadline.wait(()=>crypto.subtle.digest("SHA-256",bytes));
         const expected=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,"0")).join("");
         if(!valid())return;
-        const fileData=await readFileAsBase64(file);
+        const fileData=await reviewDeadline.wait(()=>readFileAsBase64(file));
         if(!valid())return;
-        const doc=await fetchJson("/api/bv-intelligence/statement-review",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData})});
+        const doc=await reviewDeadline.wait(()=>fetchJson("/api/bv-intelligence/statement-review",{method:"POST",signal:reviewDeadline.signal,headers:{"Content-Type":"application/json"},body:JSON.stringify({fileData})}));
         if(!valid())return;
         if(doc.digest!==expected){
           status.textContent="The returned file fingerprint did not match your selection. Review stopped. No excerpts displayed.";return;
@@ -13531,8 +13562,10 @@ function statementReviewPanel(parent){
           for(const item of items)add(column,"p","Page "+item.page+" · "+item.text);
         });
       }
-    }catch{if(valid())status.textContent="Could not review the selection. Check sign-in and use searchable, unencrypted PDFs.";}
-    finally{if(valid())run.disabled=false;}
+    }catch{if(valid())status.textContent=reviewDeadline.signal.reason?.name==="TimeoutError"?
+      "PDF review timed out. No records were changed. You can try again or review another source.":
+      "Could not review the selection. Check sign-in and use searchable, unencrypted PDFs.";}
+    finally{reviewDeadline.finish();if(active===reviewDeadline)active=null;if(valid())run.disabled=false;}
   });
   parent.append(box);
 }
