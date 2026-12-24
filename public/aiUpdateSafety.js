@@ -272,6 +272,31 @@
     return /\b(?:investment opportunit(?:y|ies)|co[ -]?investment opportunit(?:y|ies)|invitation to invest|new fund (?:launch|offering)|new investment offering|fundraising opportunity|investment solicitation)\b/i.test(String(value||"").slice(0,500).replace(/[_–—]+/g," "));
   }
 
+  // Shared source-title cues: existing stored Inbox candidates never establish an
+  // offer merely by title. This is a read-only review classification, not a
+  // dismissal, alteration of saved proposals, or conclusion about attachments.
+  const titleCue=/\b(?:investment opportunit(?:y|ies)|co[- ]?investment|invitation to invest|private placement|fund (?:launch|offering|raise)|fundrais(?:e|ing) opportunity|investment (?:deck|teaser|offering|solicitation)|investor (?:deck|teaser)|acquisition opportunity|deal opportunity|capital raise|seed round|series [a-e] round|bridge round|new fund|offering memorandum|pitch deck|seeking investors)\b/i;
+  const researchTitle=/\b(?:family office insider|what should investors watch|market (?:outlook|commentary|insights|recap)|key themes|investment outlook|market perspectives|economic outlook)\b/i;
+  const recruitmentTitle=/(?:\b(?:resume|résumé|curriculum vitae)\s*$|\b(?:candidate|attached|updated|my|his|her)\s+(?:resume|résumé)(?:\s|$)|\b(?:resume|résumé)\s+(?:for|of)\b|\b(?:job|employment|career)\s+(?:candidate|application|opportunity)\b)/i;
+  const resumeVerb=/\b(?:will|to|may|can|shall|could|should|would|must|might)\s+resume\s*$/i;
+  function bvInboxDiscoveryOfferingTitle(value) {return titleCue.test(String(value||""));}
+  function bvInboxDiscoveryResearchTitle(value) {return researchTitle.test(String(value||""));}
+  function bvInboxDiscoveryTitleCaution(value,sender) {
+    const subject=String(value||"").replace(/[\x00-\x1f\x7f]+/g," ").replace(/\s+/g," ").trim().slice(0,500);
+    if (/\b(?:BV Intelligence|chief of staff brief(?:ing)?|(?:morning|evening) executive brief(?:ing)?|morning action brief|evening tomorrow brief|investment intelligence brief|(?:daily|weekly) (?:investment |portfolio |intelligence )?(?:brief(?:ing)?|summary|digest)|automated report|delivery failure|undeliverable|out of office)\b/i.test(subject) ||
+      /^(?:mailer-daemon|postmaster)@/i.test(String(sender||""))) return {kind:"briefing",reason:"Briefing, digest or mail-system title; review the original rather than treating it as an offering."};
+    if(recruitmentTitle.test(subject)&&!resumeVerb.test(subject))
+      return {kind:"recruitment",reason:"Recruitment or resume title; check original context, not a confirmed deal."};
+    if(researchTitle.test(subject)&&!titleCue.test(subject))
+      return {kind:"research",reason:"Market commentary or research title without an explicit offering title; verify whether the original includes a distinct offering."};
+    return null;
+  }
+  function bvInboxDiscoveryProposalCaution(proposal) {
+    return proposal?.status==="pending"&&proposal.proposalType==="new-deal"&&
+      proposal.sourceType==="Inbox opportunity discovery"&&!bvDecisionDocumentSource(proposal)
+      ?bvInboxDiscoveryTitleCaution(proposal.subject,proposal.sender):null;
+  }
+
   // Pending intake is the discovery pipeline, NOT the saved investment
   // pipeline. Unknown scope is unavailable, not zero. Never count existing
   // updates, ambiguous matches, legal decisions or reviewed items as new leads.
@@ -293,13 +318,14 @@
       const literal=value=>String(value||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
       const exactName=literal(claim?.value);
       const supportedName=exactName&&(claim?.evidenceStatus==="confirmed"||(claim?.evidenceStatus==="verified"&&(" "+literal(claim.sourceEvidence)+" ").includes(" "+exactName+" ")));
-      const lane=decision?"decision-review":item.sourceType==="Inbox opportunity discovery"?"inbox-discovery":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
+      const caution=bvInboxDiscoveryProposalCaution(item);
+      const lane=decision?"decision-review":caution?"source-type-review":item.sourceType==="Inbox opportunity discovery"?"inbox-discovery":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
       rows.push({id:item.id,lane,name:name||"Unidentified source",entity:clean(item.investment?.entity)||(item.entityConfirmed===true?clean(item.proposedEntity)||"Entity unconfirmed":"Entity unconfirmed"),
-        date:reportCalendarDate(item.sourceDate),createdAt:clean(item.createdAt,80),recent:recentIds.has(item.id)});
+        date:reportCalendarDate(item.sourceDate),createdAt:clean(item.createdAt,80),recent:recentIds.has(item.id),...(caution?{caution:caution.reason}:{})});
     }
     rows.sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)||a.name.localeCompare(b.name));
     const group=lane=>{const items=rows.filter(row=>row.lane===lane);return {count:items.length,newlyStaged:recent?items.filter(item=>item.recent).length:null,items:items.slice(0,8),omitted:Math.max(0,items.length-8)};};
-    return {opportunities:group("potential-opportunity"),identityReview:group("identity-review"),decisionReview:group("decision-review"),inboxDiscovery:group("inbox-discovery")};
+    return {opportunities:group("potential-opportunity"),identityReview:group("identity-review"),decisionReview:group("decision-review"),inboxDiscovery:group("inbox-discovery"),sourceTypeReview:group("source-type-review")};
   }
 
   // Coverage is about recorded dated reports, not real-time mailbox coverage.
@@ -634,9 +660,9 @@
     const pipeline=brief.pipelineReview;
     if(!pipeline)lines.push("Opportunity review unavailable until authorized proposals load.");
     else {
-      for(const [label,group] of [["Potential new opportunities",pipeline.opportunities],["Business Inbox discoveries — verify source",pipeline.inboxDiscovery],["Identity or existing-match review",pipeline.identityReview],["Separate decision-document review",pipeline.decisionReview]].filter(([,group])=>group)) {
+      for(const [label,group] of [["Potential new opportunities",pipeline.opportunities],["Business Inbox discoveries — verify source",pipeline.inboxDiscovery],["Source-type caution — verify original (not dismissed)",pipeline.sourceTypeReview],["Identity or existing-match review",pipeline.identityReview],["Separate decision-document review",pipeline.decisionReview]].filter(([,group])=>group)) {
         lines.push(label+": "+group.count+(group.newlyStaged===null?"":" ("+group.newlyStaged+" newly staged in the reporting window)"));
-        for(const item of group.items)lines.push("- "+item.name+" | "+(item.date||"Source date unknown")+" | "+item.entity);
+        for(const item of group.items)lines.push("- "+item.name+" | "+(item.date||"Source date unknown")+" | "+item.entity+(item.caution?" | "+item.caution:""));
         if(group.omitted)lines.push("+"+group.omitted+" more in the full inbox.");
       }
       lines.push("Pending detections are not saved pipeline records, commitments or funded investments. Verify source, legal vehicle, owner and duplicate checks before approving a new lead.");
@@ -1428,6 +1454,7 @@
     buildBvDailyBrief,
     buildBvRecentProposalActivity,
     bvDecisionDocumentTitle, bvDecisionDocumentSource, bvOpportunityTitle, buildBvPipelineReview,
+    bvInboxDiscoveryOfferingTitle, bvInboxDiscoveryResearchTitle, bvInboxDiscoveryTitleCaution, bvInboxDiscoveryProposalCaution,
     buildBvPortfolioCoverage,
     buildBvPublicStockReporting,
     bvReportingReviewLane,

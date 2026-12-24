@@ -84,3 +84,58 @@ test('explicit approval is required before a New Lead is created; repeat approva
  assert.equal((await service.approveNewDealProposal(p.id,user.email)).idempotent,true);assert.equal(rows.length,1);
  f.proposals.push({...p,id:'decision',status:'pending',createdInvestmentId:'',subject:'Shareholder Consent'});await assert.rejects(service.approveNewDealProposal('decision',user.email),/Decision-document source/);assert.equal(rows.length,1);
 });
+
+test('legacy source-title cautions are separately reviewable, never dismissed or counted as fresh opportunity discoveries',()=>{
+ const source={status:"pending",proposalType:"new-deal",sourceType:"Inbox opportunity discovery",sender:"sender@example.test",sourceDate:"2026-12-22T12:00:00Z",createdAt:"2026-12-22T12:10:00Z",entityConfirmed:false,proposedEntity:"Beaman Ventures"};
+ const titles=[
+  "Morning Executive Brief — Wednesday",
+  "Evening Executive Brief — Wednesday",
+  "Evening Chief of Staff Brief — Thursday",
+  "Evening Chief of Staff Brief — Wednesday",
+  "Family Office Insider — time to diversify",
+  "What Should Investors Watch Next Year? Two Key Themes"
+ ];
+ const old=titles.map((subject,i)=>({...source,id:"c"+i,subject,opportunityName:subject}));
+ const real={...source,id:"real",subject:"Example Ridge Fund IV investment opportunity",opportunityName:"Example Ridge Fund IV"};
+ const ambiguousResearchOffering={...source,id:"explicit",subject:"Market outlook and Example Ridge investment offering",opportunityName:"Example Ridge"};
+ const decision={...source,id:"decision",subject:"Shareholder Consent",opportunityName:"Decision"};
+ const reviewed={...old[0],id:"reviewed",status:"rejected"};
+ const unrelated={...old[0],id:"existing",sourceType:"other",proposalType:"investment-update"};
+ const rows=[...old,real,ambiguousResearchOffering,decision,reviewed,unrelated,old[0]];
+ const before=JSON.stringify(rows),review=safety.buildBvPipelineReview(rows,now);
+ assert.equal(review.sourceTypeReview.count,6);
+ assert.equal(review.inboxDiscovery.count,2);
+ assert.equal(review.opportunities.count,0);
+ assert.equal(review.decisionReview.count,1);
+ assert.equal(review.identityReview.count,0);
+ assert.ok(review.sourceTypeReview.items.every(row=>row.caution&&row.entity==="Entity unconfirmed"));
+ assert.deepEqual(new Set(review.sourceTypeReview.items.map(row=>row.id)),new Set(old.map(row=>row.id)));
+ assert.ok(!review.inboxDiscovery.items.some(row=>row.caution));
+ assert.equal(safety.bvInboxDiscoveryProposalCaution(reviewed),null);
+ assert.equal(safety.bvInboxDiscoveryProposalCaution(decision),null);
+ assert.equal(safety.bvInboxDiscoveryProposalCaution(unrelated),null);
+ const text=safety.formatBvConsolidatedBriefText(safety.buildBvConsolidatedBrief({proposals:rows},now));
+ assert.match(text,/Source-type caution — verify original \(not dismissed\): 6/);
+ assert.match(text,/Business Inbox discoveries — verify source: 2/);
+ assert.match(text,/Market commentary or research title without an explicit offering title/);
+ assert.equal(JSON.stringify(rows),before);
+});
+test('source-title caution is shared with live detector without overruling attachment evidence or the verb resume',()=>{
+ const {candidateCue}=require('../services/inboxOpportunityDiscoveryService');
+ const offer={sender:"example@example.test",body:"We're raising a new round.",bodyContentType:"text"};
+ for(const subject of ["Morning Executive Brief","Family Office Insider","Jordan Example Resume"]){
+  assert.ok(safety.bvInboxDiscoveryTitleCaution(subject,offer.sender));
+  assert.equal(candidateCue({...offer,subject}),null);
+ }
+ const research="Family Office Insider";
+ assert.ok(safety.bvInboxDiscoveryTitleCaution(research,offer.sender));
+ assert.ok(candidateCue({...offer,subject:research,attachments:[{name:"Example investor deck.pdf"}]}));
+ const explicit="Market outlook: Example Fund investment offering";
+ assert.equal(safety.bvInboxDiscoveryTitleCaution(explicit,offer.sender),null);
+ assert.ok(candidateCue({...offer,subject:explicit}));
+ const resumed="Series B round will resume";
+ assert.equal(safety.bvInboxDiscoveryTitleCaution(resumed,offer.sender),null);
+ assert.ok(candidateCue({...offer,subject:resumed}));
+ assert.equal(safety.bvInboxDiscoveryTitleCaution("Delivery status","postmaster@example.test").kind,"briefing");
+ assert.equal(candidateCue({...offer,subject:"Investment opportunity",sender:"postmaster@example.test"}),null);
+});

@@ -6964,6 +6964,7 @@ function getAiProposalEntity(proposal) {
 }
 
 function getAiProposalTypeLabel(proposal) {
+  if(getAiUpdateSafety().bvInboxDiscoveryProposalCaution?.(proposal))return "Source-type caution — verify original";
   if(proposal?.sourceType==="Inbox opportunity discovery")return "Business Inbox opportunity — verify source";
   if(getAiUpdateSafety().bvDecisionDocumentSource?.(proposal))return "Decision-document review";
   if (!proposal || proposal.proposalType !== "new-deal") {
@@ -7050,6 +7051,7 @@ function renderNewDealProposalDetail(proposal) {
   const opportunityLabel = proposal.opportunityName || dealClaimValue(proposal, "companyName") || "Unpartitioned source";
   const decisionDocument = getAiUpdateSafety().bvDecisionDocumentSource?.(proposal) === true;
   const inboxDiscovery = proposal.sourceType==="Inbox opportunity discovery";
+  const sourceCaution = getAiUpdateSafety().bvInboxDiscoveryProposalCaution?.(proposal);
   return `
     <div class="panel-header">
       <div><p class="feature-kicker">${escapeHtml(getAiProposalTypeLabel(proposal))}</p><h3>${escapeHtml(getAiProposalInvestmentName(proposal))}</h3><p class="section-copy">${decisionDocument?"Inspect the original decision document separately; this source cannot create a pipeline deal.":"Review source evidence before creating a pipeline record."}</p></div>
@@ -7058,6 +7060,7 @@ function renderNewDealProposalDetail(proposal) {
     <section class="ai-detail-section">
       <h4>Source and match</h4>
       ${inboxDiscovery?'<p class="update-meta">Unverified Inbox discovery. Open the original email in Outlook, confirm legal deal name and entity, verify sender and rule out duplicates. Attachment contents and financial facts were not extracted.</p>':""}
+      ${sourceCaution?`<p class="update-meta"><strong>Source-type review:</strong> ${escapeHtml(sourceCaution.reason)} This proposal remains pending; nothing has been dismissed or approved.</p>`:""}
       <p class="highlight-value">${escapeHtml(opportunityLabel)}</p>
       <p class="update-meta">${escapeHtml(proposal.sender || "Sender not set")} • ${escapeHtml(proposal.subject || "No subject")} • ${escapeHtml(formatInvestorSourceDate(proposal.sourceDate))}</p>
       <p class="update-meta">Same source email • ${escapeHtml(String(sourceSiblings.length))} separately reviewable opportunit${sourceSiblings.length === 1 ? "y" : "ies"}</p>
@@ -9591,7 +9594,7 @@ function renderAiUpdateInbox() {
   const pendingCount = Number(aiUpdateProposalCounts.pending || 0);
   const reviewedCount = ["approved", "rejected", "superseded"].reduce((total, status) => total + Number(aiUpdateProposalCounts[status] || 0), 0);
   const pipeline = getAiUpdateSafety().buildBvPipelineReview?.(bvBriefLoadedFor === bvTaskScopeKey() ? allAiUpdateProposals : null);
-  const pipelineGroup = (title,group) => `<p class="update-meta">${escapeHtml(title)}: ${escapeHtml(String(group.count))}</p>${group.count ? `<details><summary>Review ${escapeHtml(title.toLowerCase())}</summary><ul>${group.items.map(item=>`<li><button class="link-button company-link" type="button" data-action="view-pipeline-candidate" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button><p class="update-meta">${escapeHtml(item.date||"Source date unknown")} • ${escapeHtml(item.entity)}</p></li>`).join("")}</ul>${group.omitted?`<p class="update-meta">+${escapeHtml(String(group.omitted))} more in the pending inbox.</p>`:""}</details>`:""}`;
+  const pipelineGroup = (title,group) => `<p class="update-meta">${escapeHtml(title)}: ${escapeHtml(String(group.count))}</p>${group.count ? `<details><summary>Review ${escapeHtml(title.toLowerCase())}</summary><ul>${group.items.map(item=>`<li><button class="link-button company-link" type="button" data-action="view-pipeline-candidate" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name)}</button><p class="update-meta">${escapeHtml(item.date||"Source date unknown")} • ${escapeHtml(item.entity)}${item.caution?` • ${escapeHtml(item.caution)}`:""}</p></li>`).join("")}</ul>${group.omitted?`<p class="update-meta">+${escapeHtml(String(group.omitted))} more in the pending inbox.</p>`:""}</details>`:""}`;
   aiUpdateInboxSummary.innerHTML = `
     <article class="dashboard-card">
       <p class="dashboard-label">Pending review</p>
@@ -9599,7 +9602,7 @@ function renderAiUpdateInbox() {
     </article>
     <article class="dashboard-card">
       <p class="dashboard-label">New opportunity pipeline review</p>
-      ${pipeline?`<p class="dashboard-value">${escapeHtml(String(pipeline.opportunities.count))}</p><p class="update-meta">Pending detections, not saved pipeline deals or funded investments.</p>${pipelineGroup("Potential new opportunities",pipeline.opportunities)}${pipeline.inboxDiscovery?pipelineGroup("Business Inbox discoveries — verify source",pipeline.inboxDiscovery):""}${pipelineGroup("Identity or existing-match review",pipeline.identityReview)}${pipelineGroup("Separate decision-document review",pipeline.decisionReview)}`:`<p class="update-meta">Opportunity review unavailable until current proposals load.</p>`}
+      ${pipeline?`<p class="dashboard-value">${escapeHtml(String(pipeline.opportunities.count))}</p><p class="update-meta">Pending detections, not saved pipeline deals or funded investments.</p>${pipelineGroup("Potential new opportunities",pipeline.opportunities)}${pipeline.inboxDiscovery?pipelineGroup("Business Inbox discoveries — verify source",pipeline.inboxDiscovery):""}${pipeline.sourceTypeReview?pipelineGroup("Source-type caution — verify original (not dismissed)",pipeline.sourceTypeReview):""}${pipelineGroup("Identity or existing-match review",pipeline.identityReview)}${pipelineGroup("Separate decision-document review",pipeline.decisionReview)}`:`<p class="update-meta">Opportunity review unavailable until current proposals load.</p>`}
     </article>
     <article class="dashboard-card">
       <p class="dashboard-label">Review history</p>
