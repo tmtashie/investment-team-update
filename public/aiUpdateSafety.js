@@ -297,6 +297,15 @@
       ?bvInboxDiscoveryTitleCaution(proposal.subject,proposal.sender):null;
   }
 
+  // For pending opportunity reviews the form's default proposed entity is not
+  // evidence of an owner. A confirmed choice or a linked investment can supply
+  // context; all-sender discoveries require explicit confirmation regardless.
+  function bvPendingOpportunityEntity(item) {
+    const clean=value=>typeof value==="string"?value.replace(/\s+/g," ").trim().slice(0,160):"";
+    if(item?.sourceType==="Inbox opportunity discovery"&&item.entityConfirmed!==true)return "Entity unconfirmed";
+    return clean(item?.investment?.entity)||(item?.entityConfirmed===true?clean(item.proposedEntity):"")||"Entity unconfirmed";
+  }
+
   // Pending intake is the discovery pipeline, NOT the saved investment
   // pipeline. Unknown scope is unavailable, not zero. Never count existing
   // updates, ambiguous matches, legal decisions or reviewed items as new leads.
@@ -320,7 +329,7 @@
       const supportedName=exactName&&(claim?.evidenceStatus==="confirmed"||(claim?.evidenceStatus==="verified"&&(" "+literal(claim.sourceEvidence)+" ").includes(" "+exactName+" ")));
       const caution=bvInboxDiscoveryProposalCaution(item);
       const lane=decision?"decision-review":caution?"source-type-review":item.sourceType==="Inbox opportunity discovery"?"inbox-discovery":item.matchResult?.status==="no-match" && name && supportedName?"potential-opportunity":"identity-review";
-      rows.push({id:item.id,lane,name:name||"Unidentified source",entity:clean(item.investment?.entity)||(item.entityConfirmed===true?clean(item.proposedEntity)||"Entity unconfirmed":"Entity unconfirmed"),
+      rows.push({id:item.id,lane,name:name||"Unidentified source",entity:bvPendingOpportunityEntity(item),
         date:reportCalendarDate(item.sourceDate),createdAt:clean(item.createdAt,80),recent:recentIds.has(item.id),...(caution?{caution:caution.reason}:{})});
     }
     rows.sort((a,b)=>(Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0)||a.name.localeCompare(b.name));
@@ -585,14 +594,19 @@
     const day = reportCalendarDate(now instanceof Date && Number.isFinite(now.getTime()) ? now.toISOString() : now);
     const clean = (value, max=220) => typeof value === "string" ? value.replace(/\s+/g," ").trim().slice(0,max) : "";
     const brief = Array.isArray(proposals) ? buildBvDailyBrief(proposals,now) : null;
-    const proposalRow = item => ({
-      company:clean(item.investment?.company || item.dealData?.companyName?.value || item.opportunityName) || "Unmatched investment",
-      entity:clean(item.investment?.entity || item.proposedEntity || item.entityId) || "Entity not identified",
-      type:bvDecisionDocumentSource(item)?"Decision-document review":item.proposalType === "new-deal" ? (item.matchResult?.status === "ambiguous" ? "Ambiguous review" : "Potential new deal") : "Existing investment update",
-      subject:clean(item.subject) || "No subject",
-      sourceDate:reportCalendarDate(item.sourceDate),
-      summary:clean(formatAiUpdateProposalSummary(item),360) || "No summary recorded"
-    });
+    const proposalRow = item => {
+      const pendingOpportunity=item.status==="pending"&&item.proposalType==="new-deal";
+      const caution=bvInboxDiscoveryProposalCaution(item);
+      const inboxDiscovery=pendingOpportunity&&item.sourceType==="Inbox opportunity discovery";
+      return {
+        company:clean(item.investment?.company || item.dealData?.companyName?.value || item.opportunityName) || "Unmatched investment",
+        entity:pendingOpportunity?bvPendingOpportunityEntity(item):clean(item.investment?.entity || item.proposedEntity || item.entityId) || "Entity not identified",
+        type:bvDecisionDocumentSource(item)?"Decision-document review":caution?"Source-type caution — verify original":inboxDiscovery?"Business Inbox discovery — verify source":item.proposalType === "new-deal" ? (item.matchResult?.status === "ambiguous" ? "Ambiguous review" : "Potential new deal") : "Existing investment update",
+        subject:clean(item.subject) || "No subject",
+        sourceDate:reportCalendarDate(item.sourceDate),
+        summary:clean((caution?caution.reason+" ":"")+formatAiUpdateProposalSummary(item),360) || "No summary recorded"
+      };
+    };
     const group = (items,limit) => ({count:items.length,items:items.slice(0,limit).map(proposalRow),omitted:Math.max(0,items.length-limit)});
     const activity = brief ? buildBvRecentProposalActivity(proposals,now) : null;
     const proposalSummary = brief ? {

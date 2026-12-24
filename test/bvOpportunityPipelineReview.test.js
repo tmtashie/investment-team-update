@@ -139,3 +139,32 @@ test('source-title caution is shared with live detector without overruling attac
  assert.equal(safety.bvInboxDiscoveryTitleCaution("Delivery status","postmaster@example.test").kind,"briefing");
  assert.equal(candidateCue({...offer,subject:"Investment opportunity",sender:"postmaster@example.test"}),null);
 });
+
+test('recent briefing activity never treats a pending opportunity default as the confirmed owner and preserves source cautions',()=>{
+ const base={status:'pending',proposalType:'new-deal',sourceType:'Inbox opportunity discovery',proposedEntity:'Beaman Ventures',entityConfirmed:false,sourceDate:'2026-12-22T12:00:00Z',createdAt:'2026-12-22T12:10:00Z'};
+ const rows=[
+  {...base,id:'c',opportunityName:'Executive brief example',subject:'Morning Executive Brief'},
+  {...base,id:'g',opportunityName:'Example offering',subject:'Example Fund investment opportunity'},
+  {...base,id:'v',opportunityName:'Confirmed choice',subject:'Distinct offering',proposedEntity:'Lee Beaman',entityConfirmed:true},
+  {...base,id:'u',sourceType:'other',opportunityName:'Unconfirmed scoped lead',subject:'An offering',matchResult:{status:'ambiguous'}},
+  {...base,id:'m',sourceType:'other',opportunityName:'Matched lead',subject:'A related lead',investment:{company:'Matched lead',entity:'Lee Beaman'}},
+  {...base,id:'e',proposalType:'investment-update',sourceType:'other',subject:'Existing update',investment:{company:'Existing investment',entity:'Lee Beaman'}}
+ ];
+ const before=JSON.stringify(rows),brief=safety.buildBvConsolidatedBrief({proposals:rows},now);
+ const activity=Object.fromEntries(brief.proposalSummary.reportingWindow.newPending.items.map(row=>[row.company,row]));
+ assert.equal(activity['Executive brief example'].entity,'Entity unconfirmed');
+ assert.equal(activity['Executive brief example'].type,'Source-type caution — verify original');
+ assert.match(activity['Executive brief example'].summary,/Briefing, digest or mail-system title/);
+ assert.equal(activity['Example offering'].entity,'Entity unconfirmed');
+ assert.equal(activity['Example offering'].type,'Business Inbox discovery — verify source');
+ assert.equal(activity['Confirmed choice'].entity,'Lee Beaman');
+ assert.equal(activity['Unconfirmed scoped lead'].entity,'Entity unconfirmed');
+ assert.equal(activity['Matched lead'].entity,'Lee Beaman');
+ assert.equal(activity['Existing investment'].entity,'Lee Beaman');
+ assert.equal(activity['Existing investment'].type,'Existing investment update');
+ assert.equal(brief.pipelineReview.sourceTypeReview.items[0].entity,activity['Executive brief example'].entity);
+ const text=safety.formatBvConsolidatedBriefText(brief);
+ assert.match(text,/Executive brief example \/ Entity unconfirmed \| Source-type caution/);
+ assert.doesNotMatch(text,/Executive brief example \/ Beaman Ventures/);
+ assert.equal(JSON.stringify(rows),before);
+});
