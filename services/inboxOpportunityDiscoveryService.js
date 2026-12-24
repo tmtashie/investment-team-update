@@ -2,7 +2,7 @@
 
 const crypto=require("node:crypto");
 const {normalizeEmailBody,htmlToText}=require("./aiEmailIntakeService");
-const {bvDecisionDocumentSource}=require("../public/aiUpdateSafety");
+const {bvDecisionDocumentSource,bvInboxDiscoveryOfferingTitle,bvInboxDiscoveryResearchTitle,bvInboxDiscoveryTitleCaution}=require("../public/aiUpdateSafety");
 
 const SOURCE_TYPE="Inbox opportunity discovery";
 const BUSINESS_MAILBOX="tyler@beamanventures.com";
@@ -13,7 +13,6 @@ const validEmail=value=>/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email(valu
 const clean=(v,n=300)=>String(v||"").replace(/[\x00-\x1f\x7f]+/g," ").replace(/\s+/g," ").trim().slice(0,n);
 const normalized=v=>clean(v,500).toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
 const hash=v=>crypto.createHash("sha256").update(v).digest("hex");
-const titleCue=/\b(?:investment opportunit(?:y|ies)|co[- ]?investment|invitation to invest|private placement|fund (?:launch|offering|raise)|fundrais(?:e|ing) opportunity|investment (?:deck|teaser|offering|solicitation)|investor (?:deck|teaser)|acquisition opportunity|deal opportunity|capital raise|seed round|series [a-e] round|bridge round|new fund|offering memorandum|pitch deck|seeking investors)\b/i;
 const currentCue=/\b(?:we(?: are|['’]re) raising|we are seeking investors|seeking (?:new |additional )?investors|looking for (?:new |additional )?investors|(?:invitation to invest|opportunity to invest in)|(?:opening|launching|raising) (?:a |our |the )?(?:new |first |next )?(?:fund|round|offering)|(?:would you consider|are you interested in) investing|participat(?:e|ion) in (?:our |the |a )?(?:round|offering|fund)|(?:attached|sharing|sending) (?:our |the |a )?(?:investment|investor|pitch) deck)\b/i;
 const introCue=/\b(?:introduc(?:e|ing) you to|connect you with|(?:wanted|would like) you to meet|intro(?:duction)? to)\b/i;
 const investmentContext=/\b(?:invest(?:ment|or|ing|ors)|fundrais(?:e|ing)|capital raise|raising capital|private equity|venture capital|fund offering)\b/i;
@@ -21,22 +20,18 @@ const routineTitle=/\b(?:quarterly (?:report|update|letter)|annual (?:report|upd
 const identityWarningCue=/\b(?:potential impersonation|sender(?:'|’)?s identity could not be verified|someone may be impersonating the sender|(?:warning|alert)\s*[:\-]?\s*(?:possible|potential|suspected)\s+(?:email\s+|sender\s+)?(?:forgery|spoofing))\b/i;
 const senderIdentityWarning=value=>identityWarningCue.test(String(value||""));
 const suspicious=/\b(?:verify your (?:password|account)|gift cards?|guaranteed (?:profit|return)|urgent wire transfer)\b/i;
-// A resume or hiring introduction is not a deal merely because it mentions an
-// investment manager. Keep ordinary verbs such as "the round will resume."
-const recruitmentTitle=/(?:\b(?:resume|résumé|curriculum vitae)\s*$|\b(?:candidate|attached|updated|my|his|her)\s+(?:resume|résumé)(?:\s|$)|\b(?:resume|résumé)\s+(?:for|of)\b|\b(?:job|employment|career)\s+(?:candidate|application|opportunity)\b)/i;
-const resumeVerb=/\b(?:will|to|may|can|shall|could|should|would|must|might)\s+resume\s*$/i;
 
 function candidateCue(message) {
   const subject=clean(message?.subject,500);
   if (!subject || !validEmail(message?.sender) || bvDecisionDocumentSource(message)) return null;
   // Do not re-ingest the agent's own daily digest or mailbox infrastructure.
-  if (/\b(?:BV Intelligence|chief of staff brief(?:ing)?|(?:morning|evening) executive brief(?:ing)?|morning action brief|evening tomorrow brief|investment intelligence brief|(?:daily|weekly) (?:investment |portfolio |intelligence )?(?:brief(?:ing)?|summary|digest)|automated report|delivery failure|undeliverable|out of office)\b/i.test(subject) ||
-      /^(?:mailer-daemon|postmaster)@/i.test(message.sender)) return null;
+  const titleCaution=bvInboxDiscoveryTitleCaution(subject,message.sender);
+  if (titleCaution?.kind==="briefing") return null;
   const raw=String(message.body||"").slice(0,60000);
   const plain=message.bodyContentType==="html" ? htmlToText(raw):raw;
   const sourceText=[subject,plain,message.bodyPreview].join(" ");
   if (senderIdentityWarning(sourceText) || suspicious.test(sourceText)) return null;
-  if (recruitmentTitle.test(subject) && !resumeVerb.test(subject)) return null;
+  if (titleCaution?.kind==="recruitment") return null;
   // HTML quote containers and plain quoted reply text cannot create leads.
   const current=normalizeEmailBody({...message,body:raw.split(/<blockquote\b|<[^>]*\b(?:divRplyFwdMsg|gmail_quote)\b/i)[0],bodyPreview:""})
     .split(/\n\s*(?:Begin forwarded message:|-{2,}\s*Forwarded message|>)/i)[0];
@@ -44,11 +39,10 @@ function candidateCue(message) {
   const forward=/^\s*(?:fw|fwd)\s*:/i.test(subject);
   if (routineTitle.test(subject) && !currentCue.test(current)) return null;
   if (/\b(?:charity|charitable|donation|school fundraiser|campaign contribution|job opportunity|employment opportunity|payroll|wire instructions|capital call|distribution notice)\b/i.test(subject)) return null;
-  const attachmentCue=Array.isArray(message.attachments)&&message.attachments.some(a=>titleCue.test(clean(a?.name,500).replace(/[_-]+/g," ")));
+  const attachmentCue=Array.isArray(message.attachments)&&message.attachments.some(a=>bvInboxDiscoveryOfferingTitle(clean(a?.name,500).replace(/[_-]+/g," ")));
   // Research and marketing newsletters may contain offering language or quotes.
   // Require an explicit offering title, not language borrowed from their body.
-  const researchTitle=/\b(?:family office insider|what should investors watch|market (?:outlook|commentary|insights|recap)|key themes|investment outlook|market perspectives|economic outlook)\b/i;
-  if (researchTitle.test(subject) && !titleCue.test(subject) && !attachmentCue) return null;
+  if (titleCaution?.kind==="research" && !attachmentCue) return null;
   // Distinguish specific credit offerings from routine loan servicing, generic
   // credit-market research or a request for a personal/business loan.
   const creditOfferTitle=/\b(?:private credit|credit|direct lending|debt financing)\s+opportunit(?:y|ies)\s+(?:to share|for (?:your )?(?:review|consideration|investment))\b/i;
@@ -76,7 +70,7 @@ function candidateCue(message) {
     /\b(?:is that an amount (?:you|y['’]all) (?:would |['’]d )?(?:like to take|consider)|would (?:you|y['’]all) (?:be interested|consider|like to participate)|should (?:i|we) put (?:you|y['’]all) down for)\b/i.test(current);
   const bridgeTitle=/\b(?:bridge loan|bridge financing|bridge credit)\b/i;
   const creditService=/\b(?:loan (?:application|payment|servicing|statement|balance|renewal)|mortgage|refinance|payoff|payment due|rate quote|credit card|loan request|request for (?:a )?(?:bridge (?:loan|financing|credit)|loan))\b/i;
-  const creditCue=!reply&&!routineTitle.test(subject)&&!researchTitle.test(subject)&&!creditService.test(subject)&&
+  const creditCue=!reply&&!routineTitle.test(subject)&&!bvInboxDiscoveryResearchTitle(subject)&&!creditService.test(subject)&&
     (creditOfferTitle.test(subject) || (bridgeTitle.test(subject)&&(creditOfferContext.test(current)||(!forward&&syndicatedDebtOffer))));
   const direct=currentCue.test(current);
   const introduction=introCue.test(current)&&investmentContext.test(current);
@@ -88,7 +82,7 @@ function candidateCue(message) {
   if (draftSubscriptionOffer) return "Draft subscription package for contemplated deal — verify original";
   if (allocationOffer) return "Specific financing allocation — verify original";
   if(attachmentCue&&!routineTitle.test(subject))return "Potential offering attachment title — verify original";
-  if (!reply && titleCue.test(subject) && !routineTitle.test(subject)) return forward?"Forwarded opportunity title — verify original":"Opportunity title — verify original";
+  if (!reply && bvInboxDiscoveryOfferingTitle(subject) && !routineTitle.test(subject)) return forward?"Forwarded opportunity title — verify original":"Opportunity title — verify original";
   return null;
 }
 
