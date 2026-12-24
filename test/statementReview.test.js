@@ -56,3 +56,37 @@ test("real extraction service handles a synthetic statement PDF",async()=>{
   const data=await statementReview({fileData:Buffer.from(pdf).toString("base64")},extractPdfTextFromUpload);
   assert.match(data.sections[2].items[0].text,/NAV 1200/);
 });
+
+test("explicit flattened partner-capital header gives bounded type and owner-name cues without assigning an account",async()=>{
+ const text="Example Manager Partners’ Capital Statement Name of Fund Example Fund I, L.P. Period Ended March 31, 2026 Investor Lee A. Beaman Change in partner’s capital Quarter-to-Date Year-to-Date Inception-to-Date";
+ for(const sample of [text,text.replace("Statement Name", "Statement\nName").replace("Investor Lee", "Investor\nLee")]){
+  const data=await statementReview({fileData},async()=>({pages:[{pageNumber:1,text:sample}],pageCount:1}));
+  assert.deepEqual(data.scope,{types:["Partner account"],owners:["Lee Beaman"],pages:[1]});
+  assert.equal(data.reportHeading,undefined);
+  assert.ok(!Object.hasOwn(data,"account")&&!Object.hasOwn(data,"ownerConfirmed"));
+ }
+ const {statementScope}=require("../services/statementReview");
+ const scope=(text,pageNumber=1)=>statementScope({pages:[{pageNumber,text}]});
+ assert.deepEqual(scope(text.replace("Lee A. Beaman","Beaman Ventures LP")).owners,["Beaman Ventures"]);
+ for(const bad of [text.replace("Lee A. Beaman","Lee A. Beaman Family Trust"),text.replace("Name of Fund","Mention of Fund"),text.replace("L.P.","Family"),text.replace("Period Ended","Draft Period"),text.replace("Change in partner’s capital","For reference"),text+" Investor Another Person",text+" "+text]){
+  assert.deepEqual(scope(bad).owners,[]);
+ }
+ assert.deepEqual(scope(text,2).owners,[]);
+ assert.deepEqual(scope("Financial Statements Example Fund I, L.P. March 31, 2026 notes about Investor Lee A. Beaman").owners,[]);
+ assert.deepEqual(scope(text+" Investor Name: Beaman Ventures").owners,["Beaman Ventures"]); // explicit existing owner-label cue, conflicting header held
+});
+
+test("synthetic administrator-style PDF exercises the real extractor and partner heading cue",async()=>{
+ const {extractPdfTextFromUpload}=require("../services/pdfTextExtractionService");
+ const lines=["Example Manager","Partners' Capital Statement","Name of Fund","Example Fund I, L.P.","Period Ended","June 30, 2026","Investor","Lee A. Beaman","Change in partner's capital","Quarter-to-Date"];
+ const stream="BT /F1 12 Tf 36 700 Td "+lines.map((line,i)=>(i?"0 -18 Td ":"")+"("+line+") Tj").join(" ")+" ET";
+ const objects=["<< /Type /Catalog /Pages 2 0 R >>","<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+ "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+ "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>","<< /Length "+stream.length+" >>\nstream\n"+stream+"\nendstream"];
+ let pdf="%PDF-1.4\n",xref="xref\n0 6\n0000000000 65535 f \n";
+ objects.forEach((obj,i)=>{xref+=String(pdf.length).padStart(10,"0")+" 00000 n \n";pdf+=(i+1)+" 0 obj\n"+obj+"\nendobj\n";});
+ pdf+=xref+"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"+(pdf.length)+"\n%%EOF\n";
+ const r=await statementReview({fileData:Buffer.from(pdf).toString("base64")},extractPdfTextFromUpload);
+ assert.deepEqual(r.scope,{types:["Partner account"],owners:["Lee Beaman"],pages:[1]});
+ assert.equal(r.reportHeading,undefined);
+});

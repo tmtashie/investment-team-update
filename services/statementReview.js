@@ -10,7 +10,21 @@ function statementScope(pdf) {
     if(typeof page?.text!=="string" || !Number.isSafeInteger(page.pageNumber))continue;
     const text=page.text.slice(0,5000).replace(/\s+/g," ");
     const mark=type=>{types.add(type);pages.add(page.pageNumber);};
-    if(/\b(?:partner.s? capital account statement|capital account statement|statement of (?:partner.s? |investor.s? )?capital account|individual partner statement)\b/i.test(text))mark("Partner account");
+    if(/\b(?:partner.s? capital account statement|capital account statement|statement of (?:partner.s? |investor.s? )?capital account|individual partner statement|partners['’] capital statement)\b/i.test(text))mark("Partner account");
+    // Some administrator statements are flattened into whitespace-separated
+    // labels by the PDF parser. Require the complete early heading sequence,
+    // exact fund legal suffix, explicit period label, and exact investor name
+    // immediately followed by the capital table heading. This is still only a
+    // name cue, not authentication, an account match, or authorization.
+    if(page.pageNumber===1){
+      const head=text.slice(0,700);
+      const header=/\bpartners['’] capital statement name of fund [A-Za-z][A-Za-z0-9 &.,'’()\/-]{2,150} (?:L\.P\.|LP|L\.L\.C\.|LLC) period ended (?:January|February|March|April|May|June|July|August|September|October|November|December) (?:[1-9]|[12]\d|3[01]),? 20\d{2} investor (Lee (?:A\.? )?Beaman|Beaman Ventures(?: ?[,]? (?:L\.P\.|LP))?) change in partner['’]s capital\b/gi;
+      const matches=[...head.matchAll(header)];
+      if(matches.length===1&&(head.match(/\bname of fund\b/gi)||[]).length===1&&(head.match(/\binvestor\b/gi)||[]).length===1){
+        owners.add(/^Lee/i.test(matches[0][1])?"Lee Beaman":"Beaman Ventures");
+        mark("Partner account");
+      }
+    }
     if(/\b(?:consolidated financial statements|financial statements|statement of assets and liabilities|balance sheets?)\b/i.test(text))mark("Financial statements");
     if(/\b(?:quarterly report|investor letter|quarterly update)\b/i.test(text))mark("Issuer report");
     if(/\b(?:investment summary file|valuation (?:statement|report|summary)|appraisal report)\b/i.test(text))mark("Investment summary or valuation");
