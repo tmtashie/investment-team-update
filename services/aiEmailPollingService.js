@@ -56,6 +56,16 @@ function safeSenderScopeCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+// Strict operational codes only: never derive them from provider error content.
+function safeFailureStage(value) {
+  return ["lease", "read-page", "persist-state", "poller"].includes(value) ? value : "";
+}
+
+function safeFailureTime(value) {
+  if (typeof value !== "string" || !value || !Number.isFinite(Date.parse(value))) return "";
+  return new Date(value).toISOString();
+}
+
 function defaultState() {
   return {
     version: STATE_VERSION,
@@ -71,6 +81,8 @@ function defaultState() {
     consecutiveFailures: 0,
     nextRetryAt: "",
     lastError: "",
+    lastFailureAt: "",
+    lastFailureStage: "",
     lastResult: normalizeCounts(),
     backlogRemaining: false,
     alerts: []
@@ -94,6 +106,8 @@ function normalizeState(value) {
     consecutiveFailures: Math.max(0, Number(source.consecutiveFailures) || 0),
     nextRetryAt: cleanString(source.nextRetryAt, 80),
     lastError: cleanString(source.lastError, 500),
+    lastFailureAt: safeFailureTime(source.lastFailureAt),
+    lastFailureStage: safeFailureStage(source.lastFailureStage),
     lastResult: normalizeCounts(source.lastResult),
     backlogRemaining: Boolean(source.backlogRemaining),
     alerts: (Array.isArray(source.alerts) ? source.alerts : []).slice(0, MAX_ALERTS).map((alert) => ({
@@ -470,6 +484,7 @@ function createAiEmailPollingService({
     let pageCount = 0;
     let leaseLost = false;
     let heartbeat = null;
+    let failureStage = "persist-state";
     try {
       state = writeState({
         ...state,
@@ -479,19 +494,24 @@ function createAiEmailPollingService({
         lastRunId: runId,
         lastError: ""
       });
+      failureStage = "lease";
       heartbeat = setIntervalImpl(() => {
         try { refreshLock(runId); } catch (error) { leaseLost = true; }
       }, Math.max(1000, Math.floor(config.lockTtlMinutes * 60000 / 3)));
       if (typeof heartbeat.unref === "function") heartbeat.unref();
       while (pageCount < config.maxPagesPerRun) {
+        failureStage = "lease";
         if (leaseLost) throw new Error("Scheduled intake lost its persistent lease.");
         refreshLock(runId);
+        failureStage = "read-page";
         const page = await runPageWithRetries({ user, since: windowStartedAt, continuationCursor: cursor });
+        failureStage = "lease";
         refreshLock(runId);
         if (leaseLost) throw new Error("Scheduled intake lost its persistent lease.");
         totals = addCounts(totals, page);
         pageCount += 1;
         cursor = cleanString(page.continuationCursor, 8000);
+        failureStage = "persist-state";
         state = writeState({
           ...state,
           status: cursor ? "catching-up" : "running",
@@ -504,6 +524,7 @@ function createAiEmailPollingService({
       }
       const completedAt = now();
       const backlogRemaining = Boolean(cursor);
+      failureStage = "persist-state";
       state = writeState({
         ...state,
         status: backlogRemaining ? "catching-up" : "idle",
@@ -542,6 +563,9 @@ function createAiEmailPollingService({
           runId,
           senderScopeCount: config.configuredSenderCount,
           error: message,
+          failureStage: "lease",
+          failedAt: failedAt.toISOString(),
+          pagesProcessed: pageCount,
           nextRetryAt: "",
           counts: totals
         };
@@ -554,6 +578,8 @@ function createAiEmailPollingService({
         consecutiveFailures,
         nextRetryAt: new Date(failedAt.getTime() + retryDelay).toISOString(),
         lastError: message,
+        lastFailureAt: failedAt.toISOString(),
+        lastFailureStage: failureStage,
         lastResult: totals,
         backlogRemaining: Boolean(state.continuationCursor)
       }, "scheduled-intake-failed", message, failedAt);
@@ -564,6 +590,9 @@ function createAiEmailPollingService({
         runId,
         senderScopeCount: config.configuredSenderCount,
         error: message,
+        failureStage,
+        failedAt: failedAt.toISOString(),
+        pagesProcessed: pageCount,
         nextRetryAt: state.nextRetryAt,
         counts: totals
       };
@@ -602,6 +631,7 @@ module.exports = {
   addCounts,
   createAiEmailPollingService,
   normalizeState,
+  safeFailureStage,
   verifySchedulerBearerToken
 };
 

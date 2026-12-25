@@ -89,3 +89,24 @@ test("scope count never exposes sender identities and does not fill in historica
   assert.equal(monitorRunLog("completed",{senderScopeCount:12}).senderScopeCount,12);
   assert.equal(monitorRunLog("completed",{senderScopeCount:"12"}).senderScopeCount,null);
 });
+
+test("error-only monitor logs safely identify the failure stage, retry, and completed pages", () => {
+  const { monitorRunLog, summarizeMonitorHealth } = require("../services/internalEmailMonitorService");
+  const failedAt = "2026-12-24T01:30:00.000Z";
+  const nextRetryAt = "2026-12-24T01:31:00.000Z";
+  const log = monitorRunLog("error", { failureStage: "read-page", failedAt, nextRetryAt, pagesProcessed: 1, error: "PRIVATE", continuationCursor: "PRIVATE" });
+  assert.equal(log.failureStage, "read-page");
+  assert.equal(log.failedAt, failedAt);
+  assert.equal(log.nextRetryAt, nextRetryAt);
+  assert.equal(log.pages, 1);
+  assert.doesNotMatch(JSON.stringify(log), /PRIVATE/);
+  const invalid = monitorRunLog("error", { failureStage: "PRIVATE", failedAt: "PRIVATE", nextRetryAt: "PRIVATE" });
+  assert.equal(invalid.failureStage, "poller");
+  assert.equal(invalid.failedAt, "");
+  assert.equal(invalid.nextRetryAt, "");
+  const recovered = summarizeMonitorHealth({ state: { status: "idle", lastFailureAt: failedAt, lastFailureStage: "read-page", lastError: "PRIVATE" } }, {});
+  assert.equal(recovered.status, "idle");
+  assert.equal(recovered.lastFailureAt, failedAt);
+  assert.equal(recovered.lastFailureStage, "read-page");
+  assert.doesNotMatch(JSON.stringify(recovered), /PRIVATE/);
+});

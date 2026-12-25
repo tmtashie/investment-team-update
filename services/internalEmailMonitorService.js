@@ -1,5 +1,7 @@
 "use strict";
 
+const { safeFailureStage } = require("./aiEmailPollingService");
+
 // Single-process coordination between manual checks, exact-source recovery,
 // reanalysis and the existing durable scheduled poller. The poller's disk
 // lease and message-level reservations still protect restarts.
@@ -47,6 +49,8 @@ function summarizeMonitorHealth(polling, internal) {
     checkpointAt: safeTime(state.checkpointAt),
     lastSuccessAt: safeTime(state.lastSuccessAt),
     nextRetryAt: safeTime(state.nextRetryAt),
+    lastFailureAt: safeTime(state.lastFailureAt),
+    lastFailureStage: safeFailureStage(state.lastFailureStage),
     counts: state.lastCompletedAt ? safeCounts(state.lastResult) : safeCounts(),
     backlogRemaining: state.backlogRemaining === true,
     lockActive: polling?.lock?.active === true
@@ -57,7 +61,12 @@ function monitorRunLog(outcome, result) {
   return { outcome: safeOutcome, counts: safeCounts(result?.counts),
     senderScopeCount: ["completed", "catching-up", "error"].includes(safeOutcome) ? safeScopeCount(result?.senderScopeCount) : null,
     pages: Number.isSafeInteger(result?.pagesProcessed) && result.pagesProcessed >= 0 ? result.pagesProcessed : null,
-    backlogRemaining: result?.backlogRemaining === true };
+    backlogRemaining: result?.backlogRemaining === true,
+    ...(safeOutcome === "error" ? {
+      failureStage: safeFailureStage(result?.failureStage) || "poller",
+      failedAt: safeTime(result?.failedAt),
+      nextRetryAt: safeTime(result?.nextRetryAt)
+    } : {}) };
 }
 
 function createInternalEmailMonitor({ config, coordinator, poll, onOutcome = () => {} }) {
