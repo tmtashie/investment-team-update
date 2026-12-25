@@ -4,6 +4,10 @@
 
 This directory contains an isolated, local-only prototype. It is not connected to the investment application, the AI Chief of Staff, a network endpoint, or a production environment. It cannot send, reply, react, edit, delete, mark read or unread, retrieve attachments, or invoke AppleScript or UI automation.
 
+**Do not run this prototype against a live Messages database yet.** The main-branch implementation has a reproduced race between participant validation and message retrieval, as well as unresolved tool-dispatch, ambiguous chat identifier, ordering, and malformed timestamp defects. Proposed fixes are in draft PRs [#11](https://github.com/tmtashie/investment-team-update/pull/11), [#42](https://github.com/tmtashie/investment-team-update/pull/42), and [#45](https://github.com/tmtashie/investment-team-update/pull/45); these drafts are not merged and must be reviewed and reconciled with current main. Passing the existing tests on main does not establish that these defects are fixed.
+
+Read-only SQLite access also does not by itself prove that opening a live WAL-mode database leaves its sidecar files untouched. Verify the actual macOS/SQLite behavior using a disposable synthetic WAL database before considering live access. Current group membership does not establish who participated historically; do not live-test group history without a separate privacy decision. MCP read-only annotations are hints, not enforcement or a substitute for a trusted local host.
+
 The bridge requires Node.js 24.12 or newer because it uses the built-in `node:sqlite` module and SQLite defensive mode. This requirement applies only to the standalone bridge; it does not change the investment application's Node.js support.
 
 ## Recommended architecture
@@ -83,13 +87,13 @@ Apple does not publish or guarantee the `chat.db` schema. The prototype validate
 
 On newer systems, some text exists only in the undocumented `attributedBody` typedstream when `message.text` is null. Phase 1 intentionally does not parse or return that blob, so some messages will be omitted. Attachments, audio, Digital Touch, rich app payloads, effects, reply contents, edit history, reactions, and contact-name resolution are also out of scope. Configured aliases are the only identity resolution source.
 
-The database may change while Messages is running. Read-only SQLite locking and a one-second busy timeout favor a clean failure over stale or partial results. No live compatibility test has been performed by this development environment.
+The database may change while Messages is running. The current membership check and message query do not share a read snapshot; a concurrent change can invalidate the authorization decision. SQLite WAL sidecar behavior and live schema compatibility have not been verified on Tyler's Mac. A one-second busy timeout does not resolve these issues. No live compatibility test has been performed by this development environment.
 
 References: [Apple Full Disk Access guidance](https://support.apple.com/guide/mac-help/change-privacy-security-settings-on-mac-mchl211c911f/mac), [Node.js SQLite read-only and defensive options](https://nodejs.org/api/sqlite.html), [SQLite URI and immutable-mode cautions](https://sqlite.org/uri.html), and the [imessage-exporter schema diagnostics](https://github.com/ReagentX/imessage-exporter/blob/develop/docs/diagnostics.md). The Messages schema findings are reverse-engineered rather than an Apple-supported API contract.
 
-## First one-thread local validation
+## Proposed first one-thread local validation (blocked)
 
-Stop after any unexpected result; do not broaden the allowlist or inspect unrelated conversations.
+These steps are a plan, not authorization to proceed. First resolve and independently review the defects above, verify no-modification behavior with a synthetic WAL fixture on the target Mac, establish a safe way to identify an unambiguous one-to-one conversation and to call the tools locally without retaining a transcript, and obtain Tyler's explicit approval for the exact permission and test. If any prerequisite is unresolved, stop. Do not broaden the allowlist or inspect unrelated conversations.
 
 1. Review this branch and its tests before granting access or using local data.
 2. Install or select Node.js 24.12 or newer on Tyler's Mac. Do not install an unsigned helper or run the bridge as root.
@@ -114,7 +118,7 @@ Stop after any unexpected result; do not broaden the allowlist or inspect unrela
    .quit
    ```
 
-   This step reveals identifiers, not message bodies. If the known handle can match more than one thread, Tyler must choose the intended non-sensitive thread from this bounded result rather than enumerate the library.
+   This step reveals identifiers, not message bodies. A GUID and participant count alone may not identify the intended conversation. If the result is missing, ambiguous, or contains more than one candidate, stop; do not guess or enumerate the library. Review a separate safe identification procedure before continuing.
 5. Query only that selected chat's participant metadata with another bound read-only query, then create one exact allowlist entry with a neutral `threadId` alias. Do not query `message.text` during discovery and do not expose the raw `chatGuid` to the MCP caller.
 
    ```sql
@@ -131,9 +135,10 @@ Stop after any unexpected result; do not broaden the allowlist or inspect unrela
    ```
 6. Create `~/.config/beaman-ventures/imessage-bridge/allowlist.json` from the example, containing only that thread, then run `chmod 600` on it. Do not place the file in the repository.
 7. Start `node bin/imessage-readonly-mcp.js` locally over stdio. Call `list_allowed_message_threads`, confirm it returns exactly one safe alias and no raw GUID or handle, then call `read_recent_messages` with that `threadId` and `limit: 5`. Do not search or request more history in the first validation.
-8. Prove the connection is query-only in a separate disposable synthetic database using the automated test `node --test test/imessageBridge.test.js`. Do not attempt a write against Tyler's real `chat.db`; the code-level proof covers constructor read-only mode, query-only mode, the SQLite authorizer, and a rejected insert on a fixture.
+8. Test the connection's write rejection in a separate disposable synthetic database using `node --test test/imessageBridge.test.js`. Do not attempt a write against Tyler's real `chat.db`. This test covers constructor read-only mode, query-only mode, the SQLite authorizer, and a rejected insert on a fixture; it does not prove live WAL sidecars cannot be created or changed.
 9. Stop the MCP process. Revoke Full Disk Access if Tyler does not approve continued testing. Preserve no output transcript containing message bodies, and do not connect the process to the Chief of Staff.
 
 ## Approval gates after Phase 1
 
 Tyler's explicit approval is required before the one-thread live test because it grants a process access to private Messages data. Separate approval is required for any parser of `attributedBody`, persistent cache or index, expanded allowlist, contact database access, network transport, packaging/signing, background service, deployment, or Chief of Staff connection. Sending and message mutation remain prohibited rather than merely approval-gated in this phase.
+
