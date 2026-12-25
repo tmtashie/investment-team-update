@@ -571,6 +571,7 @@ test("an expired lease during a long Graph request fails the old worker and reco
   const oldResult = await oldRun;
   assert.equal(oldResult.status, "error");
   assert.match(oldResult.error, /lost its persistent lease/);
+  assert.equal(oldResult.failureStage, "lease");
   assert.equal(JSON.parse(fs.readFileSync(lockFile, "utf8")).runId, newLock.runId);
 
   finishNewRequest();
@@ -661,6 +662,7 @@ test("replacement completion before the stale Graph request still prevents dupli
   const oldResult = await oldRun;
   assert.equal(oldResult.status, "error");
   assert.match(oldResult.error, /lost its persistent lease/);
+  assert.equal(oldResult.failureStage, "lease");
   assert.equal(oldResult.counts.processed, 0);
   assert.equal(oldResult.counts.proposalsCreated, 0);
   assert.equal(proposalWrites, 1);
@@ -1166,4 +1168,71 @@ test("scope count reports the finished run even when catching up or failing with
   assert.equal(failed.status,"error");assert.equal(failed.senderScopeCount,12);
   assert.equal(failing.service.readState().lastFinishedSenderCount,12);
   assert.equal(failing.service.readState().checkpointAt,"2026-10-29T11:00:00.000Z");
+});
+
+test("failed page reports safe stage and retains prior failure after successful recovery", async (t) => {
+  let calls = 0;
+  const harness = createHarness(t, {
+    checkForNewEmails: async () => {
+      calls += 1;
+      if (calls === 1) return { configured: true, checked: 1, skipped: 1, continuationCursor: "next-page" };
+      if (calls === 2) throw new Error("private provider detail");
+      return { configured: true, checked: 1, skipped: 1 };
+    }
+  });
+  const checkpointAt = "2026-10-29T10:00:00.000Z";
+  harness.writeJsonFile(harness.stateFile, { checkpointAt });
+  const failed = await harness.service.runScheduled({ user: monitorUser });
+  assert.equal(failed.status, "error");
+  assert.equal(failed.failureStage, "read-page");
+  assert.equal(failed.failedAt, "2026-10-29T12:00:00.000Z");
+  assert.equal(failed.pagesProcessed, 1);
+  assert.equal(harness.service.readState().checkpointAt, checkpointAt);
+  assert.equal(harness.service.readState().lastFailureStage, "read-page");
+  assert.equal(harness.service.readState().lastFailureAt, failed.failedAt);
+  harness.current.value = new Date("2026-10-29T12:15:00.000Z");
+  const recovered = await harness.service.runScheduled({ user: monitorUser });
+  assert.equal(recovered.status, "completed");
+  const state = harness.service.readState();
+  assert.equal(state.checkpointAt, "2026-10-29T12:15:00.000Z");
+  assert.equal(state.nextRetryAt, "");
+  assert.equal(state.lastError, "");
+  assert.equal(state.consecutiveFailures, 0);
+  assert.equal(state.lastFailureAt, failed.failedAt);
+  assert.equal(state.lastFailureStage, "read-page");
+});
+
+test("legacy and invalid persisted failure metadata are safely normalized", () => {
+  const { normalizeState } = require("../services/aiEmailPollingService");
+  assert.equal(normalizeState({}).lastFailureAt, "");
+  assert.equal(normalizeState({}).lastFailureStage, "");
+  const state = normalizeState({ lastFailureStage: "PRIVATE", lastFailureAt: "PRIVATE" });
+  assert.equal(state.lastFailureStage, "");
+  assert.equal(state.lastFailureAt, "");
+});
+
+test("recoverable state-write failure reports persistence stage without advancing checkpoint", async (t) => {
+  let failOnce = true;
+  const harness = createHarness(t, {
+    fsImpl: {
+      ...fs,
+      writeFileSync(file, ...args) {
+        if (failOnce && String(file).includes("polling-state.json.")) {
+          failOnce = false;
+          throw new Error("private storage detail");
+        }
+        return fs.writeFileSync(file, ...args);
+      }
+    },
+    checkForNewEmails: async () => assert.fail("must not read a page before saving running state")
+  });
+  const checkpointAt = "2026-10-29T10:00:00.000Z";
+  harness.writeJsonFile(harness.stateFile, { checkpointAt });
+  const result = await harness.service.runScheduled({ user: monitorUser });
+  assert.equal(result.status, "error");
+  assert.equal(result.failureStage, "persist-state");
+  assert.equal(result.pagesProcessed, 0);
+  assert.equal(harness.service.readState().checkpointAt, checkpointAt);
+  assert.equal(harness.service.readState().lastFailureStage, "persist-state");
+  assert.equal(fs.existsSync(harness.lockFile), false);
 });
